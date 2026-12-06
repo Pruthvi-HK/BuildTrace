@@ -16,7 +16,7 @@
 
 ## Stage 2 — Membership management and authorization
 
-**Status:** Implemented and verified; awaiting user review. Not committed or pushed.
+**Status:** Implemented, verified, committed, and pushed.
 
 **Scope implemented:** Project detail/update/archive; active member listing and history; adding existing active users; role changes; soft removal; atomic leadership transfer. Active members, including Faculty Mentors and Students, can read project detail and membership history. The active Leader alone can mutate. Former members lose current project access. Archived project detail/history remain readable to active members, while normal mutations are rejected.
 
@@ -30,6 +30,20 @@
 
 **Verification:** Authenticated query confirmed `buildtrace@localhost:5433/buildtrace_test`; the connected Alembic revision is `0001_foundation`, and `alembic check` passed with no schema differences. Full PostgreSQL-backed suite: 16 passed, 0 failed, 0 skipped. Ruff, Python compilation, frontend lint, frontend production build, and `git diff --check` passed. Pytest emitted two non-failing dependency/configuration deprecation warnings. Test configuration loads the test URL from the process environment or ignored `.env` and enforces `buildtrace@localhost:5433/buildtrace_test`. No Stage 2 migration is required.
 
+**Git:** Commit `6393fb1` (`Build Stage 2 project and membership management`) on `main`, pushed to `origin/main`.
+
+## Stage 3 — Milestones and task management
+
+**Status:** Phase 1 database foundation implemented and verified; awaiting review. Not committed or pushed.
+
+**Phase 1 models:** Added Milestone, Task, and append-only TaskActivity records, status/priority/event constraints, date and timezone-aware timestamp fields, same-project composite milestone foreign key, restrictive foreign keys, and query indexes. TaskActivity snapshots use PostgreSQL JSONB and a database trigger prevents update/delete.
+
+**Migrations:** `0002_milestones_tasks` adds the three tables, base constraints, indexes, and append-only trigger. `0003_stage3_integrity` sets milestone ordering index to `(project_id, archived_at, position)` and adds trimmed non-empty name/title constraints. Task activity events preserve old/new field snapshots; the generic `updated` event can represent changes to title, description, priority, due date, status, assignee, and milestone without adding event types. Active membership and role eligibility remain Phase 2 service checks.
+
+**Phase 1 scope exclusions:** Stage 3 routes and business services are not implemented. Frontend work remains scheduled for Stage 6.
+
+**Verification:** Connected PostgreSQL-backed suite: 31 passed, 0 failed, 0 skipped. Includes Stage 1/2 tests, Stage 3 model/integrity tests, connected Alembic metadata check, and isolated-schema migration upgrade/downgrade plus fresh-trigger coverage. Ruff, Python compilation, Alembic check, and `git diff --check` passed. Frontend files were unchanged; frontend checks were not rerun in this phase.
+
 **Commit/push:** Not done; awaiting user review and approval.
 
-**Next stage:** Stage 3 is not started or approved.
+**Next phase:** Stage 3 Phase 2 requires separate approval.

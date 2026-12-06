@@ -13,7 +13,9 @@ from alembic import command
 def require_test_database_url() -> str:
     database_url = os.environ.get("BUILDTRACE_TEST_DATABASE_URL")
     if not database_url:
-        database_url = dotenv_values(".env").get("BUILDTRACE_TEST_DATABASE_URL")
+        database_url = dotenv_values(".env", interpolate=True).get(
+            "BUILDTRACE_TEST_DATABASE_URL"
+        )
     if not database_url:
         pytest.exit("BUILDTRACE_TEST_DATABASE_URL is required; refusing to run tests without it")
     url = make_url(database_url)
