@@ -19,16 +19,36 @@ def require_test_database_url() -> str:
     if not database_url:
         pytest.exit("BUILDTRACE_TEST_DATABASE_URL is required; refusing to run tests without it")
     url = make_url(database_url)
+    expected_port_value = os.environ.get("BUILDTRACE_TEST_DATABASE_PORT", "5433")
+    try:
+        expected_port = int(expected_port_value)
+    except ValueError:
+        pytest.exit("BUILDTRACE_TEST_DATABASE_PORT must be 5432 or 5433")
+    if expected_port not in {5432, 5433}:
+        pytest.exit("BUILDTRACE_TEST_DATABASE_PORT must be 5432 or 5433")
+
+    # Local Compose owns the test database as buildtrace; CI uses its dedicated
+    # buildtrace_test role. Limit configuration to those known test roles.
+    expected_username = os.environ.get("BUILDTRACE_TEST_DATABASE_USER", "buildtrace")
+    if expected_username not in {"buildtrace", "buildtrace_test"}:
+        pytest.exit("BUILDTRACE_TEST_DATABASE_USER must be a recognized test database role")
+    if (expected_port, expected_username) not in {
+        (5433, "buildtrace"),
+        (5432, "buildtrace_test"),
+    }:
+        pytest.exit("Test database port and username must use a matching local or CI pair")
+
     if not url.drivername.startswith("postgresql"):
         pytest.exit("BUILDTRACE_TEST_DATABASE_URL must use PostgreSQL")
     if (
         url.host not in {"localhost", "127.0.0.1"}
-        or url.port != 5433
+        or url.port != expected_port
         or url.database != "buildtrace_test"
-        or url.username != "buildtrace"
+        or url.username != expected_username
     ):
         pytest.exit(
-            "BUILDTRACE_TEST_DATABASE_URL must target buildtrace@localhost:5433/buildtrace_test"
+            "BUILDTRACE_TEST_DATABASE_URL must target the configured test role "
+            f"on localhost:{expected_port}/buildtrace_test"
         )
     if not url.password or "${" in url.password or url.password.startswith("replace-with-"):
         pytest.exit("BUILDTRACE_TEST_DATABASE_URL must use the local PostgreSQL password")

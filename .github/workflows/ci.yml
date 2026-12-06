@@ -22,7 +22,9 @@ jobs:
           --health-timeout 5s
           --health-retries 10
     env:
-      BUILDTRACE_TEST_DATABASE_URL: postgresql+psycopg://buildtrace_test@localhost:5432/buildtrace_test
+      BUILDTRACE_TEST_DATABASE_PORT: "5432"
+      BUILDTRACE_TEST_DATABASE_USER: buildtrace_test
+      BUILDTRACE_TEST_DATABASE_URL: postgresql+psycopg://buildtrace_test:ci-trust@localhost:5432/buildtrace_test
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
