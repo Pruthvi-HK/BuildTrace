@@ -1,4 +1,4 @@
-# BuildTrace
+﻿# BuildTrace
 
 BuildTrace is a project workspace for student teams, project leaders, and faculty mentors. This repository is being built in the stages defined in [`spec.md`](spec.md).
 
@@ -6,9 +6,21 @@ BuildTrace is a project workspace for student teams, project leaders, and facult
 
 - FastAPI backend, PostgreSQL persistence, UUID models, and Alembic migrations.
 - Email and password registration, signed bearer tokens, and an authenticated current-user endpoint.
-- Project creation that commits the project and its initial Leader membership in the same transaction.
+- Project creation that commits the project and its first Leader membership in the same transaction.
 - Project list limited to active memberships; former membership rows remain in history.
 - React and Vite frontend scaffold.
+
+## Stage 2 project and membership management
+
+- Active project members can view project detail and membership history, including archived project history.
+- Only the active project Leader can update or archive projects, add existing active users, change non-Leader roles, remove non-Leader members, and transfer leadership.
+- Membership role changes, removals, and leadership transfers close the current membership episode with `left_at`; a new role episode gets a new `joined_at` and membership row.
+- Faculty Mentors cannot become Leaders. Leadership moves only to an active Student, in one database transaction.
+- Mutations lock the project row and recheck the actor's active Leader membership in the transaction. PostgreSQL constraints remain the final safeguard against duplicate active memberships and multiple Leaders.
+- Archived projects remain readable to active members, but normal project and membership mutations are rejected.
+- Membership history is visible only to current project members. Former members lose current project access.
+
+Membership episodes do not currently store a separate departure reason. A history reader can see the role and episode timestamps, but cannot distinguish removal, role change, or leadership transfer solely from a reason field.
 
 ## Local setup
 
@@ -21,15 +33,24 @@ Requirements: Python 3.12+, `uv`, Node.js 20+, and PostgreSQL.
 5. Start the API with `uv run uvicorn backend.app.main:app --reload`.
 6. In `frontend`, run `npm install` and `npm run dev`.
 
-Tests require `BUILDTRACE_TEST_DATABASE_URL` to point to a dedicated PostgreSQL database whose name includes `test`. The test fixture refuses to run without this setting and a matching server-side database check. The initial migration is applied by the fixture; each test truncates only its verified test database.
+Tests require `BUILDTRACE_TEST_DATABASE_URL` to point to `buildtrace@localhost:5433/buildtrace_test`. The test fixture reads the process environment first and falls back to the ignored local `.env` file. It refuses other hosts, ports, roles, or database names and verifies the connected database before applying migrations or truncating test records.
 
-## API routes in Stage 1
+## API routes
 
+- `GET /health`
 - `POST /api/v1/auth/register`
 - `POST /api/v1/auth/login` (OAuth2 password form)
 - `GET /api/v1/auth/me`
 - `POST /api/v1/projects`
 - `GET /api/v1/projects`
-- `GET /health`
+- `GET /api/v1/projects/{project_id}`
+- `PATCH /api/v1/projects/{project_id}`
+- `POST /api/v1/projects/{project_id}/archive`
+- `GET /api/v1/projects/{project_id}/members`
+- `GET /api/v1/projects/{project_id}/memberships/history`
+- `POST /api/v1/projects/{project_id}/memberships`
+- `PATCH /api/v1/projects/{project_id}/members/{user_id}/role`
+- `DELETE /api/v1/projects/{project_id}/members/{user_id}`
+- `POST /api/v1/projects/{project_id}/leadership-transfer`
 
-Frontend workflows, membership administration, milestones, task management, evidence, and review workflows arrive in their later approved stages.
+Frontend workflows, milestones, task management, evidence, and review workflows arrive in their later approved stages.

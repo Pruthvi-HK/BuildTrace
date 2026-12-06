@@ -1,21 +1,35 @@
-# BuildTrace development progress
+﻿# BuildTrace development progress
 
 ## Stage 1 — Project foundation and memberships
 
-**Status:** Implemented; PostgreSQL-backed tests pending local database access.
+**Status:** Implemented, verified, committed, and pushed.
 
-**Scope implemented:** Empty-repository foundation with FastAPI, SQLModel/SQLAlchemy, Alembic, PostgreSQL, React/Vite, local PostgreSQL Compose setup, and GitHub Actions checks. Added account registration/login and signed bearer-token authentication as the foundation for authorized project actions. Project creation creates the project and its first Leader membership in one transaction. Project listing is limited to active memberships; membership history is retained.
+**Scope:** FastAPI, PostgreSQL, SQLModel/SQLAlchemy, Alembic, React/Vite, local PostgreSQL Compose setup, CI checks, account registration/login, signed bearer-token authentication, project creation with initial Leader membership, and active-member project listing.
 
-**Architecture decisions:** UUID keys; email/password authentication with Argon2 password hashes and signed short-lived JWTs; project-scoped role enum; PostgreSQL partial unique indexes for one active membership per user and at most one active Leader; deferred PostgreSQL constraint triggers enforce exactly one active Leader for every non-archived project at transaction commit. Test setup requires `BUILDTRACE_TEST_DATABASE_URL` to point to PostgreSQL and checks that the connected database name includes `test` before applying migrations or truncating records.
+**Architecture:** UUID identifiers; Argon2 password hashes; signed short-lived JWTs; project-scoped role enum; PostgreSQL partial unique indexes prevent duplicate active memberships and multiple active Leaders; a deferred PostgreSQL trigger requires exactly one active Leader on every non-archived project. The test fixture fails closed unless `BUILDTRACE_TEST_DATABASE_URL` points to the dedicated `buildtrace_test` database.
 
-**Migration:** `0001_foundation` — users, projects, memberships, role constraint, membership indexes, and deferred Leader invariant triggers.
+**Migration:** `0001_foundation` — users, projects, memberships, role constraint, membership indexes, and deferred Leader invariant triggers. Stage 2 does not require a schema migration; existing `joined_at` and `left_at` columns represent membership role episodes.
 
-**API routes:** `GET /health`; `POST /api/v1/auth/register`; `POST /api/v1/auth/login`; `GET /api/v1/auth/me`; `POST /api/v1/projects`; `GET /api/v1/projects`.
+**Stage 1 verification:** PostgreSQL-backed tests, full backend tests, Ruff, Python compilation, Alembic checks, frontend lint, and frontend build passed during Stage 1 verification.
 
-**Verification:** `python -m compileall -q backend tests alembic` and `uv run ruff check .` passed. Offline Alembic upgrade and downgrade SQL generation passed. Frontend `npm run lint` and `npm run build` passed; `npm install` reported zero vulnerabilities. Pytest correctly failed closed because `BUILDTRACE_TEST_DATABASE_URL` is unset. Docker reports that the host cannot bind a local port in this environment, so live PostgreSQL migration and service tests could not be run here.
+**Git:** Commit `4891340` (`feat(stage-1): add project membership foundation`) on `main`, pushed to `origin/main` at `https://github.com/Pruthvi-HK/BuildTrace.git`.
 
-**Commit/push:** Not available; the supplied directory is not a Git repository and has no remotes configured.
+## Stage 2 — Membership management and authorization
 
-**Known limitations:** Account recovery, account deactivation/deletion, full frontend authentication/project workflows, membership administration, milestones, tasks, submissions, reviews, notifications, GitHub integration, and deployment hardening are not part of this stage. The static React screen is only the initial shell; its project actions remain disabled until the frontend workflow stage.
+**Status:** Implemented and verified; awaiting user review. Not committed or pushed.
 
-**Next stage:** Stage 2 — membership management and authorization. Before implementation, prepare a stage-specific plan covering member add/list/history, role changes, soft removal, atomic leadership transfer, archived project restrictions, active-role authorization dependencies, and corresponding tests.
+**Scope implemented:** Project detail/update/archive; active member listing and history; adding existing active users; role changes; soft removal; atomic leadership transfer. Active members, including Faculty Mentors and Students, can read project detail and membership history. The active Leader alone can mutate. Former members lose current project access. Archived project detail/history remain readable to active members, while normal mutations are rejected.
+
+**Integrity and transactions:** Every project mutation locks the project row, rechecks active Leader authorization in that transaction, and commits atomically. Existing PostgreSQL partial unique indexes and deferred Leader trigger remain the final integrity safeguards. Leadership transfer closes both current role episodes and creates the successor Leader and outgoing Student episodes in one transaction; a failure rolls the full change back. Faculty Mentors cannot hold project leadership.
+
+**History limitation:** Membership changes are retained as role episodes using `joined_at` and `left_at`. Explicit reasons (removal, role change, or leadership transfer) are not separately recorded in this stage.
+
+**Migration:** None; the current schema already supports Stage 2 records and invariants. SQLModel foreign-key metadata now explicitly matches the existing migration's `ON DELETE RESTRICT` constraints; no database migration was needed.
+
+**API routes added:** `GET`/`PATCH /api/v1/projects/{project_id}`, `POST /api/v1/projects/{project_id}/archive`, `GET /api/v1/projects/{project_id}/members`, `GET /api/v1/projects/{project_id}/memberships/history`, `POST /api/v1/projects/{project_id}/memberships`, `PATCH /api/v1/projects/{project_id}/members/{user_id}/role`, `DELETE /api/v1/projects/{project_id}/members/{user_id}`, and `POST /api/v1/projects/{project_id}/leadership-transfer`.
+
+**Verification:** Authenticated query confirmed `buildtrace@localhost:5433/buildtrace_test`; the connected Alembic revision is `0001_foundation`, and `alembic check` passed with no schema differences. Full PostgreSQL-backed suite: 16 passed, 0 failed, 0 skipped. Ruff, Python compilation, frontend lint, frontend production build, and `git diff --check` passed. Pytest emitted two non-failing dependency/configuration deprecation warnings. Test configuration loads the test URL from the process environment or ignored `.env` and enforces `buildtrace@localhost:5433/buildtrace_test`. No Stage 2 migration is required.
+
+**Commit/push:** Not done; awaiting user review and approval.
+
+**Next stage:** Stage 3 is not started or approved.

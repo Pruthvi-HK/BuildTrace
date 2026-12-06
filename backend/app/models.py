@@ -32,7 +32,9 @@ class Project(SQLModel, table=True):
     id: UUID = Field(default_factory=uuid4, primary_key=True)
     name: str = Field(max_length=160, nullable=False)
     description: str = Field(default="", max_length=5000, nullable=False)
-    created_by_user_id: UUID = Field(foreign_key="users.id", nullable=False)
+    created_by_user_id: UUID = Field(
+        foreign_key="users.id", ondelete="RESTRICT", nullable=False
+    )
     created_at: datetime = Field(default_factory=utc_now, nullable=False)
     archived_at: datetime | None = Field(default=None)
 
@@ -59,8 +61,12 @@ class Membership(SQLModel, table=True):
     )
 
     id: UUID = Field(default_factory=uuid4, primary_key=True)
-    project_id: UUID = Field(foreign_key="projects.id", nullable=False, index=True)
-    user_id: UUID = Field(foreign_key="users.id", nullable=False, index=True)
+    project_id: UUID = Field(
+        foreign_key="projects.id", ondelete="RESTRICT", nullable=False, index=True
+    )
+    user_id: UUID = Field(
+        foreign_key="users.id", ondelete="RESTRICT", nullable=False, index=True
+    )
     role: ProjectRole = Field(sa_column=Column(String(20), nullable=False))
     joined_at: datetime = Field(default_factory=utc_now, nullable=False)
     left_at: datetime | None = Field(default=None)
