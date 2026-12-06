@@ -1,0 +1,33 @@
+[project]
+name = "buildtrace"
+version = "0.1.0"
+description = "Secure project management and work verification for student teams"
+requires-python = ">=3.12"
+dependencies = [
+    "alembic>=1.13,<2",
+    "fastapi>=0.115,<1",
+    "email-validator>=2.2,<3",
+    "python-multipart>=0.0.20,<1",
+    "psycopg[binary]>=3.2,<4",
+    "pydantic-settings>=2.6,<3",
+    "pyjwt>=2.10,<3",
+    "pwdlib[argon2]>=0.2,<1",
+    "sqlmodel>=0.0.22,<1",
+    "uvicorn[standard]>=0.32,<1",
+]
+
+[dependency-groups]
+dev = ["httpx>=0.27,<1", "pytest>=8.3,<9", "ruff>=0.8,<1"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+exclude = [".uv-cache", ".uv-python", ".venv", "node_modules", "dist"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+pythonpath = ["."]

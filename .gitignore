@@ -1,0 +1,15 @@
+.venv/
+.uv-cache/
+.uv-python/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+*.tsbuildinfo
+.env
+.env.*
+!.env.example
+node_modules/
+dist/
+coverage.xml
+.coverage

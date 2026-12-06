@@ -1,0 +1,20 @@
+services:
+  postgres:
+    image: postgres:18
+    environment:
+      POSTGRES_USER: buildtrace
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env before starting BuildTrace PostgreSQL}
+      POSTGRES_DB: buildtrace
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - buildtrace-postgres:/var/lib/postgresql
+      - ./docker/postgres/init-test-db.sql:/docker-entrypoint-initdb.d/01-test-db.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U buildtrace -d buildtrace"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  buildtrace-postgres:
