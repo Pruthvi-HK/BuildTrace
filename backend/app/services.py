@@ -1,13 +1,37 @@
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from uuid import UUID
 
+from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
-from backend.app.models import Membership, Project, ProjectRole, User
-from backend.app.schemas import ProjectCreate, ProjectUpdate
+from backend.app.models import (
+    Membership,
+    Milestone,
+    MilestoneStatus,
+    Project,
+    ProjectRole,
+    Task,
+    TaskActivity,
+    TaskActivityType,
+    TaskPriority,
+    TaskStatus,
+    User,
+)
+from backend.app.schemas import (
+    MilestoneCreate,
+    MilestoneRead,
+    MilestoneUpdate,
+    ProjectCreate,
+    ProjectUpdate,
+    SortOrder,
+    TaskCreate,
+    TaskRead,
+    TaskSortField,
+    TaskUpdate,
+)
 
 
 class DuplicateEmailError(Exception):
@@ -57,6 +81,144 @@ def _lock_project(session: Session, project_id: UUID) -> Project:
     return project
 
 
+def _project_for_active_member(
+    session: Session, project_id: UUID, actor_id: UUID
+) -> tuple[Project, Membership]:
+    """Share-lock the project while authorizing a read against active membership."""
+    project = session.exec(
+        select(Project).where(Project.id == project_id).with_for_update(read=True)
+    ).first()
+    if project is None:
+        raise NotFoundError("Project not found")
+    membership = session.exec(
+        select(Membership).where(
+            Membership.project_id == project_id,
+            Membership.user_id == actor_id,
+            Membership.left_at.is_(None),
+        )
+    ).first()
+    if membership is None:
+        raise NotFoundError("Project not found")
+    return project, membership
+
+
+def _lock_milestone(session: Session, project_id: UUID, milestone_id: UUID) -> Milestone:
+    milestone = session.exec(
+        select(Milestone)
+        .where(Milestone.id == milestone_id, Milestone.project_id == project_id)
+        .with_for_update()
+    ).first()
+    if milestone is None:
+        raise NotFoundError("Milestone not found")
+    return milestone
+
+
+def _lock_active_member(session: Session, project_id: UUID, user_id: UUID) -> Membership:
+    membership = session.exec(
+        select(Membership)
+        .where(
+            Membership.project_id == project_id,
+            Membership.user_id == user_id,
+            Membership.left_at.is_(None),
+        )
+        .with_for_update()
+    ).first()
+    if membership is None:
+        raise NotFoundError("Project not found")
+    return membership
+
+
+def _require_eligible_assignee(
+    session: Session, project_id: UUID, user_id: UUID
+) -> Membership:
+    membership = session.exec(
+        select(Membership)
+        .join(User, User.id == Membership.user_id)
+        .where(
+            Membership.project_id == project_id,
+            Membership.user_id == user_id,
+            Membership.left_at.is_(None),
+            User.is_active.is_(True),
+        )
+        .with_for_update(of=Membership)
+    ).first()
+    if membership is None:
+        raise NotFoundError("Eligible active project assignee not found")
+    if membership.role not in {ProjectRole.LEADER, ProjectRole.STUDENT}:
+        raise ConflictError("Task assignees must be active Leaders or Students")
+    return membership
+
+
+def _task_snapshot_value(value: object) -> object:
+    if isinstance(value, (UUID,)):
+        return str(value)
+    if isinstance(value, (datetime, date)):
+        return value.isoformat()
+    if hasattr(value, "value"):
+        return value.value
+    return value
+
+
+def _task_snapshot(task: Task, fields: tuple[str, ...]) -> dict[str, object]:
+    return {
+        field: _task_snapshot_value(getattr(task, field))
+        for field in fields
+    }
+
+
+def _milestone_response(milestone: Milestone) -> MilestoneRead:
+    return MilestoneRead(
+        id=milestone.id,
+        project_id=milestone.project_id,
+        name=milestone.name,
+        description=milestone.description,
+        target_date=milestone.target_date,
+        position=milestone.position,
+        status=milestone.status,
+        created_by_user_id=milestone.created_by_user_id,
+        created_at=milestone.created_at,
+        updated_at=milestone.updated_at,
+        archived_at=milestone.archived_at,
+    )
+
+
+def _task_response(task: Task) -> TaskRead:
+    return TaskRead(
+        id=task.id,
+        project_id=task.project_id,
+        milestone_id=task.milestone_id,
+        title=task.title,
+        description=task.description,
+        status=task.status,
+        priority=task.priority,
+        due_date=task.due_date,
+        assignee_user_id=task.assignee_user_id,
+        created_by_user_id=task.created_by_user_id,
+        created_at=task.created_at,
+        updated_at=task.updated_at,
+        completed_at=task.completed_at,
+    )
+
+
+def _add_task_activity(
+    session: Session,
+    task: Task,
+    actor_id: UUID,
+    event_type: TaskActivityType,
+    old_values: dict[str, object],
+    new_values: dict[str, object],
+) -> None:
+    session.add(
+        TaskActivity(
+            task_id=task.id,
+            actor_user_id=actor_id,
+            event_type=event_type,
+            old_values=old_values,
+            new_values=new_values,
+        )
+    )
+
+
 def _require_active_leader(session: Session, project_id: UUID, actor_id: UUID) -> Membership:
     membership = session.exec(
         select(Membership)
@@ -94,6 +256,16 @@ def _lock_active_membership(
     if membership is None:
         raise NotFoundError("Active project membership not found")
     return membership
+
+
+def _require_no_assigned_tasks(session: Session, project_id: UUID, user_id: UUID) -> None:
+    assigned_count = session.exec(
+        select(func.count())
+        .select_from(Task)
+        .where(Task.project_id == project_id, Task.assignee_user_id == user_id)
+    ).one()
+    if assigned_count:
+        raise ConflictError("Reassign all tasks before changing or removing this member")
 
 
 def register_user(session: Session, email: str, password_hash: str) -> User:
@@ -184,6 +356,482 @@ def list_membership_history(session: Session, project_id: UUID, actor_id: UUID):
     return list(session.exec(statement).all())
 
 
+def list_project_milestones(
+    session: Session, project_id: UUID, actor_id: UUID
+) -> list[Milestone]:
+    _project_for_active_member(session, project_id, actor_id)
+    return list(
+        session.exec(
+            select(Milestone)
+            .where(Milestone.project_id == project_id)
+            .order_by(Milestone.position, Milestone.created_at, Milestone.id)
+        ).all()
+    )
+
+
+def get_project_milestone(
+    session: Session, project_id: UUID, actor_id: UUID, milestone_id: UUID
+) -> Milestone:
+    _project_for_active_member(session, project_id, actor_id)
+    milestone = session.exec(
+        select(Milestone).where(
+            Milestone.project_id == project_id, Milestone.id == milestone_id
+        )
+    ).first()
+    if milestone is None:
+        raise NotFoundError("Milestone not found")
+    return milestone
+
+
+def create_milestone(
+    session: Session, actor_id: UUID, project_id: UUID, data: MilestoneCreate
+) -> MilestoneRead:
+    with _atomic(session):
+        project = _lock_project(session, project_id)
+        _require_active_leader(session, project_id, actor_id)
+        _require_writable(project)
+        milestone = Milestone(
+            project_id=project_id,
+            created_by_user_id=actor_id,
+            name=data.name,
+            description=data.description,
+            target_date=data.target_date,
+            position=data.position,
+            status=MilestoneStatus.PLANNED,
+        )
+        session.add(milestone)
+        session.flush()
+        response = _milestone_response(milestone)
+    return response
+
+
+def update_milestone(
+    session: Session,
+    actor_id: UUID,
+    project_id: UUID,
+    milestone_id: UUID,
+    data: MilestoneUpdate,
+) -> MilestoneRead:
+    with _atomic(session):
+        project = _lock_project(session, project_id)
+        _require_active_leader(session, project_id, actor_id)
+        _require_writable(project)
+        milestone = _lock_milestone(session, project_id, milestone_id)
+        if milestone.archived_at is not None:
+            raise ConflictError("Archived milestones cannot be modified")
+
+        changes = data.model_dump(exclude_unset=True)
+        if changes.get("status") == MilestoneStatus.COMPLETED:
+            incomplete_count = session.exec(
+                select(func.count())
+                .select_from(Task)
+                .where(
+                    Task.project_id == project_id,
+                    Task.milestone_id == milestone_id,
+                    Task.status != TaskStatus.COMPLETED,
+                )
+            ).one()
+            if incomplete_count:
+                raise ConflictError("All milestone tasks must be completed first")
+        for field, value in changes.items():
+            setattr(milestone, field, value)
+        milestone.updated_at = datetime.now(UTC)
+        session.flush()
+        response = _milestone_response(milestone)
+    return response
+
+
+def archive_milestone(
+    session: Session, actor_id: UUID, project_id: UUID, milestone_id: UUID
+) -> MilestoneRead:
+    with _atomic(session):
+        project = _lock_project(session, project_id)
+        _require_active_leader(session, project_id, actor_id)
+        _require_writable(project)
+        milestone = _lock_milestone(session, project_id, milestone_id)
+        if milestone.archived_at is not None:
+            raise ConflictError("Milestone is already archived")
+        archived_at = datetime.now(UTC)
+        milestone.archived_at = archived_at
+        milestone.updated_at = archived_at
+        session.flush()
+        response = _milestone_response(milestone)
+    return response
+
+
+def _lock_task(session: Session, project_id: UUID, task_id: UUID) -> Task:
+    task = session.exec(
+        select(Task)
+        .where(Task.id == task_id, Task.project_id == project_id)
+        .with_for_update()
+    ).first()
+    if task is None:
+        raise NotFoundError("Task not found")
+    return task
+
+
+def _task_for_active_member(
+    session: Session, project_id: UUID, actor_id: UUID, task_id: UUID
+) -> tuple[Membership, Task]:
+    _, membership = _project_for_active_member(session, project_id, actor_id)
+    task = session.exec(
+        select(Task).where(Task.project_id == project_id, Task.id == task_id)
+    ).first()
+    if task is None:
+        raise NotFoundError("Task not found")
+    if membership.role == ProjectRole.STUDENT and task.assignee_user_id != actor_id:
+        raise NotFoundError("Task not found")
+    return membership, task
+
+
+def _validate_task_milestone(
+    session: Session,
+    project_id: UUID,
+    milestone_id: UUID | None,
+    task_status: TaskStatus,
+) -> Milestone | None:
+    if milestone_id is None:
+        return None
+    milestone = _lock_milestone(session, project_id, milestone_id)
+    if milestone.archived_at is not None:
+        raise ConflictError("Tasks cannot be assigned to archived milestones")
+    if milestone.status == MilestoneStatus.COMPLETED and task_status != TaskStatus.COMPLETED:
+        raise ConflictError("Incomplete tasks cannot be assigned to completed milestones")
+    return milestone
+
+
+def create_task(
+    session: Session, actor_id: UUID, project_id: UUID, data: TaskCreate
+) -> TaskRead:
+    with _atomic(session):
+        project = _lock_project(session, project_id)
+        _require_active_leader(session, project_id, actor_id)
+        _require_writable(project)
+        _require_eligible_assignee(session, project_id, data.assignee_user_id)
+        _validate_task_milestone(
+            session, project_id, data.milestone_id, TaskStatus.TODO
+        )
+        task = Task(
+            project_id=project_id,
+            milestone_id=data.milestone_id,
+            title=data.title,
+            description=data.description,
+            priority=data.priority,
+            due_date=data.due_date,
+            assignee_user_id=data.assignee_user_id,
+            created_by_user_id=actor_id,
+            status=TaskStatus.TODO,
+        )
+        session.add(task)
+        session.flush()
+        _add_task_activity(
+            session,
+            task,
+            actor_id,
+            TaskActivityType.CREATED,
+            {},
+            _task_snapshot(
+                task,
+                (
+                    "title",
+                    "description",
+                    "status",
+                    "priority",
+                    "due_date",
+                    "assignee_user_id",
+                    "milestone_id",
+                ),
+            ),
+        )
+        session.flush()
+        response = _task_response(task)
+    return response
+
+
+def list_project_tasks(
+    session: Session,
+    project_id: UUID,
+    actor_id: UUID,
+    *,
+    task_status: TaskStatus | None = None,
+    assignee_user_id: UUID | None = None,
+    milestone_id: UUID | None = None,
+    priority: TaskPriority | None = None,
+    due_before: date | None = None,
+    due_after: date | None = None,
+    sort_by: TaskSortField = "created_at",
+    sort_order: SortOrder = "desc",
+    limit: int = 50,
+    offset: int = 0,
+) -> tuple[list[Task], int]:
+    _, membership = _project_for_active_member(session, project_id, actor_id)
+    if membership.role == ProjectRole.STUDENT and assignee_user_id not in {
+        None,
+        actor_id,
+    }:
+        raise ForbiddenError("Students can only filter their own assigned tasks")
+    if membership.role != ProjectRole.STUDENT and assignee_user_id is not None:
+        active_assignee = session.exec(
+            select(Membership.id)
+            .join(User, User.id == Membership.user_id)
+            .where(
+                Membership.project_id == project_id,
+                Membership.user_id == assignee_user_id,
+                Membership.left_at.is_(None),
+                User.is_active.is_(True),
+            )
+        ).first()
+        if active_assignee is None:
+            raise NotFoundError("Active project member not found")
+    if milestone_id is not None and session.exec(
+        select(Milestone.id).where(
+            Milestone.id == milestone_id, Milestone.project_id == project_id
+        )
+    ).first() is None:
+        raise NotFoundError("Milestone not found")
+
+    filters = [Task.project_id == project_id]
+    if membership.role == ProjectRole.STUDENT:
+        filters.append(Task.assignee_user_id == actor_id)
+    elif assignee_user_id is not None:
+        filters.append(Task.assignee_user_id == assignee_user_id)
+    if task_status is not None:
+        filters.append(Task.status == task_status)
+    if milestone_id is not None:
+        filters.append(Task.milestone_id == milestone_id)
+    if priority is not None:
+        filters.append(Task.priority == priority)
+    if due_before is not None:
+        filters.append(Task.due_date <= due_before)
+    if due_after is not None:
+        filters.append(Task.due_date >= due_after)
+
+    total = session.exec(
+        select(func.count()).select_from(Task).where(*filters)
+    ).one()
+    sort_columns = {
+        "status": Task.status,
+        "assignee": Task.assignee_user_id,
+        "milestone": Task.milestone_id,
+        "priority": Task.priority,
+        "due_date": Task.due_date,
+        "created_at": Task.created_at,
+    }
+    sort_column = sort_columns[sort_by]
+    order_expression = sort_column.asc() if sort_order == "asc" else sort_column.desc()
+    if sort_by == "due_date":
+        order_expression = (
+            sort_column.asc().nulls_last()
+            if sort_order == "asc"
+            else sort_column.desc().nulls_last()
+        )
+    tasks = list(
+        session.exec(
+            select(Task)
+            .where(*filters)
+            .order_by(order_expression, Task.id.asc())
+            .limit(limit)
+            .offset(offset)
+        ).all()
+    )
+    return tasks, total
+
+
+def get_project_task(
+    session: Session, project_id: UUID, actor_id: UUID, task_id: UUID
+) -> Task:
+    _, task = _task_for_active_member(session, project_id, actor_id, task_id)
+    return task
+
+
+def list_task_activity(
+    session: Session,
+    project_id: UUID,
+    actor_id: UUID,
+    task_id: UUID,
+    *,
+    limit: int = 50,
+    offset: int = 0,
+) -> tuple[list[TaskActivity], int]:
+    _task_for_active_member(session, project_id, actor_id, task_id)
+    filters = [TaskActivity.task_id == task_id]
+    total = session.exec(
+        select(func.count()).select_from(TaskActivity).where(*filters)
+    ).one()
+    activities = list(
+        session.exec(
+            select(TaskActivity)
+            .where(*filters)
+            .order_by(TaskActivity.created_at.desc(), TaskActivity.id.desc())
+            .limit(limit)
+            .offset(offset)
+        ).all()
+    )
+    return activities, total
+
+
+_TASK_TRANSITIONS = {
+    TaskStatus.TODO: {TaskStatus.IN_PROGRESS, TaskStatus.BLOCKED, TaskStatus.COMPLETED},
+    TaskStatus.IN_PROGRESS: {TaskStatus.BLOCKED, TaskStatus.COMPLETED},
+    TaskStatus.BLOCKED: {TaskStatus.IN_PROGRESS, TaskStatus.COMPLETED},
+    TaskStatus.COMPLETED: {TaskStatus.IN_PROGRESS},
+}
+
+_TASK_ACTIVITY_FIELDS = (
+    "title",
+    "description",
+    "status",
+    "priority",
+    "due_date",
+    "assignee_user_id",
+    "milestone_id",
+    "completed_at",
+)
+
+
+def update_task(
+    session: Session,
+    actor_id: UUID,
+    project_id: UUID,
+    task_id: UUID,
+    data: TaskUpdate,
+) -> TaskRead:
+    with _atomic(session):
+        project = _lock_project(session, project_id)
+        membership = _lock_active_member(session, project_id, actor_id)
+        _require_writable(project)
+        task = _lock_task(session, project_id, task_id)
+        if membership.role == ProjectRole.FACULTY_MENTOR:
+            raise ForbiddenError("Faculty Mentors cannot modify tasks")
+
+        changes = data.model_dump(exclude_unset=True)
+        if membership.role == ProjectRole.STUDENT:
+            if set(changes) != {"status"}:
+                raise ForbiddenError("Students may only update their task status")
+            if task.assignee_user_id != actor_id:
+                raise NotFoundError("Task not found")
+
+        old_snapshot = _task_snapshot(task, _TASK_ACTIVITY_FIELDS)
+        current_milestone_id = task.milestone_id
+        old_status = task.status
+        requested_status = changes.get("status", old_status)
+        if requested_status != old_status and requested_status not in _TASK_TRANSITIONS[old_status]:
+            raise ConflictError("Invalid task status transition")
+
+        if "assignee_user_id" in changes and changes["assignee_user_id"] != task.assignee_user_id:
+            _require_eligible_assignee(
+                session, project_id, changes["assignee_user_id"]
+            )
+
+        final_milestone_id = changes.get("milestone_id", current_milestone_id)
+        if final_milestone_id != current_milestone_id:
+            target_milestone = _validate_task_milestone(
+                session, project_id, final_milestone_id, requested_status
+            )
+        else:
+            target_milestone = (
+                _lock_milestone(session, project_id, current_milestone_id)
+                if current_milestone_id is not None
+                else None
+            )
+
+        auto_reopened_milestone: Milestone | None = None
+        if (
+            old_status == TaskStatus.COMPLETED
+            and requested_status == TaskStatus.IN_PROGRESS
+            and final_milestone_id == current_milestone_id
+            and target_milestone is not None
+            and target_milestone.status == MilestoneStatus.COMPLETED
+        ):
+            target_milestone.status = MilestoneStatus.IN_PROGRESS
+            target_milestone.updated_at = datetime.now(UTC)
+            auto_reopened_milestone = target_milestone
+        elif (
+            target_milestone is not None
+            and target_milestone.status == MilestoneStatus.COMPLETED
+            and requested_status != TaskStatus.COMPLETED
+        ):
+            raise ConflictError("Incomplete tasks cannot be assigned to completed milestones")
+
+        for field, value in changes.items():
+            setattr(task, field, value)
+        if requested_status == TaskStatus.COMPLETED and old_status != TaskStatus.COMPLETED:
+            task.completed_at = datetime.now(UTC)
+        elif old_status == TaskStatus.COMPLETED and requested_status == TaskStatus.IN_PROGRESS:
+            task.completed_at = None
+
+        changed_fields = {
+            field
+            for field in changes
+            if old_snapshot.get(field) != _task_snapshot_value(getattr(task, field))
+        }
+        if old_status != requested_status:
+            changed_fields.add("status")
+        if old_snapshot["completed_at"] != _task_snapshot_value(task.completed_at):
+            changed_fields.add("completed_at")
+        if changed_fields:
+            task.updated_at = datetime.now(UTC)
+            session.flush()
+            new_snapshot = _task_snapshot(task, _TASK_ACTIVITY_FIELDS)
+            if "status" in changed_fields:
+                old_status_values = {
+                    "status": old_snapshot["status"],
+                    "completed_at": old_snapshot["completed_at"],
+                }
+                new_status_values = {
+                    "status": new_snapshot["status"],
+                    "completed_at": new_snapshot["completed_at"],
+                }
+                if auto_reopened_milestone is not None:
+                    old_status_values["milestone_status"] = MilestoneStatus.COMPLETED.value
+                    new_status_values["milestone_status"] = MilestoneStatus.IN_PROGRESS.value
+                _add_task_activity(
+                    session,
+                    task,
+                    actor_id,
+                    TaskActivityType.STATUS_CHANGED,
+                    old_status_values,
+                    new_status_values,
+                )
+            if "assignee_user_id" in changed_fields:
+                _add_task_activity(
+                    session,
+                    task,
+                    actor_id,
+                    TaskActivityType.ASSIGNEE_CHANGED,
+                    {"assignee_user_id": old_snapshot["assignee_user_id"]},
+                    {"assignee_user_id": new_snapshot["assignee_user_id"]},
+                )
+            if "milestone_id" in changed_fields:
+                _add_task_activity(
+                    session,
+                    task,
+                    actor_id,
+                    TaskActivityType.MILESTONE_CHANGED,
+                    {"milestone_id": old_snapshot["milestone_id"]},
+                    {"milestone_id": new_snapshot["milestone_id"]},
+                )
+            generic_fields = changed_fields & {
+                "title",
+                "description",
+                "priority",
+                "due_date",
+            }
+            if generic_fields:
+                fields = tuple(sorted(generic_fields))
+                _add_task_activity(
+                    session,
+                    task,
+                    actor_id,
+                    TaskActivityType.UPDATED,
+                    {field: old_snapshot[field] for field in fields},
+                    {field: new_snapshot[field] for field in fields},
+                )
+        session.flush()
+        response = _task_response(task)
+    return response
+
+
 def update_project(
     session: Session, actor_id: UUID, project_id: UUID, data: ProjectUpdate
 ) -> tuple[Project, UUID]:
@@ -259,6 +907,8 @@ def change_member_role(
             raise ConflictError("The current Leader must use leadership transfer")
         if current.role == role:
             raise ConflictError("Member already has this project role")
+        if current.role == ProjectRole.STUDENT and role == ProjectRole.FACULTY_MENTOR:
+            _require_no_assigned_tasks(session, project_id, user_id)
         changed_at = datetime.now(UTC)
         current.left_at = changed_at
         session.flush()
@@ -283,6 +933,7 @@ def remove_project_member(
         current = _lock_active_membership(session, project_id, user_id)
         if current.role == ProjectRole.LEADER:
             raise ConflictError("Leadership must be transferred before the Leader can leave")
+        _require_no_assigned_tasks(session, project_id, user_id)
         current.left_at = datetime.now(UTC)
 
 

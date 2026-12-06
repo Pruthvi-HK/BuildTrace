@@ -22,6 +22,32 @@ BuildTrace is a project workspace for student teams, project leaders, and facult
 
 Membership episodes do not currently store a separate departure reason. A history reader can see the role and episode timestamps, but cannot distinguish removal, role change, or leadership transfer solely from a reason field.
 
+## Stage 3 milestone and task API
+
+Milestones and tasks are scoped to a project. Dates use ISO `YYYY-MM-DD` values. Milestone lists include archived milestones so they remain available as history. Archiving a milestone preserves its tasks and activity. Archived projects and milestones remain readable to active project members, but cannot be modified.
+
+Only the active project Leader can create or change milestones, create tasks, or update any task field. Faculty Mentors can read every project task and its activity but cannot change tasks. Students can read only their currently assigned tasks and activity, and can update only the status of their own tasks. Former members cannot read current project tasks or task history. Cross-project task and milestone IDs return not found.
+
+Task assignment requires an active Leader or Student membership in the same project. Leaders must reassign every task, including completed tasks, before removing its assignee or changing an assigned Student to Faculty Mentor. New tasks cannot be linked to archived or completed milestones. Existing tasks may be detached from archived milestones. A completed milestone can contain only completed tasks; reopening one of its completed tasks returns the milestone to `in_progress`. Completing tasks does not automatically complete the milestone. Tasks cannot be deleted through the API.
+
+Task listing supports `status`, `assignee_user_id`, `milestone_id`, `priority`, `due_before`, and `due_after` filters. Use `sort_by` (`status`, `assignee`, `milestone`, `priority`, `due_date`, or `created_at`) with `sort_order` (`asc` or `desc`). Task and activity responses use `limit` (default 50, maximum 100) and `offset` (default 0) pagination.
+
+Milestone endpoints:
+
+- `POST /api/v1/projects/{project_id}/milestones`
+- `GET /api/v1/projects/{project_id}/milestones`
+- `GET /api/v1/projects/{project_id}/milestones/{milestone_id}`
+- `PATCH /api/v1/projects/{project_id}/milestones/{milestone_id}`
+- `POST /api/v1/projects/{project_id}/milestones/{milestone_id}/archive`
+
+Task endpoints:
+
+- `POST /api/v1/projects/{project_id}/tasks`
+- `GET /api/v1/projects/{project_id}/tasks`
+- `GET /api/v1/projects/{project_id}/tasks/{task_id}`
+- `PATCH /api/v1/projects/{project_id}/tasks/{task_id}`
+- `GET /api/v1/projects/{project_id}/tasks/{task_id}/activity`
+
 ## Local setup
 
 Requirements: Python 3.12+, `uv`, Node.js 20+, and PostgreSQL.
@@ -53,4 +79,4 @@ Tests require `BUILDTRACE_TEST_DATABASE_URL` to point to `buildtrace@localhost:5
 - `DELETE /api/v1/projects/{project_id}/members/{user_id}`
 - `POST /api/v1/projects/{project_id}/leadership-transfer`
 
-Frontend workflows, milestones, task management, evidence, and review workflows arrive in their later approved stages.
+Frontend workflows, evidence, and review workflows arrive in later stages. Stage 3 milestone and task operations are currently exposed through the backend API.

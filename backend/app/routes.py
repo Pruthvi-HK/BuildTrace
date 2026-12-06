@@ -1,12 +1,13 @@
+from datetime import date
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from fastapi.security import OAuth2PasswordRequestForm
 from sqlmodel import select
 
 from backend.app.dependencies import CurrentUser, SessionDep
-from backend.app.models import Membership, User
+from backend.app.models import Membership, TaskPriority, TaskStatus, User
 from backend.app.schemas import (
     LeadershipTransferRead,
     LeadershipTransferRequest,
@@ -14,10 +15,20 @@ from backend.app.schemas import (
     MembershipHistoryRead,
     MembershipRead,
     MembershipRoleUpdate,
+    MilestoneCreate,
+    MilestoneRead,
+    MilestoneUpdate,
     ProjectCreate,
     ProjectMemberRead,
     ProjectRead,
     ProjectUpdate,
+    SortOrder,
+    TaskActivityPage,
+    TaskCreate,
+    TaskPage,
+    TaskRead,
+    TaskSortField,
+    TaskUpdate,
     TokenResponse,
     UserCreate,
     UserRead,
@@ -26,17 +37,27 @@ from backend.app.security import create_access_token, hash_password, verify_pass
 from backend.app.services import (
     DuplicateEmailError,
     add_project_member,
+    archive_milestone,
     archive_project,
     change_member_role,
+    create_milestone,
     create_project_with_leader,
+    create_task,
     get_project_for_member,
+    get_project_milestone,
+    get_project_task,
     list_active_project_members,
     list_membership_history,
+    list_project_milestones,
+    list_project_tasks,
     list_projects_for_user,
+    list_task_activity,
     register_user,
     remove_project_member,
     transfer_project_leadership,
+    update_milestone,
     update_project,
+    update_task,
 )
 
 router = APIRouter(prefix="/api/v1")
@@ -222,4 +243,148 @@ def transfer_project_leadership_route(
     return LeadershipTransferRead(
         current_leader=_membership_read(current_leader),
         outgoing_leader=_membership_read(outgoing_leader),
+    )
+
+
+@router.post(
+    "/projects/{project_id}/milestones",
+    response_model=MilestoneRead,
+    status_code=status.HTTP_201_CREATED,
+)
+def create_project_milestone(
+    project_id: UUID, data: MilestoneCreate, user: CurrentUser, session: SessionDep
+) -> MilestoneRead:
+    return create_milestone(session, user.id, project_id, data)
+
+
+@router.get(
+    "/projects/{project_id}/milestones", response_model=list[MilestoneRead]
+)
+def get_project_milestones(
+    project_id: UUID, user: CurrentUser, session: SessionDep
+) -> list[MilestoneRead]:
+    return list_project_milestones(session, project_id, user.id)
+
+
+@router.get(
+    "/projects/{project_id}/milestones/{milestone_id}", response_model=MilestoneRead
+)
+def get_project_milestone_route(
+    project_id: UUID, milestone_id: UUID, user: CurrentUser, session: SessionDep
+) -> MilestoneRead:
+    return get_project_milestone(session, project_id, user.id, milestone_id)
+
+
+@router.patch(
+    "/projects/{project_id}/milestones/{milestone_id}", response_model=MilestoneRead
+)
+def update_project_milestone(
+    project_id: UUID,
+    milestone_id: UUID,
+    data: MilestoneUpdate,
+    user: CurrentUser,
+    session: SessionDep,
+) -> MilestoneRead:
+    return update_milestone(session, user.id, project_id, milestone_id, data)
+
+
+@router.post(
+    "/projects/{project_id}/milestones/{milestone_id}/archive",
+    response_model=MilestoneRead,
+)
+def archive_project_milestone(
+    project_id: UUID, milestone_id: UUID, user: CurrentUser, session: SessionDep
+) -> MilestoneRead:
+    return archive_milestone(session, user.id, project_id, milestone_id)
+
+
+@router.post(
+    "/projects/{project_id}/tasks",
+    response_model=TaskRead,
+    status_code=status.HTTP_201_CREATED,
+)
+def create_project_task(
+    project_id: UUID, data: TaskCreate, user: CurrentUser, session: SessionDep
+) -> TaskRead:
+    return create_task(session, user.id, project_id, data)
+
+
+@router.get("/projects/{project_id}/tasks", response_model=TaskPage)
+def get_project_tasks(
+    project_id: UUID,
+    user: CurrentUser,
+    session: SessionDep,
+    task_status: Annotated[TaskStatus | None, Query(alias="status")] = None,
+    assignee_user_id: UUID | None = None,
+    milestone_id: UUID | None = None,
+    priority: TaskPriority | None = None,
+    due_before: date | None = None,
+    due_after: date | None = None,
+    sort_by: TaskSortField = "created_at",
+    sort_order: SortOrder = "desc",
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> TaskPage:
+    if due_after is not None and due_before is not None and due_after > due_before:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="due_after must be on or before due_before",
+        )
+    tasks, total = list_project_tasks(
+        session,
+        project_id,
+        user.id,
+        task_status=task_status,
+        assignee_user_id=assignee_user_id,
+        milestone_id=milestone_id,
+        priority=priority,
+        due_before=due_before,
+        due_after=due_after,
+        sort_by=sort_by,
+        sort_order=sort_order,
+        limit=limit,
+        offset=offset,
+    )
+    return TaskPage(items=tasks, total=total, limit=limit, offset=offset)
+
+
+@router.get(
+    "/projects/{project_id}/tasks/{task_id}", response_model=TaskRead
+)
+def get_project_task_route(
+    project_id: UUID, task_id: UUID, user: CurrentUser, session: SessionDep
+) -> TaskRead:
+    return get_project_task(session, project_id, user.id, task_id)
+
+
+@router.patch(
+    "/projects/{project_id}/tasks/{task_id}", response_model=TaskRead
+)
+def update_project_task(
+    project_id: UUID,
+    task_id: UUID,
+    data: TaskUpdate,
+    user: CurrentUser,
+    session: SessionDep,
+) -> TaskRead:
+    return update_task(session, user.id, project_id, task_id, data)
+
+
+@router.get(
+    "/projects/{project_id}/tasks/{task_id}/activity",
+    response_model=TaskActivityPage,
+)
+def get_project_task_activity(
+    project_id: UUID,
+    task_id: UUID,
+    user: CurrentUser,
+    session: SessionDep,
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> TaskActivityPage:
+    activities, total = list_task_activity(
+        session, project_id, user.id, task_id, limit=limit, offset=offset
+    )
+    return TaskActivityPage(
+        items=activities, total=total, limit=limit, offset=offset
     )

@@ -1,10 +1,17 @@
-from datetime import datetime
+from datetime import date, datetime
+from typing import Literal
 from uuid import UUID
 
 from pydantic import EmailStr, field_validator, model_validator
 from sqlmodel import Field, SQLModel
 
-from backend.app.models import ProjectRole
+from backend.app.models import (
+    MilestoneStatus,
+    ProjectRole,
+    TaskActivityType,
+    TaskPriority,
+    TaskStatus,
+)
 
 
 class UserCreate(SQLModel):
@@ -130,3 +137,139 @@ class LeadershipTransferRequest(SQLModel):
 class LeadershipTransferRead(SQLModel):
     current_leader: MembershipRead
     outgoing_leader: MembershipRead
+
+
+class MilestoneCreate(SQLModel):
+    name: str = Field(min_length=1, max_length=160)
+    description: str = Field(default="", max_length=5000)
+    target_date: date | None = None
+    position: int = Field(default=0, ge=0)
+
+    @field_validator("name")
+    @classmethod
+    def name_not_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("Milestone name cannot be blank")
+        return value.strip()
+
+
+class MilestoneUpdate(SQLModel):
+    name: str | None = Field(default=None, max_length=160)
+    description: str | None = Field(default=None, max_length=5000)
+    target_date: date | None = None
+    position: int | None = Field(default=None, ge=0)
+    status: MilestoneStatus | None = None
+
+    @model_validator(mode="after")
+    def validate_patch(self) -> "MilestoneUpdate":
+        if not self.model_fields_set:
+            raise ValueError("At least one milestone field must be provided")
+        if "name" in self.model_fields_set:
+            if self.name is None or not self.name.strip():
+                raise ValueError("Milestone name cannot be blank")
+            self.name = self.name.strip()
+        for field in ("description", "position", "status"):
+            if field in self.model_fields_set and getattr(self, field) is None:
+                raise ValueError(f"Milestone {field} cannot be null")
+        return self
+
+
+class MilestoneRead(SQLModel):
+    id: UUID
+    project_id: UUID
+    name: str
+    description: str
+    target_date: date | None
+    position: int
+    status: MilestoneStatus
+    created_by_user_id: UUID
+    created_at: datetime
+    updated_at: datetime
+    archived_at: datetime | None
+
+
+class TaskCreate(SQLModel):
+    title: str = Field(min_length=1, max_length=200)
+    description: str = Field(default="", max_length=5000)
+    assignee_user_id: UUID
+    milestone_id: UUID | None = None
+    priority: TaskPriority = TaskPriority.MEDIUM
+    due_date: date | None = None
+
+    @field_validator("title")
+    @classmethod
+    def title_not_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("Task title cannot be blank")
+        return value.strip()
+
+
+class TaskUpdate(SQLModel):
+    title: str | None = Field(default=None, max_length=200)
+    description: str | None = Field(default=None, max_length=5000)
+    status: TaskStatus | None = None
+    priority: TaskPriority | None = None
+    due_date: date | None = None
+    assignee_user_id: UUID | None = None
+    milestone_id: UUID | None = None
+
+    @model_validator(mode="after")
+    def validate_patch(self) -> "TaskUpdate":
+        if not self.model_fields_set:
+            raise ValueError("At least one task field must be provided")
+        if "title" in self.model_fields_set:
+            if self.title is None or not self.title.strip():
+                raise ValueError("Task title cannot be blank")
+            self.title = self.title.strip()
+        if "assignee_user_id" in self.model_fields_set and self.assignee_user_id is None:
+            raise ValueError("Task assignee cannot be null")
+        for field in ("description", "status", "priority"):
+            if field in self.model_fields_set and getattr(self, field) is None:
+                raise ValueError(f"Task {field} cannot be null")
+        return self
+
+
+class TaskRead(SQLModel):
+    id: UUID
+    project_id: UUID
+    milestone_id: UUID | None
+    title: str
+    description: str
+    status: TaskStatus
+    priority: TaskPriority
+    due_date: date | None
+    assignee_user_id: UUID
+    created_by_user_id: UUID
+    created_at: datetime
+    updated_at: datetime
+    completed_at: datetime | None
+
+
+class TaskActivityRead(SQLModel):
+    id: UUID
+    task_id: UUID
+    actor_user_id: UUID
+    event_type: TaskActivityType
+    old_values: dict[str, object]
+    new_values: dict[str, object]
+    created_at: datetime
+
+
+class TaskPage(SQLModel):
+    items: list[TaskRead]
+    total: int
+    limit: int
+    offset: int
+
+
+class TaskActivityPage(SQLModel):
+    items: list[TaskActivityRead]
+    total: int
+    limit: int
+    offset: int
+
+
+TaskSortField = Literal[
+    "status", "assignee", "milestone", "priority", "due_date", "created_at"
+]
+SortOrder = Literal["asc", "desc"]

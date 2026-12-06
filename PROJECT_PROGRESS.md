@@ -34,16 +34,20 @@
 
 ## Stage 3 — Milestones and task management
 
-**Status:** Phase 1 database foundation implemented and verified; awaiting review. Not committed or pushed.
+**Status:** Phase 1 database foundation committed and pushed. Phase 2 API implementation completed and verified locally; awaiting review. Phase 2 is not committed or pushed.
 
 **Phase 1 models:** Added Milestone, Task, and append-only TaskActivity records, status/priority/event constraints, date and timezone-aware timestamp fields, same-project composite milestone foreign key, restrictive foreign keys, and query indexes. TaskActivity snapshots use PostgreSQL JSONB and a database trigger prevents update/delete.
 
 **Migrations:** `0002_milestones_tasks` adds the three tables, base constraints, indexes, and append-only trigger. `0003_stage3_integrity` sets milestone ordering index to `(project_id, archived_at, position)` and adds trimmed non-empty name/title constraints. Task activity events preserve old/new field snapshots; the generic `updated` event can represent changes to title, description, priority, due date, status, assignee, and milestone without adding event types. Active membership and role eligibility remain Phase 2 service checks.
 
-**Phase 1 scope exclusions:** Stage 3 routes and business services are not implemented. Frontend work remains scheduled for Stage 6.
+**Phase 2 API:** Added milestone create/list/read/update/archive and task create/list/read/update/activity endpoints. Leaders manage milestones and all task fields; Faculty Mentors read all project tasks/activity; Students read assigned tasks and update only their own task status. Task lists and activity use bounded pagination. Task assignments require active same-project Leaders or Students. Membership removal and Student-to-Faculty-Mentor role changes are rejected until all assigned tasks, including completed tasks, are reassigned. No task deletion endpoint is provided.
 
-**Verification:** Connected PostgreSQL-backed suite: 31 passed, 0 failed, 0 skipped. Includes Stage 1/2 tests, Stage 3 model/integrity tests, connected Alembic metadata check, and isolated-schema migration upgrade/downgrade plus fresh-trigger coverage. Ruff, Python compilation, Alembic check, and `git diff --check` passed. Frontend files were unchanged; frontend checks were not rerun in this phase.
+**Consistency and history:** All writes lock the project row first and recheck membership/role in the transaction. Incomplete tasks cannot enter completed milestones. Reopening a completed task in a completed milestone returns that milestone to `in_progress`; task completion does not automatically complete milestones. Task/activity/milestone changes commit atomically, and TaskActivity remains protected by the append-only trigger. Existing schema is sufficient; Phase 2 adds no migration.
 
-**Commit/push:** Not done; awaiting user review and approval.
+**Review fixes:** Phase 2 review found that task and milestone mutation responses refreshed ORM rows after the project lock had been released. Mutation services now flush and capture plain response-schema snapshots while the lock is held, and return them only after commit succeeds. Task-list assignee filters for Leaders and Faculty Mentors now require an active project membership and return 404 for unknown, foreign, or former members. Added regression coverage for post-commit reassignment response ordering, combined task updates and rollback, both reader roles' filters, and concurrent assignment versus Student-to-Faculty-Mentor role changes.
 
-**Next phase:** Stage 3 Phase 2 requires separate approval.
+**Verification after review fixes:** On authenticated `buildtrace@localhost:5433/buildtrace_test`, focused regressions: 5 passed, 0 failed, 16 deselected. Full PostgreSQL-backed suite: 60 passed, 0 failed, 0 skipped. Four concurrency tests passed, including response ordering, assignment versus member removal, assignment versus Student-to-Faculty-Mentor role change, and task reopening versus milestone completion. Ruff, Python compilation, connected Alembic `current` (`0003_stage3_integrity`) and `check` (no pending operations), frontend lint/build, and `git diff --check` passed. Frontend source files and migrations were unchanged. Pytest reported seven non-failing dependency/configuration warnings.
+
+**Git:** Phase 1 commit `a9ff826` (Stage 3 milestone and task models) and CI database configuration commit `8fb89e4` are committed and pushed. Phase 2 remains local pending manual review.
+
+**Next phase:** Stage 3 Phase 3 requires separate approval.
