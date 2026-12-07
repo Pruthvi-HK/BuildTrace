@@ -505,7 +505,7 @@ def test_scanner_lease_survives_abrupt_api_worker_exit(storage, tmp_path):
         api_worker.join(timeout=10)
         assert not api_worker.is_alive()
 
-        result_queue = context.SimpleQueue()
+        result_queue = context.Queue()
         recovery = context.Process(
             target=_recover_storage_process,
             args=(
