@@ -1,0 +1,828 @@
+import hashlib
+import io
+import json
+import multiprocessing
+import os
+import signal
+import stat
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from uuid import UUID, uuid4
+
+import pytest
+from pydantic import ValidationError
+
+import backend.app.storage as storage_module
+from backend.app.config import Settings
+from backend.app.models import EvidenceScanStatus
+from backend.app.storage import (
+    DevelopmentUnscannedScanner,
+    EvidenceStorageError,
+    EvidenceTooLarge,
+    EvidenceUnsupportedType,
+    EvidenceValidationError,
+    PrivateEvidenceStorage,
+    ScannerUnavailable,
+    scan_with_deadline,
+    scanner_for_environment,
+)
+
+
+class SlowScanner:
+    def scan(self, path):
+        del path
+        time.sleep(30)
+        return EvidenceScanStatus.CLEAN
+
+
+class CleanScanner:
+    def scan(self, path):
+        del path
+        return EvidenceScanStatus.CLEAN
+
+
+class IgnoreTerminationScanner:
+    def __init__(self, started):
+        self.started = started
+
+    def scan(self, path):
+        del path
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        self.started.set()
+        while True:
+            time.sleep(0.05)
+
+
+class SignalingSlowScanner:
+    def __init__(self, started, release):
+        self.started = started
+        self.release = release
+
+    def scan(self, path):
+        del path
+        self.started.set()
+        self.release.wait()
+        return EvidenceScanStatus.CLEAN
+
+
+class ParentCrashScanner:
+    def __init__(self, ready, release, pid_file):
+        self.ready = ready
+        self.release = release
+        self.pid_file = pid_file
+
+    def scan(self, path):
+        del path
+        Path(self.pid_file).write_text(str(os.getpid()), encoding="ascii")
+        self.ready.set()
+        self.release.wait()
+        return EvidenceScanStatus.CLEAN
+
+
+def _scan_from_worker(path, lease_path, ready, release, pid_file):
+    del lease_path
+    scan_with_deadline(
+        ParentCrashScanner(ready, release, pid_file), Path(path), timeout_seconds=60
+    )
+
+
+def _windows_scanner_lease_holder(path, ready, release, pid_file):
+    staged_path = Path(path)
+    lease_fd = storage_module._open_scanner_lease(
+        staged_path.with_suffix(".scan.lease")
+    )
+    stage_fd = -1
+    try:
+        storage_module._lock_os_lease(lease_fd, blocking=True)
+        stage_fd = storage_module._open_windows_stage_guard(staged_path)
+        Path(pid_file).write_text(str(os.getpid()), encoding="ascii")
+        ready.set()
+        release.wait()
+    finally:
+        if stage_fd >= 0:
+            os.close(stage_fd)
+        storage_module._unlock_os_lease(lease_fd)
+
+
+def _windows_api_worker(path, ready, release, pid_file):
+    scanner = multiprocessing.get_context("spawn").Process(
+        target=_windows_scanner_lease_holder,
+        args=(path, ready, release, pid_file),
+    )
+    scanner.start()
+    scanner.join()
+
+
+def _recover_storage_to_file(root, identity, result_path):
+    storage = PrivateEvidenceStorage(root, UUID(identity))
+    result = storage.cleanup_orphans(lambda _key: False, grace_seconds=1)
+    Path(result_path).write_text(json.dumps(result), encoding="utf-8")
+
+
+def _recover_storage_process(root, identity, result_queue):
+    storage = PrivateEvidenceStorage(root, UUID(identity))
+    result_queue.put(storage.cleanup_orphans(lambda _key: False, grace_seconds=1))
+
+
+@pytest.fixture
+def storage(tmp_path):
+    root = tmp_path / "private-evidence"
+    identity = uuid4()
+    PrivateEvidenceStorage.initialize_root(root, identity)
+    return PrivateEvidenceStorage(root, identity)
+
+
+def stage(storage, content, filename="proof.txt", media_type="text/plain", max_bytes=1024):
+    return storage.stage_upload(io.BytesIO(content), filename, media_type, max_bytes=max_bytes)
+
+
+def test_storage_stages_promotes_and_opens_only_opaque_private_object(storage):
+    content = b"BuildTrace evidence\n"
+    staged = stage(storage, content, filename="PROOF.TXT")
+    assert staged.original_filename == "PROOF.TXT"
+    assert staged.media_type == "text/plain"
+    assert staged.byte_size == len(content)
+    assert staged.scan_status == EvidenceScanStatus.NOT_SCANNED
+    assert staged.sha256 == hashlib.sha256(content).hexdigest()
+    assert (storage.staging_root / f"{staged.storage_key}.part").exists()
+    assert not (storage.objects_root / f"{staged.storage_key}").exists()
+
+    storage.promote(staged)
+    final_path = storage.objects_root / str(staged.storage_key)
+    assert final_path.exists()
+    assert final_path.name == str(staged.storage_key)
+    with storage.open_object(staged.storage_key) as file_obj:
+        assert file_obj.read() == content
+    storage.finalize_commit(staged)
+    if os.name != "nt":
+        assert oct(final_path.stat().st_mode & 0o777) == "0o600"
+
+
+@pytest.mark.parametrize(
+    ("content", "filename", "media_type", "max_bytes"),
+    [
+        (b"", "empty.txt", "text/plain", 50),
+        (b"text", "proof.exe", "text/plain", 50),
+        (b"text", "proof.txt", "application/pdf", 50),
+        (b"not a pdf", "proof.PDF", "application/pdf", 50),
+        (b"\xff\xfe\x00", "binary.txt", "text/plain", 50),
+        (b"too large", "large.txt", "text/plain", 4),
+    ],
+)
+def test_storage_rejects_empty_mismatched_or_invalid_attachments(
+    storage, content, filename, media_type, max_bytes
+):
+    with pytest.raises(
+        (EvidenceValidationError, EvidenceTooLarge, EvidenceUnsupportedType)
+    ):
+        stage(storage, content, filename, media_type, max_bytes)
+    assert list(storage.staging_root.iterdir()) == []
+
+
+def test_storage_requires_valid_pdf_png_jpeg_signatures(storage):
+    valid_files = (
+        (b"%PDF-1.7\nbody", "proof.pdf", "application/pdf"),
+        (b"\x89PNG\r\n\x1a\nbody", "proof.png", "image/png"),
+        (b"\xff\xd8\xffbody\xff\xd9", "proof.jpeg", "image/jpeg"),
+    )
+    for content, filename, media_type in valid_files:
+        staged = stage(storage, content, filename, media_type)
+        storage.discard(staged)
+
+
+def test_storage_sanitizes_path_and_header_injection_in_display_filename(storage):
+    staged = stage(
+        storage,
+        b"plain text",
+        filename="..\\private\\report\r\nX-Injected.txt",
+    )
+    assert "/" not in staged.original_filename
+    assert "\\" not in staged.original_filename
+    assert "\r" not in staged.original_filename
+    assert "\n" not in staged.original_filename
+    assert Path(staged.original_filename).name == staged.original_filename
+    storage.discard(staged)
+
+
+def test_storage_never_overwrites_an_existing_opaque_key(storage):
+    second = stage(storage, b"second")
+    existing = storage.objects_root / str(second.storage_key)
+    existing.write_bytes(b"preserve me")
+    with pytest.raises(EvidenceStorageError):
+        storage.promote(second)
+    assert existing.read_bytes() == b"preserve me"
+    storage.discard(second)
+    existing.unlink()
+
+
+def test_storage_rejects_a_symlinked_storage_directory(tmp_path):
+    root = tmp_path / "private"
+    identity = uuid4()
+    PrivateEvidenceStorage.initialize_root(root, identity)
+    (root / "objects").rmdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    try:
+        (root / "objects").symlink_to(outside, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("This platform does not permit creating symlinks in the test environment")
+    with pytest.raises(EvidenceStorageError):
+        PrivateEvidenceStorage(root, identity)
+
+
+def test_storage_refuses_public_frontend_locations():
+    with pytest.raises(EvidenceStorageError):
+        PrivateEvidenceStorage(Path.cwd() / "frontend" / "private-evidence", uuid4())
+
+
+def test_storage_identity_is_required_and_must_match(tmp_path):
+    root = tmp_path / "private"
+    first_identity = uuid4()
+    PrivateEvidenceStorage.initialize_root(root, first_identity)
+    with pytest.raises(EvidenceStorageError, match="does not match"):
+        PrivateEvidenceStorage(root, uuid4())
+    assert (root / ".buildtrace-storage.json").exists()
+
+
+def test_storage_refuses_nonempty_unrecognized_root_without_mutating_it(tmp_path):
+    root = tmp_path / "unrelated"
+    root.mkdir()
+    existing = root / "keep.txt"
+    existing.write_text("keep", encoding="utf-8")
+    before_mode = stat.S_IMODE(root.stat().st_mode)
+    with pytest.raises(EvidenceStorageError, match="nonempty"):
+        PrivateEvidenceStorage.initialize_root(root, uuid4())
+    assert existing.read_text(encoding="utf-8") == "keep"
+    assert stat.S_IMODE(root.stat().st_mode) == before_mode
+
+
+@pytest.mark.parametrize("platform", ["posix", "windows"])
+def test_foreign_storage_root_is_rejected_before_any_mutation(
+    tmp_path, monkeypatch, platform
+):
+    root = tmp_path / f"foreign-{platform}"
+    root.mkdir()
+    existing = root / "keep.txt"
+    existing.write_text("keep", encoding="utf-8")
+    before_mode = stat.S_IMODE(root.stat().st_mode)
+    if platform == "posix":
+        monkeypatch.setattr(
+            PrivateEvidenceStorage,
+            "_verify_directory_owner",
+            staticmethod(lambda _path: PrivateEvidenceStorage._verify_posix_directory_owner(root)),
+        )
+        monkeypatch.setattr(os, "getuid", lambda: root.stat().st_uid + 1, raising=False)
+    else:
+        monkeypatch.setattr(
+            PrivateEvidenceStorage, "_windows_owner_sid", staticmethod(lambda _path: "S-foreign")
+        )
+        monkeypatch.setattr(
+            PrivateEvidenceStorage,
+            "_windows_current_sid",
+            staticmethod(lambda: "S-current"),
+        )
+        monkeypatch.setattr(
+            PrivateEvidenceStorage,
+            "_verify_directory_owner",
+            staticmethod(lambda path: PrivateEvidenceStorage._verify_windows_directory_owner(path)),
+        )
+    with pytest.raises(EvidenceStorageError, match="owned by another account"):
+        PrivateEvidenceStorage.initialize_root(root, uuid4())
+    assert existing.read_text(encoding="utf-8") == "keep"
+    assert stat.S_IMODE(root.stat().st_mode) == before_mode
+    assert {item.name for item in root.iterdir()} == {"keep.txt"}
+
+
+def test_windows_owner_check_compares_filesystem_owner_to_current_sid(
+    tmp_path, monkeypatch
+):
+    root = tmp_path / "owner-check"
+    root.mkdir()
+    monkeypatch.setattr(os, "name", "nt")
+    monkeypatch.setattr(
+        PrivateEvidenceStorage, "_windows_owner_sid", staticmethod(lambda _path: "S-foreign")
+    )
+    monkeypatch.setattr(
+        PrivateEvidenceStorage,
+        "_windows_current_sid",
+        staticmethod(lambda: "S-current"),
+    )
+    with pytest.raises(EvidenceStorageError, match="owned by another account"):
+        PrivateEvidenceStorage._verify_directory_owner(root)
+
+
+def test_storage_refuses_repository_and_unsafe_ancestor_roots_without_changing_them():
+    repository = Path(__file__).resolve().parents[1]
+    with pytest.raises(EvidenceStorageError):
+        PrivateEvidenceStorage.initialize_root(repository, uuid4())
+    with pytest.raises(EvidenceStorageError):
+        PrivateEvidenceStorage.initialize_root(repository.parent, uuid4())
+
+
+def test_storage_refuses_to_open_a_symlinked_object(storage, tmp_path):
+    staged = stage(storage, b"trusted text")
+    storage.promote(staged)
+    object_path = storage.objects_root / str(staged.storage_key)
+    object_path.unlink()
+    outside = tmp_path / "outside.txt"
+    outside.write_bytes(b"secret target")
+    try:
+        object_path.symlink_to(outside)
+    except (OSError, NotImplementedError):
+        storage.discard(staged)
+        pytest.skip("This platform does not permit creating file symlinks in the test environment")
+    with pytest.raises(EvidenceStorageError):
+        storage.open_object(staged.storage_key)
+    storage.finalize_commit(staged)
+    object_path.unlink()
+
+
+def test_storage_refuses_paths_marked_as_reparse_points(storage, monkeypatch):
+    staged = stage(storage, b"content")
+    storage.promote(staged)
+    object_path = storage.objects_root / str(staged.storage_key)
+    original_check = storage._is_link_or_reparse
+    monkeypatch.setattr(
+        storage,
+        "_is_link_or_reparse",
+        lambda path: path == object_path or original_check(path),
+    )
+    with pytest.raises(EvidenceStorageError):
+        storage.open_object(staged.storage_key)
+    storage.finalize_commit(staged)
+    object_path.unlink()
+
+
+def test_orphan_cleanup_preserves_live_leases_and_referenced_files(storage):
+    active_stage = stage(storage, b"active")
+    os.utime(
+        storage._staging_path(active_stage.storage_key),
+        (time.time() - 100, time.time() - 100),
+    )
+    result = storage.cleanup_orphans(lambda _key: False, grace_seconds=10, now=time.time())
+    assert result["staging_removed"] == 0
+    assert storage._staging_path(active_stage.storage_key).exists()
+
+    storage.promote(active_stage)
+    committed_key = active_stage.storage_key
+    storage.finalize_commit(active_stage)
+    committed_path = storage.objects_root / str(committed_key)
+    os.utime(committed_path, (time.time() - 100, time.time() - 100))
+
+    orphan = stage(storage, b"orphan")
+    storage.promote(orphan)
+    orphan_key = orphan.storage_key
+    storage.defer_ambiguous_commit(orphan)
+    now = time.time() + 20
+    result = storage.cleanup_orphans(
+        lambda key: key == committed_key, grace_seconds=10, now=now
+    )
+    assert result["objects_removed"] == 1
+    assert committed_path.exists()
+    assert not (storage.objects_root / str(orphan_key)).exists()
+
+
+def test_stale_unlocked_staging_file_is_removed_after_grace(storage):
+    staged = stage(storage, b"abandoned")
+    staged_path = storage._staging_path(staged.storage_key)
+    os.utime(staged_path, (time.time() - 100, time.time() - 100))
+    storage._unlock_lease(staged._lease_fd)
+    staged._closed = True
+    with storage_module._ACTIVE_STAGING_LOCK:
+        storage_module._ACTIVE_STAGING_KEYS.discard(staged.storage_key)
+
+    result = storage.cleanup_orphans(lambda _key: False, grace_seconds=10, now=time.time())
+    assert result["staging_removed"] == 1
+    assert not staged_path.exists()
+
+
+def test_staging_unlink_failure_releases_cleanup_lease(storage, monkeypatch):
+    staged = stage(storage, b"stale")
+    part_path = storage._staging_path(staged.storage_key)
+    lease_path = storage._lease_path(staged.storage_key)
+    old = time.time() - 100
+    os.utime(part_path, (old, old))
+    storage._unlock_lease(staged._lease_fd)
+    staged._closed = True
+    with storage_module._ACTIVE_STAGING_LOCK:
+        storage_module._ACTIVE_STAGING_KEYS.discard(staged.storage_key)
+    original_unlink = Path.unlink
+    failed = False
+
+    def fail_part_unlink(path, *args, **kwargs):
+        nonlocal failed
+        if path == part_path and not failed:
+            failed = True
+            raise OSError("injected unlink failure")
+        return original_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", fail_part_unlink)
+    result = storage.cleanup_orphans(lambda _key: False, grace_seconds=10)
+    assert result["staging_removed"] == 0
+    assert part_path.exists()
+    # A cleanup descriptor was closed and the per-key lease is immediately
+    # available to a later recovery attempt.
+    fd = storage._try_lock_existing_lease(lease_path)
+    if fd is None:
+        fd = os.open(lease_path, os.O_CREAT | os.O_RDWR, 0o600)
+        storage._lock_lease(fd, blocking=True)
+    else:
+        assert type(fd) is int
+    storage._unlock_lease(fd)
+
+    result = storage.cleanup_orphans(lambda _key: False, grace_seconds=10)
+    assert result["staging_removed"] == 1
+    assert not part_path.exists()
+
+
+def test_discard_unlink_failure_releases_request_lease_and_preserves_stage(
+    storage, monkeypatch
+):
+    staged = stage(storage, b"recover after discard error")
+    part_path = storage._staging_path(staged.storage_key)
+    lease_path = storage._lease_path(staged.storage_key)
+    scan_lease_path = storage._scanner_lease_path(staged.storage_key)
+    old = time.time() - 100
+    os.utime(part_path, (old, old))
+    original_unlink = Path.unlink
+
+    def fail_stage_unlink(path, *args, **kwargs):
+        if path == part_path:
+            raise OSError("injected staging unlink failure")
+        return original_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", fail_stage_unlink)
+    with pytest.raises(EvidenceStorageError, match="Unable to clean up staged evidence"):
+        storage.discard(staged)
+    assert staged._closed
+    assert part_path.exists()
+    assert scan_lease_path.exists()
+
+    lease_fd = storage._try_lock_existing_lease(lease_path)
+    assert isinstance(lease_fd, int)
+    storage._unlock_lease(lease_fd)
+    monkeypatch.setattr(Path, "unlink", original_unlink)
+    result = storage.cleanup_orphans(lambda _key: False, grace_seconds=10)
+    assert result["staging_removed"] == 1
+    assert not part_path.exists()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Crash handoff test requires Linux subreaper")
+def test_scanner_lease_survives_abrupt_api_worker_exit(storage, tmp_path):
+    import ctypes
+
+    libc = ctypes.CDLL(None, use_errno=True)
+    previous = ctypes.c_int()
+    assert libc.prctl(37, ctypes.byref(previous), 0, 0, 0) == 0
+    assert libc.prctl(36, 1, 0, 0, 0) == 0
+    context = multiprocessing.get_context("spawn")
+    staged = stage(storage, b"scanner protected bytes")
+    part_path = storage._staging_path(staged.storage_key)
+    lease_path = storage._lease_path(staged.storage_key)
+    os.utime(part_path, (time.time() - 100, time.time() - 100))
+    storage._unlock_lease(staged._lease_fd)
+    staged._closed = True
+    with storage_module._ACTIVE_STAGING_LOCK:
+        storage_module._ACTIVE_STAGING_KEYS.discard(staged.storage_key)
+
+    ready = context.Event()
+    release = context.Event()
+    pid_file = tmp_path / "scanner.pid"
+    api_worker = context.Process(
+        target=_scan_from_worker,
+        args=(str(part_path), str(lease_path), ready, release, str(pid_file)),
+    )
+    recovery = None
+    result_queue = None
+    scanner_pid = None
+    try:
+        api_worker.start()
+        assert ready.wait(timeout=20)
+        scanner_pid = int(pid_file.read_text(encoding="ascii"))
+        os.kill(api_worker.pid, signal.SIGKILL)
+        api_worker.join(timeout=10)
+        assert not api_worker.is_alive()
+
+        result_queue = context.SimpleQueue()
+        recovery = context.Process(
+            target=_recover_storage_process,
+            args=(
+                str(storage.root),
+                json.loads((storage.root / ".buildtrace-storage.json").read_text())["identity"],
+                result_queue,
+            ),
+        )
+        recovery.start()
+        recovery.join(timeout=10)
+        assert not recovery.is_alive()
+        assert recovery.exitcode == 0
+        assert result_queue.get(timeout=2)["staging_removed"] == 0
+        assert part_path.exists()
+
+        os.kill(scanner_pid, signal.SIGKILL)
+        waited_pid = 0
+        deadline = time.monotonic() + 10
+        while waited_pid != scanner_pid and time.monotonic() < deadline:
+            try:
+                waited_pid, _ = os.waitpid(scanner_pid, os.WNOHANG)
+            except ChildProcessError:
+                # init may have reaped it before this process became its parent
+                break
+            if waited_pid == 0:
+                time.sleep(0.02)
+        assert waited_pid == scanner_pid
+
+        result = storage.cleanup_orphans(lambda _key: False, grace_seconds=1)
+        assert result["staging_removed"] == 1
+        assert not part_path.exists()
+    finally:
+        release.set()
+        if api_worker.is_alive():
+            api_worker.kill()
+            api_worker.join(timeout=10)
+        if recovery is not None and recovery.is_alive():
+            recovery.kill()
+            recovery.join(timeout=10)
+        if scanner_pid is not None:
+            try:
+                os.kill(scanner_pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            try:
+                os.waitpid(scanner_pid, os.WNOHANG)
+            except ChildProcessError:
+                pass
+        elif pid_file.exists():
+            try:
+                scanner_pid = int(pid_file.read_text(encoding="ascii"))
+                os.kill(scanner_pid, signal.SIGKILL)
+                os.waitpid(scanner_pid, 0)
+            except (OSError, ValueError, ChildProcessError):
+                pass
+        if result_queue is not None:
+            result_queue.close()
+            result_queue.join_thread()
+        libc.prctl(36, previous.value, 0, 0, 0)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows process-handle test")
+def test_scanner_lease_survives_abrupt_api_worker_exit_windows(storage, tmp_path):
+    import ctypes
+
+    context = multiprocessing.get_context("spawn")
+    staged = stage(storage, b"scanner protected bytes")
+    part_path = storage._staging_path(staged.storage_key)
+    os.utime(part_path, (time.time() - 100, time.time() - 100))
+    storage._unlock_lease(staged._lease_fd)
+    staged._closed = True
+    with storage_module._ACTIVE_STAGING_LOCK:
+        storage_module._ACTIVE_STAGING_KEYS.discard(staged.storage_key)
+
+    ready = context.Event()
+    release = context.Event()
+    pid_file = tmp_path / "scanner-windows.pid"
+    api_worker = context.Process(
+        target=_windows_api_worker,
+        args=(str(part_path), ready, release, str(pid_file)),
+    )
+    recovery = None
+    cleanup_after_scan = None
+    scanner_pid = None
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    open_process = kernel32.OpenProcess
+    open_process.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
+    open_process.restype = ctypes.c_void_p
+    try:
+        api_worker.start()
+        assert ready.wait(timeout=20)
+        scanner_pid = int(pid_file.read_text(encoding="ascii"))
+        scan_lease_fd = storage._try_lock_existing_lease(
+            storage._scanner_lease_path(staged.storage_key)
+        )
+        assert scan_lease_fd is False
+        process_handle = open_process(0x0001 | 0x00100000, False, scanner_pid)
+        assert process_handle
+        api_worker.terminate()
+        api_worker.join(timeout=10)
+        assert not api_worker.is_alive()
+
+        scanner_survived = kernel32.WaitForSingleObject(process_handle, 0) == 0x00000102
+
+        result_path = tmp_path / "first-recovery.json"
+        recovery = context.Process(
+            target=_recover_storage_to_file,
+            args=(
+                str(storage.root),
+                json.loads((storage.root / ".buildtrace-storage.json").read_text())["identity"],
+                str(result_path),
+            ),
+        )
+        recovery.start()
+        recovery.join(timeout=10)
+        assert not recovery.is_alive()
+        assert recovery.exitcode == 0
+        recovered = json.loads(result_path.read_text(encoding="utf-8"))
+        if scanner_survived:
+            assert recovered["staging_removed"] == 0
+            assert part_path.exists()
+        else:
+            # Windows process supervision can terminate scanner descendants
+            # with their owning worker. In that case recovery may safely reap.
+            assert recovered["staging_removed"] == 1
+            assert not part_path.exists()
+        try:
+            if scanner_survived:
+                assert kernel32.TerminateProcess(process_handle, 1)
+                assert kernel32.WaitForSingleObject(process_handle, 5_000) == 0
+        finally:
+            kernel32.CloseHandle(process_handle)
+
+        if scanner_survived:
+            upload_fd = storage._try_lock_existing_lease(
+                storage._lease_path(staged.storage_key)
+            )
+            scan_fd = storage._try_lock_existing_lease(
+                storage._scanner_lease_path(staged.storage_key)
+            )
+            assert type(upload_fd) is int
+            assert type(scan_fd) is int
+            storage._unlock_lease(upload_fd)
+            storage._unlock_lease(scan_fd)
+            cleanup_path = tmp_path / "second-recovery.json"
+            cleanup_after_scan = context.Process(
+                target=_recover_storage_to_file,
+                args=(
+                    str(storage.root),
+                    json.loads((storage.root / ".buildtrace-storage.json").read_text())["identity"],
+                    str(cleanup_path),
+                ),
+            )
+            cleanup_after_scan.start()
+            cleanup_after_scan.join(timeout=10)
+            assert not cleanup_after_scan.is_alive()
+            assert cleanup_after_scan.exitcode == 0
+            assert json.loads(cleanup_path.read_text(encoding="utf-8"))["staging_removed"] == 1
+            assert not part_path.exists()
+    finally:
+        # The orphan scanner is terminated explicitly below. Setting a shared
+        # multiprocessing Event after force-terminating its owner can block on
+        # Windows semaphore cleanup.
+        if api_worker.is_alive():
+            api_worker.kill()
+            api_worker.join(timeout=10)
+        if recovery is not None and recovery.is_alive():
+            recovery.kill()
+            recovery.join(timeout=10)
+        if cleanup_after_scan is not None and cleanup_after_scan.is_alive():
+            cleanup_after_scan.kill()
+            cleanup_after_scan.join(timeout=10)
+        if scanner_pid is None and pid_file.exists():
+            try:
+                scanner_pid = int(pid_file.read_text(encoding="ascii"))
+            except (OSError, ValueError):
+                scanner_pid = None
+        if scanner_pid is not None:
+            handle = open_process(0x0001 | 0x00100000, False, scanner_pid)
+            if handle:
+                try:
+                    kernel32.TerminateProcess(handle, 1)
+                    kernel32.WaitForSingleObject(handle, 5_000)
+                finally:
+                    kernel32.CloseHandle(handle)
+        for process in (api_worker, recovery, cleanup_after_scan):
+            if process is not None and not process.is_alive():
+                try:
+                    process.close()
+                except ValueError:
+                    pass
+
+
+@pytest.mark.skipif(os.name != "posix", reason="SIGTERM ignore is POSIX-specific")
+def test_scanner_hard_kills_sigterm_ignoring_child_with_bounded_cleanup(tmp_path):
+    context = multiprocessing.get_context("spawn")
+    started = context.Event()
+    target = tmp_path / "scanner-input.txt"
+    target.write_text("private", encoding="utf-8")
+
+    def run_stubborn_scanner():
+        return scan_with_deadline(
+            IgnoreTerminationScanner(started), target, timeout_seconds=1
+        )
+
+    began = time.monotonic()
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        future = executor.submit(run_stubborn_scanner)
+        assert started.wait(timeout=10)
+        with pytest.raises(ScannerUnavailable, match="timed out") as error:
+            future.result(timeout=5)
+    elapsed = time.monotonic() - began
+    assert error.value.termination_confirmed
+    assert elapsed < 5
+    assert target.read_text(encoding="utf-8") == "private"
+    assert not multiprocessing.active_children()
+    assert scan_with_deadline(CleanScanner(), target, timeout_seconds=5) == (
+        EvidenceScanStatus.CLEAN
+    )
+
+
+def test_recovery_preserves_referenced_ambiguous_commit_and_cleans_its_lease(storage):
+    staged = stage(storage, b"possibly committed")
+    storage.promote(staged)
+    key = staged.storage_key
+    storage.defer_ambiguous_commit(staged)
+    old_time = time.time() - 100
+    os.utime(storage._object_path(key), (old_time, old_time))
+    os.utime(storage._lease_path(key), (old_time, old_time))
+
+    result = storage.cleanup_orphans(
+        lambda candidate: candidate == key, grace_seconds=10, now=time.time()
+    )
+
+    assert result["objects_removed"] == 0
+    assert storage._object_path(key).exists()
+    assert not storage._lease_path(key).exists()
+
+
+def test_scanner_configuration_fails_closed_and_development_is_explicit():
+    with pytest.raises(ScannerUnavailable):
+        scanner_for_environment("development")
+    assert isinstance(
+        scanner_for_environment("development", mode="development_unscanned"),
+        DevelopmentUnscannedScanner,
+    )
+    scanner = scanner_for_environment("development", mode="development_unscanned")
+    assert scanner.scan(Path("unused")) == EvidenceScanStatus.NOT_SCANNED
+    with pytest.raises(ScannerUnavailable):
+        scanner_for_environment("production", mode="development_unscanned")
+    with pytest.raises(ScannerUnavailable):
+        scanner_for_environment("development", mode="configured")
+
+
+def test_scanner_settings_require_explicit_valid_environment_and_opt_in():
+    defaults = Settings(_env_file=None, jwt_secret="x" * 32)
+    assert defaults.evidence_scanner_mode == "disabled"
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, jwt_secret="x" * 32, app_environment="prod")
+    with pytest.raises(ValidationError):
+        Settings(
+            _env_file=None,
+            jwt_secret="x" * 32,
+            app_environment="production",
+            evidence_scanner_mode="development_unscanned",
+        )
+    with pytest.raises(ValidationError):
+        Settings(
+            _env_file=None,
+            jwt_secret="x" * 32,
+            evidence_scanner_timeout_seconds=0,
+        )
+    with pytest.raises(ValidationError):
+        Settings(
+            _env_file=None,
+            jwt_secret="x" * 32,
+            evidence_scanner_timeout_seconds=float("inf"),
+        )
+    explicit_development = Settings(
+        _env_file=None,
+        jwt_secret="x" * 32,
+        app_environment="development",
+        evidence_scanner_mode="development_unscanned",
+    )
+    assert explicit_development.evidence_scanner_mode == "development_unscanned"
+
+
+def test_scanner_process_deadline_terminates_worker_and_releases_capacity():
+    with pytest.raises(ScannerUnavailable, match="timed out"):
+        scan_with_deadline(SlowScanner(), Path("not-opened-by-test"), 0.2)
+    assert scan_with_deadline(CleanScanner(), Path("not-opened-by-test"), 5) == (
+        EvidenceScanStatus.CLEAN
+    )
+    assert not [child for child in multiprocessing.active_children() if child.name]
+
+
+def test_scanner_process_capacity_is_bounded():
+    context = multiprocessing.get_context("spawn")
+    started = (context.Event(), context.Event())
+    release = context.Event()
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        pending = [
+            executor.submit(
+                scan_with_deadline,
+                SignalingSlowScanner(event, release),
+                Path("not-opened-by-test"),
+                60,
+            )
+            for event in started
+        ]
+        try:
+            assert all(event.wait(timeout=20) for event in started)
+            with pytest.raises(ScannerUnavailable, match="capacity"):
+                scan_with_deadline(CleanScanner(), Path("not-opened-by-test"), 1)
+        finally:
+            release.set()
+        assert [future.result(timeout=15) for future in pending] == [
+            EvidenceScanStatus.CLEAN,
+            EvidenceScanStatus.CLEAN,
+        ]

@@ -11,5 +11,8 @@ __pycache__/
 !.env.example
 node_modules/
 dist/
+.buildtrace-private/
+/.buildtrace-storage.json
+/evidence-storage/
 coverage.xml
 .coverage

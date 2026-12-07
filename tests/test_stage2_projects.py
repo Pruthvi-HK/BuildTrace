@@ -265,9 +265,10 @@ def test_leadership_transfer_rolls_back_if_final_flush_fails(session):
     }
 
 
-def test_concurrent_leadership_transfers_leave_exactly_one_leader(test_engine):
-    with test_engine.begin() as connection:
-        connection.execute(text("TRUNCATE TABLE memberships, projects, users CASCADE"))
+def test_concurrent_leadership_transfers_leave_exactly_one_leader(
+    test_engine, reset_test_database
+):
+    reset_test_database()
     try:
         leader_id, project_id = _seed_concurrent_project(test_engine)
         barrier = Barrier(2)
@@ -293,8 +294,7 @@ def test_concurrent_leadership_transfers_leave_exactly_one_leader(test_engine):
                 {"id": project_id},
             ).scalar_one() == 1
     finally:
-        with test_engine.begin() as connection:
-            connection.execute(text("TRUNCATE TABLE memberships, projects, users CASCADE"))
+        reset_test_database()
 
 
 def _seed_concurrent_project(test_engine):

@@ -81,11 +81,54 @@ def test_engine():
 
 
 @pytest.fixture
+def reset_test_database(test_engine):
+    """Return a test-only cleanup operation for tests using test_engine directly."""
+    def reset():
+        _truncate_test_data(test_engine)
+
+    return reset
+
+
+def _truncate_test_data(test_engine):
+    with test_engine.begin() as connection:
+        # Test-only cleanup for this dedicated database. Temporarily remove only
+        # the evidence TRUNCATE guards inside this cleanup transaction; the
+        # transaction restores them before returning and application code never
+        # receives a trigger-bypass setting or privilege.
+        connection.execute(
+            text(
+                "ALTER TABLE evidence_files "
+                "DISABLE TRIGGER trg_evidence_files_no_truncate"
+            )
+        )
+        connection.execute(
+            text(
+                "ALTER TABLE evidence_submissions "
+                "DISABLE TRIGGER trg_evidence_submissions_no_truncate"
+            )
+        )
+        try:
+            connection.execute(text("TRUNCATE TABLE memberships, projects, users CASCADE"))
+        finally:
+            connection.execute(
+                text(
+                    "ALTER TABLE evidence_submissions "
+                    "ENABLE TRIGGER trg_evidence_submissions_no_truncate"
+                )
+            )
+            connection.execute(
+                text(
+                    "ALTER TABLE evidence_files "
+                    "ENABLE TRIGGER trg_evidence_files_no_truncate"
+                )
+            )
+
+
+@pytest.fixture
 def session(test_engine):
     from sqlmodel import Session
 
     with Session(test_engine) as db_session:
         yield db_session
         db_session.rollback()
-    with test_engine.begin() as connection:
-        connection.execute(text("TRUNCATE TABLE memberships, projects, users CASCADE"))
+    _truncate_test_data(test_engine)

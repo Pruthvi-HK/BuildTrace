@@ -339,7 +339,7 @@ def test_connected_alembic_metadata_and_upgrade_revision(test_engine):
     config = Config("alembic.ini")
     with test_engine.connect() as connection:
         revision = connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
-        assert revision == "0003_stage3_integrity"
+        assert revision == "0007_identity_truncate_guard"
         config.attributes["connection"] = connection
         command.check(config)
 
@@ -360,7 +360,7 @@ def test_migration_upgrade_and_downgrade_in_isolated_test_schema(test_engine):
             revision = connection.execute(
                 text("SELECT version_num FROM alembic_version")
             ).scalar_one()
-            assert revision == "0003_stage3_integrity"
+            assert revision == "0007_identity_truncate_guard"
             assert connection.execute(text("SELECT to_regclass('task_activities')")).scalar_one()
 
             # Exercise the trigger installed by this fresh migration, not only
@@ -431,11 +431,12 @@ def test_migration_upgrade_and_downgrade_in_isolated_test_schema(test_engine):
             connection.commit()
             assert connection.execute(
                 text("SELECT version_num FROM alembic_version")
-            ).scalar_one() == "0003_stage3_integrity"
+            ).scalar_one() == "0007_identity_truncate_guard"
 
             command.downgrade(config, "base")
             connection.commit()
             assert connection.execute(text("SELECT to_regclass('users')")).scalar_one() is None
         finally:
+            connection.exec_driver_sql("RESET search_path")
             connection.exec_driver_sql(f'DROP SCHEMA IF EXISTS "{schema_name}" CASCADE')
             connection.commit()

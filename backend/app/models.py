@@ -3,10 +3,13 @@ from enum import StrEnum
 from uuid import UUID, uuid4
 
 from sqlalchemy import (
+    BigInteger,
     CheckConstraint,
     Column,
+    DateTime,
     ForeignKeyConstraint,
     Index,
+    SmallInteger,
     String,
     UniqueConstraint,
     text,
@@ -50,6 +53,15 @@ class TaskActivityType(StrEnum):
     STATUS_CHANGED = "status_changed"
     ASSIGNEE_CHANGED = "assignee_changed"
     MILESTONE_CHANGED = "milestone_changed"
+
+
+class EvidenceSubmissionStatus(StrEnum):
+    SUBMITTED = "submitted"
+
+
+class EvidenceScanStatus(StrEnum):
+    NOT_SCANNED = "not_scanned"
+    CLEAN = "clean"
 
 
 class User(SQLModel, table=True):
@@ -154,6 +166,7 @@ class Milestone(SQLModel, table=True):
 class Task(SQLModel, table=True):
     __tablename__ = "tasks"
     __table_args__ = (
+        UniqueConstraint("id", "project_id", name="uq_tasks_id_project"),
         ForeignKeyConstraint(
             ["milestone_id", "project_id"],
             ["milestones.id", "milestones.project_id"],
@@ -203,6 +216,111 @@ class Task(SQLModel, table=True):
     created_at: datetime = Field(default_factory=utc_now, nullable=False)
     updated_at: datetime = Field(default_factory=utc_now, nullable=False)
     completed_at: datetime | None = Field(default=None)
+
+
+class EvidenceSubmission(SQLModel, table=True):
+    __tablename__ = "evidence_submissions"
+    __table_args__ = (
+        UniqueConstraint("id", "project_id", name="uq_evidence_submissions_id_project"),
+        ForeignKeyConstraint(
+            ["task_id", "project_id"],
+            ["tasks.id", "tasks.project_id"],
+            name="fk_evidence_submissions_task_project",
+            ondelete="RESTRICT",
+        ),
+        CheckConstraint(
+            "status IN ('submitted')", name="ck_evidence_submissions_valid_status"
+        ),
+        CheckConstraint(
+            "char_length(explanation) BETWEEN 1 AND 5000 "
+            "AND explanation = btrim(explanation) "
+            "AND char_length(btrim(explanation)) > 0",
+            name="ck_evidence_submissions_valid_explanation",
+        ),
+        Index(
+            "ix_evidence_submissions_project_task_created",
+            "project_id",
+            "task_id",
+            "created_at",
+        ),
+        Index(
+            "ix_evidence_submissions_project_submitter_created",
+            "project_id",
+            "submitted_by_user_id",
+            "created_at",
+        ),
+    )
+
+    id: UUID = Field(default_factory=uuid4, primary_key=True)
+    project_id: UUID = Field(nullable=False)
+    task_id: UUID = Field(nullable=False)
+    submitted_by_user_id: UUID = Field(
+        foreign_key="users.id", ondelete="RESTRICT", nullable=False, index=True
+    )
+    explanation: str = Field(max_length=5000, nullable=False)
+    status: EvidenceSubmissionStatus = Field(
+        default=EvidenceSubmissionStatus.SUBMITTED,
+        sa_column=Column(String(24), nullable=False, server_default=text("'submitted'")),
+    )
+    created_at: datetime = Field(default_factory=utc_now, nullable=False)
+
+
+class EvidenceFile(SQLModel, table=True):
+    __tablename__ = "evidence_files"
+    __table_args__ = (
+        CheckConstraint(
+            "media_type IN ('application/pdf', 'image/png', 'image/jpeg', 'text/plain')",
+            name="ck_evidence_files_valid_media_type",
+        ),
+        CheckConstraint("byte_size > 0", name="ck_evidence_files_positive_size"),
+        CheckConstraint(
+            "sha256 ~ '^[0-9a-f]{64}$'", name="ck_evidence_files_valid_sha256"
+        ),
+        CheckConstraint(
+            "length(original_filename) BETWEEN 1 AND 255",
+            name="ck_evidence_files_valid_filename_length",
+        ),
+        CheckConstraint(
+            "scan_status IN ('not_scanned', 'clean')",
+            name="ck_evidence_files_valid_scan_status",
+        ),
+        UniqueConstraint("storage_key", name="uq_evidence_files_storage_key"),
+        Index("ix_evidence_files_submission_created", "submission_id", "created_at"),
+    )
+
+    id: UUID = Field(default_factory=uuid4, primary_key=True)
+    submission_id: UUID = Field(
+        foreign_key="evidence_submissions.id", ondelete="RESTRICT", nullable=False
+    )
+    storage_key: UUID = Field(default_factory=uuid4, nullable=False)
+    original_filename: str = Field(max_length=255, nullable=False)
+    media_type: str = Field(max_length=64, nullable=False)
+    byte_size: int = Field(sa_column=Column(BigInteger, nullable=False))
+    sha256: str = Field(max_length=64, nullable=False)
+    scan_status: EvidenceScanStatus = Field(
+        default=EvidenceScanStatus.NOT_SCANNED,
+        sa_column=Column(String(24), nullable=False, server_default=text("'not_scanned'")),
+    )
+    created_at: datetime = Field(default_factory=utc_now, nullable=False)
+
+
+class EvidenceStorageIdentity(SQLModel, table=True):
+    """Stable identity shared by one database and its private evidence directory."""
+
+    __tablename__ = "evidence_storage_identities"
+    __table_args__ = (
+        CheckConstraint("singleton_id = 1", name="ck_evidence_storage_identity_singleton"),
+        UniqueConstraint("identity", name="uq_evidence_storage_identity"),
+    )
+
+    singleton_id: int = Field(
+        sa_column=Column(SmallInteger, primary_key=True, default=1)
+    )
+    identity: UUID = Field(default_factory=uuid4, nullable=False)
+    created_at: datetime = Field(
+        default_factory=utc_now,
+        sa_column=Column(DateTime(timezone=True), nullable=False),
+    )
 
 
 class TaskActivity(SQLModel, table=True):

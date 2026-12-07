@@ -1,14 +1,31 @@
+import asyncio
+import contextvars
 from datetime import date
 from typing import Annotated
+from urllib.parse import quote
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+import anyio
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from fastapi.responses import StreamingResponse
 from fastapi.security import OAuth2PasswordRequestForm
+from sqlalchemy.exc import DBAPIError
 from sqlmodel import select
+from starlette.datastructures import UploadFile
+from starlette.formparsers import MultiPartException, MultiPartParser
 
-from backend.app.dependencies import CurrentUser, SessionDep
-from backend.app.models import Membership, TaskPriority, TaskStatus, User
+from backend.app.config import get_settings
+from backend.app.dependencies import CurrentUser, SessionDep, get_current_user, oauth2_scheme
+from backend.app.evidence_db import (
+    EvidenceDatabaseTimeout,
+    configure_evidence_transaction,
+    is_evidence_database_timeout,
+)
+from backend.app.evidence_storage_admin import get_database_storage_identity
+from backend.app.models import EvidenceScanStatus, Membership, TaskPriority, TaskStatus, User
 from backend.app.schemas import (
+    EvidenceSubmissionPage,
+    EvidenceSubmissionRead,
     LeadershipTransferRead,
     LeadershipTransferRequest,
     MembershipCreate,
@@ -36,17 +53,23 @@ from backend.app.schemas import (
 from backend.app.security import create_access_token, hash_password, verify_password
 from backend.app.services import (
     DuplicateEmailError,
+    ServiceError,
     add_project_member,
     archive_milestone,
     archive_project,
+    authorize_evidence_submission,
     change_member_role,
+    create_evidence_submission,
     create_milestone,
     create_project_with_leader,
     create_task,
+    get_evidence_download,
+    get_evidence_submission,
     get_project_for_member,
     get_project_milestone,
     get_project_task,
     list_active_project_members,
+    list_evidence_submissions,
     list_membership_history,
     list_project_milestones,
     list_project_tasks,
@@ -59,8 +82,169 @@ from backend.app.services import (
     update_project,
     update_task,
 )
+from backend.app.storage import (
+    EvidenceStorageError,
+    EvidenceTooLarge,
+    EvidenceUnsupportedType,
+    EvidenceValidationError,
+    ScannerUnavailable,
+    get_private_evidence_storage,
+    sanitize_filename,
+    scan_with_deadline,
+    scanner_for_environment,
+    scanner_path_is_quarantined,
+)
 
 router = APIRouter(prefix="/api/v1")
+
+
+def get_evidence_user(
+    token: Annotated[str, Depends(oauth2_scheme)], session: SessionDep
+) -> User:
+    """Apply evidence-local database deadlines before account authorization reads."""
+    try:
+        configure_evidence_transaction(session)
+        return get_current_user(token, session)
+    except Exception as exc:
+        if is_evidence_database_timeout(exc):
+            session.rollback()
+            raise HTTPException(
+                status_code=503,
+                detail="Evidence service is temporarily busy; retry the request",
+            ) from None
+        raise
+
+
+def _raise_retryable_evidence_timeout(session, error: BaseException) -> None:
+    if is_evidence_database_timeout(error):
+        session.rollback()
+        raise HTTPException(
+            status_code=503,
+            detail="Evidence service is temporarily busy; retry the request",
+        ) from None
+
+
+async def _run_threadpool_cancellation_safe(function, *args, **kwargs):
+    """Wait for file/DB workers to stop before letting request cleanup run."""
+    context = contextvars.copy_context()
+    worker = asyncio.get_running_loop().run_in_executor(
+        None, context.run, lambda: function(*args, **kwargs)
+    )
+    try:
+        return await asyncio.shield(worker), False
+    except asyncio.CancelledError as cancelled:
+        try:
+            result = await asyncio.shield(worker)
+        except BaseException:
+            # The caller still observes cancellation; the worker is finished,
+            # so it is now safe for the caller to clean temporary resources.
+            raise cancelled from None
+        return result, True
+
+
+async def _close_form_cancellation_safe(form) -> None:
+    """Finish closing multipart temp files before request cleanup can continue."""
+    close_task = asyncio.create_task(form.close())
+    try:
+        await asyncio.shield(close_task)
+    except asyncio.CancelledError as cancelled:
+        try:
+            await asyncio.shield(close_task)
+        except BaseException:
+            pass
+        raise cancelled
+
+
+class _RequestBodyTooLarge(Exception):
+    pass
+
+
+async def _bounded_request_stream(request: Request, maximum: int):
+    received = 0
+    async for chunk in request.stream():
+        received += len(chunk)
+        if received > maximum:
+            raise _RequestBodyTooLarge
+        yield chunk
+
+
+class _BoundedEvidenceParser(MultiPartParser):
+    """Apply file byte limits while multipart callbacks receive parser chunks."""
+
+    def __init__(self, *args, max_file_bytes: int, max_aggregate_bytes: int, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.max_file_bytes = max_file_bytes
+        self.max_aggregate_bytes = max_aggregate_bytes
+        self.current_file_bytes = 0
+        self.aggregate_file_bytes = 0
+
+    def on_part_begin(self) -> None:
+        self.current_file_bytes = 0
+        super().on_part_begin()
+
+    def on_part_data(self, data: bytes, start: int, end: int) -> None:
+        if self._current_part.file is not None:
+            chunk_size = end - start
+            if self.current_file_bytes + chunk_size > self.max_file_bytes:
+                raise _RequestBodyTooLarge
+            if self.aggregate_file_bytes + chunk_size > self.max_aggregate_bytes:
+                raise _RequestBodyTooLarge
+            self.current_file_bytes += chunk_size
+            self.aggregate_file_bytes += chunk_size
+        super().on_part_data(data, start, end)
+
+
+async def _read_evidence_multipart(request: Request, settings):
+    maximum_body = (
+        settings.evidence_max_aggregate_size_bytes
+        + 20_000
+        + settings.evidence_multipart_overhead_bytes
+    )
+    content_length = request.headers.get("content-length")
+    if content_length is not None:
+        try:
+            if int(content_length) > maximum_body:
+                raise HTTPException(status_code=413, detail="Evidence request is too large")
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Malformed multipart request") from None
+    parser = _BoundedEvidenceParser(
+        request.headers,
+        _bounded_request_stream(request, maximum_body),
+        max_files=settings.evidence_max_attachments,
+        max_fields=1,
+        max_part_size=20_000,
+        max_file_bytes=settings.evidence_max_file_size_bytes,
+        max_aggregate_bytes=settings.evidence_max_aggregate_size_bytes,
+    )
+    try:
+        form = await parser.parse()
+    except _RequestBodyTooLarge:
+        raise HTTPException(status_code=413, detail="Evidence request is too large") from None
+    except MultiPartException as exc:
+        if "Too many files" in str(exc):
+            raise HTTPException(status_code=413, detail="Too many evidence attachments") from None
+        raise HTTPException(status_code=400, detail="Malformed multipart request") from None
+    except (KeyError, ValueError):
+        raise HTTPException(status_code=400, detail="Malformed multipart request") from None
+    values = form.multi_items()
+    explanations = [value for key, value in values if key == "explanation"]
+    uploads = [value for key, value in values if key == "files"]
+    if len(explanations) != 1 or not isinstance(explanations[0], str):
+        await _close_form_cancellation_safe(form)
+        raise HTTPException(status_code=422, detail="Exactly one explanation field is required")
+    if len(values) != len(uploads) + 1 or any(
+        not isinstance(upload, UploadFile) for upload in uploads
+    ):
+        await _close_form_cancellation_safe(form)
+        raise HTTPException(status_code=422, detail="Unexpected multipart fields")
+    explanation = explanations[0].strip()
+    if not 1 <= len(explanation) <= 5000:
+        await form.close()
+        raise HTTPException(
+            status_code=422,
+            detail="Explanation must contain 1 to 5000 characters after trimming",
+        )
+    return form, explanation, uploads
 
 
 def _membership_read(membership: Membership) -> MembershipRead:
@@ -387,4 +571,271 @@ def get_project_task_activity(
     )
     return TaskActivityPage(
         items=activities, total=total, limit=limit, offset=offset
+    )
+
+
+@router.post(
+    "/projects/{project_id}/tasks/{task_id}/submissions",
+    response_model=EvidenceSubmissionRead,
+    status_code=status.HTTP_201_CREATED,
+)
+async def submit_task_evidence(
+    project_id: UUID,
+    task_id: UUID,
+    request: Request,
+    user: Annotated[User, Depends(get_evidence_user)],
+    session: SessionDep,
+) -> EvidenceSubmissionRead:
+    settings = get_settings()
+    actor_id = user.id
+    try:
+        _, cancelled = await _run_threadpool_cancellation_safe(
+            authorize_evidence_submission, session, actor_id, project_id, task_id
+        )
+        if cancelled:
+            raise asyncio.CancelledError
+    finally:
+        # Release the short read transaction before receiving or scanning bytes.
+        _, cancelled = await _run_threadpool_cancellation_safe(session.rollback)
+        if cancelled:
+            raise asyncio.CancelledError
+
+    try:
+        try:
+            identity, cancelled = await _run_threadpool_cancellation_safe(
+                get_database_storage_identity, session
+            )
+            if cancelled:
+                raise asyncio.CancelledError
+        finally:
+            # Pairing lookup is short-lived; do not retain a pooled connection
+            # while multipart reception or malware scanning runs.
+            _, cancelled = await _run_threadpool_cancellation_safe(session.rollback)
+            if cancelled:
+                raise asyncio.CancelledError
+        storage, cancelled = await _run_threadpool_cancellation_safe(
+            get_private_evidence_storage, settings.evidence_storage_root, identity
+        )
+        if cancelled:
+            raise asyncio.CancelledError
+    except EvidenceDatabaseTimeout:
+        raise HTTPException(
+            status_code=503,
+            detail="Evidence service is temporarily busy; retry the request",
+        ) from None
+    except (ScannerUnavailable, EvidenceStorageError, RuntimeError):
+        raise HTTPException(status_code=503, detail="Evidence submission is unavailable") from None
+
+    form = None
+    staged = []
+    submission_committed = False
+
+    def clean_staged_files() -> None:
+        for item in staged:
+            try:
+                if scanner_path_is_quarantined(storage._staging_path(item.storage_key)):
+                    storage.retain_quarantined_stage(item)
+                else:
+                    storage.discard(item)
+            except EvidenceStorageError:
+                pass
+
+    try:
+        form, explanation, uploads = await _read_evidence_multipart(request, settings)
+        scanner = None
+        if uploads:
+            scanner = scanner_for_environment(
+                settings.app_environment,
+                getattr(request.app.state, "evidence_scanner", None),
+                mode=settings.evidence_scanner_mode,
+            )
+        aggregate_size = 0
+        for upload in uploads:
+            if upload.filename is None:
+                raise EvidenceValidationError("Each attachment must include a filename")
+            item, cancelled = await _run_threadpool_cancellation_safe(
+                storage.stage_upload,
+                upload.file,
+                upload.filename,
+                upload.content_type,
+                max_bytes=settings.evidence_max_file_size_bytes,
+            )
+            staged.append(item)
+            if cancelled:
+                raise asyncio.CancelledError
+            aggregate_size += item.byte_size
+            if aggregate_size > settings.evidence_max_aggregate_size_bytes:
+                raise EvidenceTooLarge("Evidence attachments exceed the aggregate size limit")
+            assert scanner is not None
+            item.scan_status, cancelled = await _run_threadpool_cancellation_safe(
+                scan_with_deadline,
+                scanner,
+                storage._staging_path(item.storage_key),
+                settings.evidence_scanner_timeout_seconds,
+            )
+            if cancelled:
+                raise asyncio.CancelledError
+            if not isinstance(item.scan_status, EvidenceScanStatus):
+                raise ScannerUnavailable("Evidence scanner returned an invalid result")
+            if (
+                settings.app_environment == "production"
+                and item.scan_status != EvidenceScanStatus.CLEAN
+            ):
+                raise ScannerUnavailable("Evidence scanner did not approve the attachment")
+        await _close_form_cancellation_safe(form)
+        form = None
+        response, cancelled = await _run_threadpool_cancellation_safe(
+            create_evidence_submission,
+            session,
+            actor_id,
+            project_id,
+            task_id,
+            explanation,
+            staged,
+            storage,
+        )
+        if cancelled:
+            # The worker returned only after commit and object finalization.
+            # Preserve the committed evidence even though the client went away.
+            submission_committed = True
+            raise asyncio.CancelledError
+        return response
+    except EvidenceTooLarge:
+        clean_staged_files()
+        raise HTTPException(
+            status_code=413, detail="Evidence upload exceeds configured limits"
+        ) from None
+    except EvidenceUnsupportedType:
+        clean_staged_files()
+        raise HTTPException(status_code=415, detail="Evidence file type is not supported") from None
+    except EvidenceValidationError:
+        clean_staged_files()
+        raise HTTPException(status_code=422, detail="Evidence attachment is invalid") from None
+    except (EvidenceStorageError, ScannerUnavailable):
+        clean_staged_files()
+        raise HTTPException(status_code=503, detail="Evidence submission is unavailable") from None
+    except (HTTPException, ServiceError):
+        clean_staged_files()
+        raise
+    except Exception:
+        clean_staged_files()
+        raise HTTPException(status_code=503, detail="Evidence submission is unavailable") from None
+    except BaseException:
+        # Cancellation is distinct from ordinary request failure. Worker calls
+        # above wait for their thread to stop using staged paths before cleanup.
+        if not submission_committed:
+            with anyio.CancelScope(shield=True):
+                clean_staged_files()
+        raise
+    finally:
+        if form is not None:
+            await _close_form_cancellation_safe(form)
+
+
+@router.get(
+    "/projects/{project_id}/tasks/{task_id}/submissions",
+    response_model=EvidenceSubmissionPage,
+)
+def get_task_evidence_submissions(
+    project_id: UUID,
+    task_id: UUID,
+    user: Annotated[User, Depends(get_evidence_user)],
+    session: SessionDep,
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> EvidenceSubmissionPage:
+    try:
+        return list_evidence_submissions(
+            session,
+            project_id,
+            task_id,
+            user.id,
+            limit=limit,
+            offset=offset,
+        )
+    except DBAPIError as exc:
+        _raise_retryable_evidence_timeout(session, exc)
+        raise
+
+
+@router.get(
+    "/projects/{project_id}/submissions/{submission_id}",
+    response_model=EvidenceSubmissionRead,
+)
+def get_evidence_submission_route(
+    project_id: UUID,
+    submission_id: UUID,
+    user: Annotated[User, Depends(get_evidence_user)],
+    session: SessionDep,
+) -> EvidenceSubmissionRead:
+    try:
+        return get_evidence_submission(session, project_id, user.id, submission_id)
+    except DBAPIError as exc:
+        _raise_retryable_evidence_timeout(session, exc)
+        raise
+
+
+@router.get(
+    "/projects/{project_id}/submissions/{submission_id}/files/{file_id}/download"
+)
+def download_evidence_file(
+    project_id: UUID,
+    submission_id: UUID,
+    file_id: UUID,
+    user: Annotated[User, Depends(get_evidence_user)],
+    session: SessionDep,
+):
+    settings = get_settings()
+    try:
+        evidence_file, storage_key = get_evidence_download(
+            session, project_id, user.id, submission_id, file_id
+        )
+    except DBAPIError as exc:
+        _raise_retryable_evidence_timeout(session, exc)
+        raise
+    try:
+        identity = get_database_storage_identity(session)
+        original_filename = evidence_file.original_filename
+        media_type = evidence_file.media_type
+        byte_size = evidence_file.byte_size
+        storage = get_private_evidence_storage(settings.evidence_storage_root, identity)
+        file_stream = storage.open_object(storage_key)
+        # Authorization and metadata are materialized and the descriptor is
+        # verified; release project/account locks before a potentially slow stream.
+        session.rollback()
+    except EvidenceDatabaseTimeout:
+        session.rollback()
+        raise HTTPException(
+            status_code=503,
+            detail="Evidence service is temporarily busy; retry the request",
+        ) from None
+    except RuntimeError:
+        raise HTTPException(status_code=503, detail="Evidence file is unavailable") from None
+    except EvidenceStorageError:
+        session.rollback()
+        raise HTTPException(status_code=503, detail="Evidence file is unavailable") from None
+    display_name = sanitize_filename(original_filename)
+    ascii_name = display_name.encode("ascii", "replace").decode("ascii").replace('"', "_")
+    disposition = (
+        f'attachment; filename="{ascii_name}"; '
+        f"filename*=UTF-8''{quote(display_name, safe='')}"
+    )
+
+    def stream_file():
+        try:
+            while chunk := file_stream.read(64 * 1024):
+                yield chunk
+        finally:
+            file_stream.close()
+
+    return StreamingResponse(
+        stream_file(),
+        media_type=media_type,
+        headers={
+            "Content-Disposition": disposition,
+            "Content-Length": str(byte_size),
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "private, no-store",
+            "Pragma": "no-cache",
+        },
     )

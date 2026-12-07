@@ -6,6 +6,8 @@ from pydantic import EmailStr, field_validator, model_validator
 from sqlmodel import Field, SQLModel
 
 from backend.app.models import (
+    EvidenceScanStatus,
+    EvidenceSubmissionStatus,
     MilestoneStatus,
     ProjectRole,
     TaskActivityType,
@@ -264,6 +266,34 @@ class TaskPage(SQLModel):
 
 class TaskActivityPage(SQLModel):
     items: list[TaskActivityRead]
+    total: int
+    limit: int
+    offset: int
+
+
+class EvidenceFileRead(SQLModel):
+    id: UUID
+    original_filename: str
+    media_type: str
+    byte_size: int
+    sha256: str
+    scan_status: EvidenceScanStatus
+    created_at: datetime
+
+
+class EvidenceSubmissionRead(SQLModel):
+    id: UUID
+    project_id: UUID
+    task_id: UUID
+    submitted_by_user_id: UUID
+    explanation: str
+    status: EvidenceSubmissionStatus
+    created_at: datetime
+    files: list[EvidenceFileRead]
+
+
+class EvidenceSubmissionPage(SQLModel):
+    items: list[EvidenceSubmissionRead]
     total: int
     limit: int
     offset: int

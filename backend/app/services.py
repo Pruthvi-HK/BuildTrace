@@ -7,7 +7,11 @@ from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
+from backend.app.evidence_db import configure_evidence_transaction, is_evidence_database_timeout
 from backend.app.models import (
+    EvidenceFile,
+    EvidenceSubmission,
+    EvidenceSubmissionStatus,
     Membership,
     Milestone,
     MilestoneStatus,
@@ -21,6 +25,9 @@ from backend.app.models import (
     User,
 )
 from backend.app.schemas import (
+    EvidenceFileRead,
+    EvidenceSubmissionPage,
+    EvidenceSubmissionRead,
     MilestoneCreate,
     MilestoneRead,
     MilestoneUpdate,
@@ -31,6 +38,11 @@ from backend.app.schemas import (
     TaskRead,
     TaskSortField,
     TaskUpdate,
+)
+from backend.app.storage import (
+    EvidenceStorageError,
+    PrivateEvidenceStorage,
+    StagedEvidenceFile,
 )
 
 
@@ -56,6 +68,18 @@ class ForbiddenError(ServiceError):
 
 class ConflictError(ServiceError):
     status_code = 409
+
+
+class EvidenceTooLargeError(ServiceError):
+    status_code = 413
+
+
+class EvidenceTypeError(ServiceError):
+    status_code = 415
+
+
+class EvidenceUnavailableError(ServiceError):
+    status_code = 503
 
 
 @contextmanager
@@ -830,6 +854,285 @@ def update_task(
         session.flush()
         response = _task_response(task)
     return response
+
+
+def authorize_evidence_submission(
+    session: Session, actor_id: UUID, project_id: UUID, task_id: UUID
+) -> None:
+    """Cheap authorization gate run before multipart data is parsed or staged."""
+    try:
+        configure_evidence_transaction(session)
+        project, membership = _project_for_active_member(session, project_id, actor_id)
+        if membership.role not in {ProjectRole.LEADER, ProjectRole.STUDENT}:
+            raise ForbiddenError("Faculty Mentors cannot submit evidence")
+        task = session.exec(
+            select(Task).where(Task.id == task_id, Task.project_id == project_id)
+        ).first()
+        if task is None or task.assignee_user_id != actor_id:
+            raise NotFoundError("Task not found")
+        if project.archived_at is not None:
+            raise ConflictError("Archived projects cannot accept evidence submissions")
+    except Exception as exc:
+        if is_evidence_database_timeout(exc):
+            session.rollback()
+            raise EvidenceUnavailableError(
+                "Evidence service is temporarily busy; retry the request"
+            ) from None
+        raise
+
+
+def _evidence_submission_response(
+    submission: EvidenceSubmission, files: list[EvidenceFile]
+) -> EvidenceSubmissionRead:
+    return EvidenceSubmissionRead(
+        id=submission.id,
+        project_id=submission.project_id,
+        task_id=submission.task_id,
+        submitted_by_user_id=submission.submitted_by_user_id,
+        explanation=submission.explanation,
+        status=submission.status,
+        created_at=submission.created_at,
+        files=[
+            EvidenceFileRead(
+                id=file.id,
+                original_filename=file.original_filename,
+                media_type=file.media_type,
+                byte_size=file.byte_size,
+                sha256=file.sha256,
+                scan_status=file.scan_status,
+                created_at=file.created_at,
+            )
+            for file in files
+        ],
+    )
+
+
+def create_evidence_submission(
+    session: Session,
+    actor_id: UUID,
+    project_id: UUID,
+    task_id: UUID,
+    explanation: str,
+    staged_files: list[StagedEvidenceFile],
+    storage: PrivateEvidenceStorage,
+) -> EvidenceSubmissionRead:
+    """Promote staged bytes, reauthorize under project lock, and commit atomically."""
+    promoted: list[StagedEvidenceFile] = []
+    try:
+        for staged in staged_files:
+            storage.promote(staged)
+            promoted.append(staged)
+    except Exception:
+        session.rollback()
+        for staged in staged_files:
+            try:
+                storage.discard(staged)
+            except EvidenceStorageError:
+                pass
+        raise
+
+    try:
+        configure_evidence_transaction(session)
+        project = _lock_project(session, project_id)
+        account = session.exec(
+            select(User)
+            .where(User.id == actor_id, User.is_active.is_(True))
+            .with_for_update()
+        ).first()
+        if account is None:
+            raise NotFoundError("Project not found")
+        membership = _lock_active_member(session, project_id, actor_id)
+        task = session.exec(
+            select(Task)
+            .where(Task.id == task_id, Task.project_id == project_id)
+            .with_for_update()
+        ).first()
+        if task is None:
+            raise NotFoundError("Task not found")
+        if membership.role not in {ProjectRole.LEADER, ProjectRole.STUDENT}:
+            raise ForbiddenError("Faculty Mentors cannot submit evidence")
+        if task.assignee_user_id != actor_id:
+            raise NotFoundError("Task not found")
+        _require_writable(project)
+        if not 1 <= len(explanation) <= 5000 or explanation != explanation.strip():
+            raise ValueError("Evidence explanation must contain 1 to 5000 trimmed characters")
+
+        submission = EvidenceSubmission(
+            project_id=project_id,
+            task_id=task_id,
+            submitted_by_user_id=actor_id,
+            explanation=explanation,
+            status=EvidenceSubmissionStatus.SUBMITTED,
+        )
+        session.add(submission)
+        session.flush()
+        files = [
+            EvidenceFile(
+                submission_id=submission.id,
+                storage_key=staged.storage_key,
+                original_filename=staged.original_filename,
+                media_type=staged.media_type,
+                byte_size=staged.byte_size,
+                sha256=staged.sha256,
+                scan_status=staged.scan_status,
+            )
+            for staged in staged_files
+        ]
+        session.add_all(files)
+        session.flush()
+        response = _evidence_submission_response(submission, files)
+    except Exception as exc:
+        session.rollback()
+        for staged in promoted:
+            try:
+                storage.discard(staged)
+            except EvidenceStorageError:
+                pass
+        if isinstance(exc, IntegrityError):
+            raise ConflictError("Evidence submission conflicts with current project data") from exc
+        if is_evidence_database_timeout(exc):
+            raise EvidenceUnavailableError(
+                "Evidence service is temporarily busy; retry the request"
+            ) from None
+        raise
+
+    try:
+        session.commit()
+    except Exception:
+        session.rollback()
+        # Commit outcomes can be ambiguous after a connection failure. Keep bytes
+        # for grace-period database-reference reconciliation; never guess-delete.
+        for staged in promoted:
+            storage.defer_ambiguous_commit(staged)
+        raise EvidenceUnavailableError(
+            "Evidence submission outcome could not be confirmed"
+        ) from None
+
+    for staged in promoted:
+        storage.finalize_commit(staged)
+    return response
+
+
+def _authorized_evidence_scope(
+    session: Session, project_id: UUID, actor_id: UUID
+) -> tuple[Project, Membership]:
+    # Keep lock order consistent with project/membership writes: project first,
+    # membership second, account last. The account share lock makes concurrent
+    # deactivation wait until this authorized read transaction ends.
+    project, membership = _project_for_active_member(session, project_id, actor_id)
+    account = session.exec(
+        select(User)
+        .where(User.id == actor_id, User.is_active.is_(True))
+        .with_for_update(read=True)
+    ).first()
+    if account is None:
+        raise NotFoundError("Project not found")
+    return project, membership
+
+
+def list_evidence_submissions(
+    session: Session,
+    project_id: UUID,
+    task_id: UUID,
+    actor_id: UUID,
+    *,
+    limit: int,
+    offset: int,
+) -> EvidenceSubmissionPage:
+    _project, membership = _authorized_evidence_scope(session, project_id, actor_id)
+    task = session.exec(
+        select(Task).where(Task.id == task_id, Task.project_id == project_id)
+    ).first()
+    if task is None:
+        raise NotFoundError("Task not found")
+    statement = select(EvidenceSubmission).where(
+        EvidenceSubmission.project_id == project_id,
+        EvidenceSubmission.task_id == task_id,
+    )
+    if membership.role == ProjectRole.STUDENT:
+        own_count = session.exec(
+            select(func.count())
+            .select_from(EvidenceSubmission)
+            .where(
+                EvidenceSubmission.project_id == project_id,
+                EvidenceSubmission.task_id == task_id,
+                EvidenceSubmission.submitted_by_user_id == actor_id,
+            )
+        ).one()
+        if task.assignee_user_id != actor_id and own_count == 0:
+            raise NotFoundError("Task not found")
+        statement = statement.where(EvidenceSubmission.submitted_by_user_id == actor_id)
+    count_statement = select(func.count()).select_from(statement.subquery())
+    total = session.exec(count_statement).one()
+    rows = session.exec(
+        statement.order_by(EvidenceSubmission.created_at.desc(), EvidenceSubmission.id.desc())
+        .offset(offset)
+        .limit(limit)
+    ).all()
+    result = []
+    for row in rows:
+        files = list(
+            session.exec(
+                select(EvidenceFile)
+                .where(EvidenceFile.submission_id == row.id)
+                .order_by(EvidenceFile.created_at, EvidenceFile.id)
+            ).all()
+        )
+        result.append(_evidence_submission_response(row, files))
+    return EvidenceSubmissionPage(items=result, total=total, limit=limit, offset=offset)
+
+
+def get_evidence_submission(
+    session: Session, project_id: UUID, actor_id: UUID, submission_id: UUID
+) -> EvidenceSubmissionRead:
+    _project, membership = _authorized_evidence_scope(session, project_id, actor_id)
+    submission = session.exec(
+        select(EvidenceSubmission).where(
+            EvidenceSubmission.id == submission_id,
+            EvidenceSubmission.project_id == project_id,
+        )
+    ).first()
+    if submission is None or (
+        membership.role == ProjectRole.STUDENT
+        and submission.submitted_by_user_id != actor_id
+    ):
+        raise NotFoundError("Evidence submission not found")
+    files = list(
+        session.exec(
+            select(EvidenceFile)
+            .where(EvidenceFile.submission_id == submission.id)
+            .order_by(EvidenceFile.created_at, EvidenceFile.id)
+        ).all()
+    )
+    return _evidence_submission_response(submission, files)
+
+
+def get_evidence_download(
+    session: Session,
+    project_id: UUID,
+    actor_id: UUID,
+    submission_id: UUID,
+    file_id: UUID,
+) -> tuple[EvidenceFile, UUID]:
+    _project, membership = _authorized_evidence_scope(session, project_id, actor_id)
+    row = session.exec(
+        select(EvidenceSubmission, EvidenceFile)
+        .join(EvidenceFile, EvidenceFile.submission_id == EvidenceSubmission.id)
+        .where(
+            EvidenceSubmission.id == submission_id,
+            EvidenceSubmission.project_id == project_id,
+            EvidenceFile.id == file_id,
+        )
+    ).first()
+    if row is None:
+        raise NotFoundError("Evidence file not found")
+    submission, evidence_file = row
+    if (
+        membership.role == ProjectRole.STUDENT
+        and submission.submitted_by_user_id != actor_id
+    ):
+        raise NotFoundError("Evidence file not found")
+    return evidence_file, evidence_file.storage_key
 
 
 def update_project(
