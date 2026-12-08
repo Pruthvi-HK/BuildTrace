@@ -68,23 +68,28 @@ class SignalingSlowScanner:
 
 
 class ParentCrashScanner:
-    def __init__(self, ready, release, pid_file):
+    def __init__(self, ready, pid_file):
         self.ready = ready
-        self.release = release
         self.pid_file = pid_file
 
     def scan(self, path):
         del path
         Path(self.pid_file).write_text(str(os.getpid()), encoding="ascii")
         self.ready.set()
-        self.release.wait()
-        return EvidenceScanStatus.CLEAN
+        # Keep the scanner alive with no shared synchronization primitive.
+        # The parent deliberately terminates this process after recovery checks.
+        while True:
+            signal.pause()
 
 
-def _scan_from_worker(path, lease_path, ready, release, pid_file):
+def _scan_from_worker(path, lease_path, ready, pid_file, process_group_file):
     del lease_path
+    # Isolate all descendants so exceptional cleanup can terminate and reap
+    # scanner processes even if the scanner PID file was not written.
+    os.setpgid(0, 0)
+    Path(process_group_file).write_text(str(os.getpgrp()), encoding="ascii")
     scan_with_deadline(
-        ParentCrashScanner(ready, release, pid_file), Path(path), timeout_seconds=60
+        ParentCrashScanner(ready, pid_file), Path(path), timeout_seconds=60
     )
 
 
@@ -124,6 +129,202 @@ def _recover_storage_to_file(root, identity, result_path):
 def _recover_storage_process(root, identity, result_queue):
     storage = PrivateEvidenceStorage(root, UUID(identity))
     result_queue.put(storage.cleanup_orphans(lambda _key: False, grace_seconds=1))
+
+
+def _validated_process_group_id(marker_path, owner_pid):
+    if owner_pid is None or owner_pid <= 1:
+        raise ValueError("API worker PID is unavailable")
+    marker = Path(marker_path).read_text(encoding="ascii")
+    if not marker.isascii() or not marker.isdecimal():
+        raise ValueError("Scanner process-group marker is malformed")
+    process_group_id = int(marker)
+    if marker != str(process_group_id) or process_group_id != owner_pid:
+        raise ValueError("Scanner process-group marker does not match its API worker")
+    return process_group_id
+
+
+def _terminate_owned_linux_process_group(
+    marker_path,
+    owner_pid,
+    owner_pidfd,
+    *,
+    descendants_reaped,
+    signal_group,
+):
+    if descendants_reaped:
+        return None
+    if owner_pidfd is None:
+        raise RuntimeError("API worker identity is not pinned")
+    # The open pidfd pins the leader's kernel PID identity, preventing a
+    # recycled numeric PGID from making killpg target an unrelated group.
+    os.fstat(owner_pidfd)
+    process_group_id = _validated_process_group_id(marker_path, owner_pid)
+    signal_group(process_group_id, signal.SIGKILL)
+    return process_group_id
+
+
+def _report_cleanup_errors(cleanup_errors, primary_error):
+    if not cleanup_errors:
+        return
+    details = "; ".join(f"{label}: {error!r}" for label, error in cleanup_errors)
+    if primary_error is not None:
+        primary_error.add_note(f"Crash-handoff cleanup issue(s): {details}")
+    else:
+        raise RuntimeError(f"Crash-handoff cleanup failed: {details}") from cleanup_errors[0][1]
+
+
+@pytest.mark.parametrize(
+    "marker_contents",
+    [None, "", "not-a-pid", "043210"],
+    ids=["missing", "empty", "malformed", "noncanonical"],
+)
+def test_invalid_process_group_markers_never_signal_a_group(
+    tmp_path, marker_contents
+):
+    marker = tmp_path / "scanner.pgid"
+    if marker_contents is not None:
+        marker.write_text(marker_contents, encoding="ascii")
+    identity_file = tmp_path / "pinned-worker"
+    identity_file.touch()
+    identity_fd = os.open(identity_file, os.O_RDONLY)
+    signaled = []
+    try:
+        with pytest.raises((OSError, ValueError)):
+            _terminate_owned_linux_process_group(
+                marker,
+                43210,
+                identity_fd,
+                descendants_reaped=False,
+                signal_group=lambda *args: signaled.append(args),
+            )
+    finally:
+        os.close(identity_fd)
+    assert signaled == []
+
+
+def test_mismatched_process_group_marker_never_signals_a_group(tmp_path):
+    marker = tmp_path / "scanner.pgid"
+    marker.write_text("43211", encoding="ascii")
+    identity_file = tmp_path / "pinned-worker"
+    identity_file.touch()
+    identity_fd = os.open(identity_file, os.O_RDONLY)
+    signaled = []
+    try:
+        with pytest.raises(ValueError, match="does not match"):
+            _terminate_owned_linux_process_group(
+                marker,
+                43210,
+                identity_fd,
+                descendants_reaped=False,
+                signal_group=lambda *args: signaled.append(args),
+            )
+    finally:
+        os.close(identity_fd)
+    assert signaled == []
+
+
+def test_group_signal_requires_a_pinned_worker_identity(tmp_path):
+    marker = tmp_path / "scanner.pgid"
+    marker.write_text("43210", encoding="ascii")
+    signaled = []
+    with pytest.raises(RuntimeError, match="identity is not pinned"):
+        _terminate_owned_linux_process_group(
+            marker,
+            43210,
+            None,
+            descendants_reaped=False,
+            signal_group=lambda *args: signaled.append(args),
+        )
+    assert signaled == []
+
+
+def test_reaped_scanner_does_not_signal_stale_process_group(tmp_path):
+    signaled = []
+    result = _terminate_owned_linux_process_group(
+        tmp_path / "missing-marker-is-not-read",
+        None,
+        None,
+        descendants_reaped=True,
+        signal_group=lambda *args: signaled.append(args),
+    )
+    assert result is None
+    assert signaled == []
+
+
+def test_cleanup_error_does_not_replace_original_test_failure():
+    original_error = AssertionError("original assertion failure")
+    with pytest.raises(AssertionError, match="original assertion failure") as raised:
+        try:
+            raise original_error
+        except AssertionError as caught:
+            try:
+                raise
+            finally:
+                _report_cleanup_errors(
+                    [("scanner cleanup", RuntimeError("cleanup failed"))], caught
+                )
+    assert raised.value is original_error
+    assert any("scanner cleanup" in note for note in raised.value.__notes__)
+
+
+def _kill_and_reap_linux_child(pid, pidfd, timeout_seconds=10):
+    try:
+        signal.pidfd_send_signal(pidfd, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+
+    deadline = time.monotonic() + timeout_seconds
+    while True:
+        try:
+            waited_pid, _ = os.waitpid(pid, os.WNOHANG)
+        except ChildProcessError:
+            # PR_SET_CHILD_SUBREAPER should make the orphan waitable here. If
+            # another reaper already collected it, it is no longer running.
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                return pid
+            raise RuntimeError(f"Scanner process {pid} is alive but not waitable") from None
+        if waited_pid == pid:
+            return pid
+        if time.monotonic() >= deadline:
+            raise TimeoutError(f"Timed out reaping scanner process {pid}")
+        time.sleep(0.02)
+
+
+def _reap_linux_process_group(pgid, timeout_seconds=10):
+    deadline = time.monotonic() + timeout_seconds
+    while True:
+        try:
+            waited_pid, _ = os.waitpid(-pgid, os.WNOHANG)
+        except ChildProcessError:
+            # A descendant may not have been reparented to this subreaper yet.
+            # Keep checking the isolated group instead of assuming it is gone.
+            try:
+                os.killpg(pgid, 0)
+            except ProcessLookupError:
+                return
+            waited_pid = 0
+        if waited_pid == 0 and time.monotonic() >= deadline:
+            raise TimeoutError(f"Timed out reaping test process group {pgid}")
+        if waited_pid == 0:
+            time.sleep(0.02)
+
+
+def _stop_multiprocessing_process(process, timeout_seconds=10):
+    if process is None or process.pid is None:
+        return
+    if process.is_alive():
+        try:
+            process.kill()
+        except ProcessLookupError:
+            # It may have exited between is_alive() and kill(). Still join it
+            # below so its exit status and process handle are collected.
+            pass
+    process.join(timeout=timeout_seconds)
+    if process.is_alive():
+        raise TimeoutError(f"Timed out stopping child process {process.pid}")
+    process.close()
 
 
 @pytest.fixture
@@ -477,30 +678,52 @@ def test_scanner_lease_survives_abrupt_api_worker_exit(storage, tmp_path):
     previous = ctypes.c_int()
     assert libc.prctl(37, ctypes.byref(previous), 0, 0, 0) == 0
     assert libc.prctl(36, 1, 0, 0, 0) == 0
-    context = multiprocessing.get_context("spawn")
-    staged = stage(storage, b"scanner protected bytes")
-    part_path = storage._staging_path(staged.storage_key)
-    lease_path = storage._lease_path(staged.storage_key)
-    os.utime(part_path, (time.time() - 100, time.time() - 100))
-    storage._unlock_lease(staged._lease_fd)
-    staged._closed = True
-    with storage_module._ACTIVE_STAGING_LOCK:
-        storage_module._ACTIVE_STAGING_KEYS.discard(staged.storage_key)
-
-    ready = context.Event()
-    release = context.Event()
-    pid_file = tmp_path / "scanner.pid"
-    api_worker = context.Process(
-        target=_scan_from_worker,
-        args=(str(part_path), str(lease_path), ready, release, str(pid_file)),
-    )
-    recovery = None
-    result_queue = None
-    scanner_pid = None
+    cleanup_errors = []
+    primary_error = None
+    api_worker = recovery = result_queue = None
+    api_worker_pidfd = scanner_pidfd = None
+    scanner_pid = process_group_id = None
+    scanner_reaped = False
     try:
+        # Check pidfd support before starting children. If unavailable, the
+        # test fails without leaving a scanner whose identity cannot be pinned.
+        probe_pidfd = os.pidfd_open(os.getpid())
+        try:
+            signal.pidfd_send_signal(probe_pidfd, 0)
+        finally:
+            os.close(probe_pidfd)
+
+        context = multiprocessing.get_context("spawn")
+        staged = stage(storage, b"scanner protected bytes")
+        part_path = storage._staging_path(staged.storage_key)
+        lease_path = storage._lease_path(staged.storage_key)
+        os.utime(part_path, (time.time() - 100, time.time() - 100))
+        storage._unlock_lease(staged._lease_fd)
+        staged._closed = True
+        with storage_module._ACTIVE_STAGING_LOCK:
+            storage_module._ACTIVE_STAGING_KEYS.discard(staged.storage_key)
+
+        ready = context.Event()
+        pid_file = tmp_path / "scanner.pid"
+        process_group_file = tmp_path / "scanner.pgid"
+        api_worker = context.Process(
+            target=_scan_from_worker,
+            args=(str(part_path), str(lease_path), ready, str(pid_file), str(process_group_file)),
+        )
         api_worker.start()
+        # Pin the worker identity before it can be terminated. Its pidfd also
+        # prevents the worker PID/PGID number from being reused during cleanup.
+        api_worker_pidfd = os.pidfd_open(api_worker.pid)
         assert ready.wait(timeout=20)
         scanner_pid = int(pid_file.read_text(encoding="ascii"))
+        scanner_pidfd = os.pidfd_open(scanner_pid)
+        process_group_id = int(process_group_file.read_text(encoding="ascii"))
+        assert process_group_id == api_worker.pid
+        assert os.getpgid(api_worker.pid) == api_worker.pid
+        assert scanner_pid != api_worker.pid
+
+        # Abruptly kill the API worker. Its scanner descendant must retain its
+        # independent lease after ownership of the API process is gone.
         os.kill(api_worker.pid, signal.SIGKILL)
         api_worker.join(timeout=10)
         assert not api_worker.is_alive()
@@ -521,50 +744,82 @@ def test_scanner_lease_survives_abrupt_api_worker_exit(storage, tmp_path):
         assert result_queue.get(timeout=2)["staging_removed"] == 0
         assert part_path.exists()
 
-        os.kill(scanner_pid, signal.SIGKILL)
-        waited_pid = 0
-        deadline = time.monotonic() + 10
-        while waited_pid != scanner_pid and time.monotonic() < deadline:
-            try:
-                waited_pid, _ = os.waitpid(scanner_pid, os.WNOHANG)
-            except ChildProcessError:
-                # init may have reaped it before this process became its parent
-                break
-            if waited_pid == 0:
-                time.sleep(0.02)
-        assert waited_pid == scanner_pid
-
+        _kill_and_reap_linux_child(scanner_pid, scanner_pidfd)
+        scanner_reaped = True
         result = storage.cleanup_orphans(lambda _key: False, grace_seconds=1)
         assert result["staging_removed"] == 1
         assert not part_path.exists()
+    except BaseException as exc:
+        primary_error = exc
+        raise
     finally:
-        release.set()
-        if api_worker.is_alive():
-            api_worker.kill()
-            api_worker.join(timeout=10)
-        if recovery is not None and recovery.is_alive():
-            recovery.kill()
-            recovery.join(timeout=10)
-        if scanner_pid is not None:
+        def cleanup(description, action):
             try:
-                os.kill(scanner_pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            try:
-                os.waitpid(scanner_pid, os.WNOHANG)
-            except ChildProcessError:
-                pass
-        elif pid_file.exists():
-            try:
-                scanner_pid = int(pid_file.read_text(encoding="ascii"))
-                os.kill(scanner_pid, signal.SIGKILL)
-                os.waitpid(scanner_pid, 0)
-            except (OSError, ValueError, ChildProcessError):
-                pass
-        if result_queue is not None:
-            result_queue.close()
-            result_queue.join_thread()
-        libc.prctl(36, previous.value, 0, 0, 0)
+                action()
+            except BaseException as exc:
+                cleanup_errors.append((description, exc))
+
+        try:
+            # Stop the recovery child before dealing with the scanner group.
+            cleanup("stop recovery process", lambda: _stop_multiprocessing_process(recovery))
+            cleanup("stop API worker", lambda: _stop_multiprocessing_process(api_worker))
+
+            group_marker = tmp_path / "scanner.pgid"
+            terminated_group_id = None
+            if not scanner_reaped:
+                try:
+                    terminated_group_id = _terminate_owned_linux_process_group(
+                        group_marker,
+                        api_worker.pid if api_worker is not None else None,
+                        api_worker_pidfd,
+                        descendants_reaped=scanner_reaped,
+                        signal_group=os.killpg,
+                    )
+                except (OSError, RuntimeError, ValueError) as exc:
+                    cleanup_errors.append(("terminate verified scanner process group", exc))
+                    # The scanner PID has its own pidfd. It is safe to stop
+                    # that exact process if marker validation prevents group
+                    # cleanup; never fall back to signaling an unchecked PGID.
+                    if scanner_pid is not None and scanner_pidfd is not None:
+                        try:
+                            _kill_and_reap_linux_child(scanner_pid, scanner_pidfd)
+                            scanner_reaped = True
+                        except BaseException as child_exc:
+                            cleanup_errors.append(("stop pinned scanner process", child_exc))
+                if terminated_group_id is not None:
+                    try:
+                        _reap_linux_process_group(terminated_group_id)
+                        scanner_reaped = True
+                    except BaseException as group_exc:
+                        cleanup_errors.append(("reap verified scanner process group", group_exc))
+                        if scanner_pid is not None and scanner_pidfd is not None:
+                            try:
+                                _kill_and_reap_linux_child(scanner_pid, scanner_pidfd)
+                                scanner_reaped = True
+                            except BaseException as child_exc:
+                                cleanup_errors.append(("stop pinned scanner process", child_exc))
+
+            if result_queue is not None:
+                # This parent never enqueues data, so it has no feeder thread
+                # to join. Closing is immediate; recovery's feeder flush is
+                # bounded by its process join above.
+                cleanup("close recovery result queue", result_queue.close)
+            for descriptor_name, descriptor in (
+                ("close scanner pidfd", scanner_pidfd),
+                ("close API worker pidfd", api_worker_pidfd),
+            ):
+                if descriptor is not None:
+                    cleanup(descriptor_name, lambda fd=descriptor: os.close(fd))
+        finally:
+            restore_result = libc.prctl(36, previous.value, 0, 0, 0)
+            if restore_result != 0:
+                cleanup_errors.append(
+                    (
+                        "restore Linux child-subreaper setting",
+                        OSError(ctypes.get_errno(), "prctl failed"),
+                    )
+                )
+            _report_cleanup_errors(cleanup_errors, primary_error)
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows process-handle test")
