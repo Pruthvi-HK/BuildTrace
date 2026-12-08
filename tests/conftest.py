@@ -107,9 +107,21 @@ def _truncate_test_data(test_engine):
                 "DISABLE TRIGGER trg_evidence_submissions_no_truncate"
             )
         )
+        connection.execute(
+            text(
+                "ALTER TABLE evidence_reviews "
+                "DISABLE TRIGGER trg_evidence_reviews_no_truncate"
+            )
+        )
         try:
             connection.execute(text("TRUNCATE TABLE memberships, projects, users CASCADE"))
         finally:
+            connection.execute(
+                text(
+                    "ALTER TABLE evidence_reviews "
+                    "ENABLE TRIGGER trg_evidence_reviews_no_truncate"
+                )
+            )
             connection.execute(
                 text(
                     "ALTER TABLE evidence_submissions "

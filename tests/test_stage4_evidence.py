@@ -274,7 +274,7 @@ def test_evidence_migration_upgrade_downgrade_and_data_guard(test_engine):
             revision = connection.execute(
                 text("SELECT version_num FROM alembic_version")
             ).scalar_one()
-            assert revision == "0007_identity_truncate_guard"
+            assert revision == "0008_evidence_reviews"
             assert connection.execute(
                 text("SELECT to_regclass('evidence_submissions')")
             ).scalar_one()

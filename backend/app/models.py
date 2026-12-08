@@ -59,6 +59,23 @@ class EvidenceSubmissionStatus(StrEnum):
     SUBMITTED = "submitted"
 
 
+class EvidenceReviewDecision(StrEnum):
+    APPROVED = "approved"
+    CHANGES_REQUESTED = "changes_requested"
+    REJECTED = "rejected"
+
+
+# Python 3.12 str.strip()/str.isspace() whitespace code points (Unicode 15.0).
+# Keep this explicit in SQL so database validation does not depend on lc_ctype.
+PYTHON_STRIP_WHITESPACE_SQL = " || ".join(
+    f"chr({codepoint})"
+    for codepoint in (
+        9, 10, 11, 12, 13, 28, 29, 30, 31, 32, 133, 160, 5760,
+        *range(8192, 8203), 8232, 8233, 8239, 8287, 12288,
+    )
+)
+
+
 class EvidenceScanStatus(StrEnum):
     NOT_SCANNED = "not_scanned"
     CLEAN = "clean"
@@ -321,6 +338,48 @@ class EvidenceStorageIdentity(SQLModel, table=True):
         default_factory=utc_now,
         sa_column=Column(DateTime(timezone=True), nullable=False),
     )
+
+
+class EvidenceReview(SQLModel, table=True):
+    """One immutable final review decision for an evidence submission."""
+
+    __tablename__ = "evidence_reviews"
+    __table_args__ = (
+        UniqueConstraint("submission_id", name="uq_evidence_reviews_submission"),
+        ForeignKeyConstraint(
+            ["submission_id", "project_id"],
+            ["evidence_submissions.id", "evidence_submissions.project_id"],
+            name="fk_evidence_reviews_submission_project",
+            ondelete="RESTRICT",
+        ),
+        CheckConstraint(
+            "decision IN ('approved', 'changes_requested', 'rejected')",
+            name="ck_evidence_reviews_valid_decision",
+        ),
+        CheckConstraint(
+            "feedback IS NULL OR (char_length(feedback) BETWEEN 1 AND 5000 "
+            f"AND feedback = btrim(feedback, {PYTHON_STRIP_WHITESPACE_SQL}) "
+            f"AND char_length(btrim(feedback, {PYTHON_STRIP_WHITESPACE_SQL})) > 0)",
+            name="ck_evidence_reviews_valid_feedback",
+        ),
+        CheckConstraint(
+            "decision = 'approved' OR feedback IS NOT NULL",
+            name="ck_evidence_reviews_feedback_required",
+        ),
+        Index("ix_evidence_reviews_project_created", "project_id", "created_at", "id"),
+    )
+
+    id: UUID = Field(default_factory=uuid4, primary_key=True)
+    project_id: UUID = Field(
+        foreign_key="projects.id", ondelete="RESTRICT", nullable=False
+    )
+    submission_id: UUID = Field(nullable=False)
+    reviewer_user_id: UUID = Field(
+        foreign_key="users.id", ondelete="RESTRICT", nullable=False
+    )
+    decision: EvidenceReviewDecision = Field(sa_column=Column(String(32), nullable=False))
+    feedback: str | None = Field(default=None, max_length=5000)
+    created_at: datetime = Field(default_factory=utc_now, nullable=False)
 
 
 class TaskActivity(SQLModel, table=True):
