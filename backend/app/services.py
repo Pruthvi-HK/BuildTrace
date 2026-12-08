@@ -3,13 +3,15 @@ from contextlib import contextmanager
 from datetime import UTC, date, datetime
 from uuid import UUID
 
-from sqlalchemy import func
+from sqlalchemy import func, true
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
 from backend.app.evidence_db import configure_evidence_transaction, is_evidence_database_timeout
 from backend.app.models import (
     EvidenceFile,
+    EvidenceReview,
+    EvidenceReviewDecision,
     EvidenceSubmission,
     EvidenceSubmissionStatus,
     Membership,
@@ -26,6 +28,12 @@ from backend.app.models import (
 )
 from backend.app.schemas import (
     EvidenceFileRead,
+    EvidenceReviewCreate,
+    EvidenceReviewHistoryRead,
+    EvidenceReviewQueueItem,
+    EvidenceReviewQueuePage,
+    EvidenceReviewRead,
+    EvidenceReviewStatus,
     EvidenceSubmissionPage,
     EvidenceSubmissionRead,
     MilestoneCreate,
@@ -66,6 +74,10 @@ class ForbiddenError(ServiceError):
     status_code = 403
 
 
+class UnauthorizedError(ServiceError):
+    status_code = 401
+
+
 class ConflictError(ServiceError):
     status_code = 409
 
@@ -80,6 +92,36 @@ class EvidenceTypeError(ServiceError):
 
 class EvidenceUnavailableError(ServiceError):
     status_code = 503
+
+
+class EvidencePersistenceError(ServiceError):
+    status_code = 500
+
+    def __init__(self) -> None:
+        super().__init__("Evidence review could not be saved")
+
+
+def _is_duplicate_evidence_review_error(error: IntegrityError) -> bool:
+    """Recognize only PostgreSQL's named one-review-per-submission constraint."""
+    original = error.orig
+    sqlstate = getattr(original, "sqlstate", None) or getattr(original, "pgcode", None)
+    diagnostics = getattr(original, "diag", None)
+    constraint_name = getattr(diagnostics, "constraint_name", None)
+    return (
+        sqlstate == "23505"
+        and constraint_name == "uq_evidence_reviews_submission"
+    )
+
+
+def _evidence_review_exists(session: Session, submission_id: UUID) -> bool:
+    return (
+        session.exec(
+            select(EvidenceReview.id).where(
+                EvidenceReview.submission_id == submission_id
+            )
+        ).first()
+        is not None
+    )
 
 
 @contextmanager
@@ -882,7 +924,9 @@ def authorize_evidence_submission(
 
 
 def _evidence_submission_response(
-    submission: EvidenceSubmission, files: list[EvidenceFile]
+    submission: EvidenceSubmission,
+    files: list[EvidenceFile],
+    review_decision: EvidenceReviewDecision | str | None = None,
 ) -> EvidenceSubmissionRead:
     return EvidenceSubmissionRead(
         id=submission.id,
@@ -891,6 +935,11 @@ def _evidence_submission_response(
         submitted_by_user_id=submission.submitted_by_user_id,
         explanation=submission.explanation,
         status=submission.status,
+        review_status=(
+            EvidenceReviewStatus.SUBMITTED
+            if review_decision is None
+            else EvidenceReviewStatus(review_decision)
+        ),
         created_at=submission.created_at,
         files=[
             EvidenceFileRead(
@@ -904,6 +953,36 @@ def _evidence_submission_response(
             )
             for file in files
         ],
+    )
+
+
+def _evidence_files_by_submission(
+    session: Session, submission_ids: list[UUID]
+) -> dict[UUID, list[EvidenceFile]]:
+    if not submission_ids:
+        return {}
+    files = session.exec(
+        select(EvidenceFile)
+        .where(EvidenceFile.submission_id.in_(submission_ids))
+        .order_by(EvidenceFile.submission_id, EvidenceFile.created_at, EvidenceFile.id)
+    ).all()
+    grouped: dict[UUID, list[EvidenceFile]] = {
+        submission_id: [] for submission_id in submission_ids
+    }
+    for evidence_file in files:
+        grouped[evidence_file.submission_id].append(evidence_file)
+    return grouped
+
+
+def _review_response(review: EvidenceReview) -> EvidenceReviewRead:
+    return EvidenceReviewRead(
+        id=review.id,
+        project_id=review.project_id,
+        submission_id=review.submission_id,
+        reviewer_user_id=review.reviewer_user_id,
+        decision=review.decision,
+        feedback=review.feedback,
+        created_at=review.created_at,
     )
 
 
@@ -1030,6 +1109,42 @@ def _authorized_evidence_scope(
     return project, membership
 
 
+def _active_review_actor(session: Session, actor_id: UUID) -> User:
+    """Fail with 401 before project disclosure; this initial read takes no row lock."""
+    account = session.exec(select(User).where(User.id == actor_id)).first()
+    if account is None or not account.is_active:
+        raise UnauthorizedError("An active account is required")
+    return account
+
+
+def _review_read_scope(
+    session: Session, project_id: UUID, actor_id: UUID
+) -> tuple[Project, Membership]:
+    """Authorize reads in the project → account → membership lock order."""
+    configure_evidence_transaction(session)
+    _active_review_actor(session, actor_id)
+    project = session.exec(
+        select(Project).where(Project.id == project_id).with_for_update(read=True)
+    ).first()
+    if project is None:
+        raise NotFoundError("Project not found")
+    account = session.exec(
+        select(User).where(User.id == actor_id).with_for_update(read=True)
+    ).first()
+    if account is None or not account.is_active:
+        raise UnauthorizedError("An active account is required")
+    membership = session.exec(
+        select(Membership).where(
+            Membership.project_id == project_id,
+            Membership.user_id == actor_id,
+            Membership.left_at.is_(None),
+        )
+    ).first()
+    if membership is None:
+        raise NotFoundError("Project not found")
+    return project, membership
+
+
 def list_evidence_submissions(
     session: Session,
     project_id: UUID,
@@ -1045,10 +1160,10 @@ def list_evidence_submissions(
     ).first()
     if task is None:
         raise NotFoundError("Task not found")
-    statement = select(EvidenceSubmission).where(
+    filters = [
         EvidenceSubmission.project_id == project_id,
         EvidenceSubmission.task_id == task_id,
-    )
+    ]
     if membership.role == ProjectRole.STUDENT:
         own_count = session.exec(
             select(func.count())
@@ -1061,24 +1176,26 @@ def list_evidence_submissions(
         ).one()
         if task.assignee_user_id != actor_id and own_count == 0:
             raise NotFoundError("Task not found")
-        statement = statement.where(EvidenceSubmission.submitted_by_user_id == actor_id)
-    count_statement = select(func.count()).select_from(statement.subquery())
+        filters.append(EvidenceSubmission.submitted_by_user_id == actor_id)
+    count_statement = select(func.count()).select_from(EvidenceSubmission).where(*filters)
     total = session.exec(count_statement).one()
     rows = session.exec(
-        statement.order_by(EvidenceSubmission.created_at.desc(), EvidenceSubmission.id.desc())
+        select(EvidenceSubmission, EvidenceReview.decision)
+        .outerjoin(EvidenceReview, EvidenceReview.submission_id == EvidenceSubmission.id)
+        .where(*filters)
+        .order_by(EvidenceSubmission.created_at.desc(), EvidenceSubmission.id.desc())
         .offset(offset)
         .limit(limit)
     ).all()
-    result = []
-    for row in rows:
-        files = list(
-            session.exec(
-                select(EvidenceFile)
-                .where(EvidenceFile.submission_id == row.id)
-                .order_by(EvidenceFile.created_at, EvidenceFile.id)
-            ).all()
+    files_by_submission = _evidence_files_by_submission(
+        session, [submission.id for submission, _decision in rows]
+    )
+    result = [
+        _evidence_submission_response(
+            submission, files_by_submission[submission.id], decision
         )
-        result.append(_evidence_submission_response(row, files))
+        for submission, decision in rows
+    ]
     return EvidenceSubmissionPage(items=result, total=total, limit=limit, offset=offset)
 
 
@@ -1086,25 +1203,231 @@ def get_evidence_submission(
     session: Session, project_id: UUID, actor_id: UUID, submission_id: UUID
 ) -> EvidenceSubmissionRead:
     _project, membership = _authorized_evidence_scope(session, project_id, actor_id)
-    submission = session.exec(
-        select(EvidenceSubmission).where(
+    row = session.exec(
+        select(EvidenceSubmission, EvidenceReview.decision)
+        .outerjoin(EvidenceReview, EvidenceReview.submission_id == EvidenceSubmission.id)
+        .where(
             EvidenceSubmission.id == submission_id,
             EvidenceSubmission.project_id == project_id,
         )
     ).first()
-    if submission is None or (
+    if row is None or (
         membership.role == ProjectRole.STUDENT
-        and submission.submitted_by_user_id != actor_id
+        and row[0].submitted_by_user_id != actor_id
     ):
         raise NotFoundError("Evidence submission not found")
-    files = list(
-        session.exec(
-            select(EvidenceFile)
-            .where(EvidenceFile.submission_id == submission.id)
-            .order_by(EvidenceFile.created_at, EvidenceFile.id)
+    submission, review_decision = row
+    files = _evidence_files_by_submission(session, [submission.id])[submission.id]
+    return _evidence_submission_response(submission, files, review_decision)
+
+
+def create_evidence_review(
+    session: Session,
+    actor_id: UUID,
+    project_id: UUID,
+    submission_id: UUID,
+    data: EvidenceReviewCreate,
+) -> EvidenceReviewRead:
+    """Create a final review, serializing with project and membership changes."""
+    try:
+        configure_evidence_transaction(session)
+        _active_review_actor(session, actor_id)
+        project = _lock_project(session, project_id)
+        account = session.exec(
+            select(User).where(User.id == actor_id).with_for_update()
+        ).first()
+        if account is None or not account.is_active:
+            raise UnauthorizedError("An active account is required")
+        membership = _lock_active_member(session, project_id, actor_id)
+        if membership.role == ProjectRole.STUDENT:
+            raise ForbiddenError("Students cannot review evidence")
+        submission = session.exec(
+            select(EvidenceSubmission)
+            .where(
+                EvidenceSubmission.id == submission_id,
+                EvidenceSubmission.project_id == project_id,
+            )
+            .with_for_update()
+        ).first()
+        if submission is None:
+            raise NotFoundError("Evidence submission not found")
+        if project.archived_at is not None:
+            raise ConflictError("Archived projects are read-only")
+        if submission.submitted_by_user_id == actor_id:
+            raise ForbiddenError("Users cannot review their own submissions")
+        if _evidence_review_exists(session, submission_id):
+            raise ConflictError("Evidence submission has already been reviewed")
+
+        review = EvidenceReview(
+            project_id=project_id,
+            submission_id=submission.id,
+            reviewer_user_id=actor_id,
+            decision=data.decision,
+            feedback=data.feedback,
+        )
+        session.add(review)
+        session.flush()
+        response = _review_response(review)
+        session.commit()
+        return response
+    except IntegrityError as exc:
+        session.rollback()
+        if _is_duplicate_evidence_review_error(exc):
+            raise ConflictError("Evidence submission has already been reviewed") from None
+        raise EvidencePersistenceError() from None
+    except Exception as exc:
+        session.rollback()
+        if is_evidence_database_timeout(exc):
+            raise EvidenceUnavailableError(
+                "Evidence service is temporarily busy; retry the request"
+            ) from None
+        raise
+
+
+def get_evidence_review_history(
+    session: Session, project_id: UUID, actor_id: UUID, submission_id: UUID
+) -> EvidenceReviewHistoryRead:
+    try:
+        _project, membership = _review_read_scope(session, project_id, actor_id)
+        submission = session.exec(
+            select(EvidenceSubmission).where(
+                EvidenceSubmission.id == submission_id,
+                EvidenceSubmission.project_id == project_id,
+            )
+        ).first()
+        if submission is None or (
+            membership.role == ProjectRole.STUDENT
+            and submission.submitted_by_user_id != actor_id
+        ):
+            raise NotFoundError("Evidence submission not found")
+        reviews = session.exec(
+            select(EvidenceReview)
+            .where(
+                EvidenceReview.project_id == project_id,
+                EvidenceReview.submission_id == submission_id,
+            )
+            .order_by(EvidenceReview.created_at, EvidenceReview.id)
         ).all()
-    )
-    return _evidence_submission_response(submission, files)
+        return EvidenceReviewHistoryRead(
+            submission_id=submission_id,
+            items=[_review_response(review) for review in reviews],
+        )
+    except Exception as exc:
+        session.rollback()
+        if is_evidence_database_timeout(exc):
+            raise EvidenceUnavailableError(
+                "Evidence service is temporarily busy; retry the request"
+            ) from None
+        raise
+
+
+def list_pending_evidence_reviews(
+    session: Session,
+    project_id: UUID,
+    actor_id: UUID,
+    *,
+    task_id: UUID | None = None,
+    limit: int = 50,
+    offset: int = 0,
+) -> EvidenceReviewQueuePage:
+    if not 1 <= limit <= 100 or offset < 0:
+        raise ValueError("Queue pagination is outside the allowed bounds")
+    try:
+        _project, membership = _review_read_scope(session, project_id, actor_id)
+        if membership.role == ProjectRole.STUDENT:
+            raise ForbiddenError("Students cannot access the review queue")
+        if task_id is not None and session.exec(
+            select(Task.id).where(Task.id == task_id, Task.project_id == project_id)
+        ).first() is None:
+            raise NotFoundError("Task not found")
+
+        filters = [
+            EvidenceSubmission.project_id == project_id,
+            EvidenceReview.id.is_(None),
+        ]
+        if task_id is not None:
+            filters.append(EvidenceSubmission.task_id == task_id)
+        base = (
+            select(
+                EvidenceSubmission.id.label("submission_id"),
+                EvidenceSubmission.project_id.label("project_id"),
+                EvidenceSubmission.task_id.label("task_id"),
+                Task.title.label("task_title"),
+                EvidenceSubmission.submitted_by_user_id.label("submitted_by_user_id"),
+                EvidenceSubmission.explanation.label("explanation"),
+                EvidenceSubmission.created_at.label("submitted_at"),
+            )
+            .join(Task, Task.id == EvidenceSubmission.task_id)
+            .outerjoin(EvidenceReview, EvidenceReview.submission_id == EvidenceSubmission.id)
+            .where(*filters)
+        )
+        total = (
+            select(func.count().label("total"))
+            .select_from(base.subquery())
+            .cte("queue_total")
+        )
+        page = (
+            base.order_by(EvidenceSubmission.created_at, EvidenceSubmission.id)
+            .limit(limit)
+            .offset(offset)
+            .cte("queue_page")
+        )
+        page_columns = (
+            "submission_id",
+            "project_id",
+            "task_id",
+            "task_title",
+            "submitted_by_user_id",
+            "explanation",
+            "submitted_at",
+        )
+        statement = select(
+            total.c.total, *(page.c[name] for name in page_columns)
+        ).select_from(
+            total.outerjoin(page, true())
+        )
+        rows = session.exec(statement).all()
+        if not rows:
+            return EvidenceReviewQueuePage(items=[], total=0, limit=limit, offset=offset)
+        total_count = rows[0][0]
+        page_rows = [row[1:] for row in rows if row[1] is not None]
+        files_by_submission = _evidence_files_by_submission(
+            session, [row[0] for row in page_rows]
+        )
+        items = [
+            EvidenceReviewQueueItem(
+                submission_id=row[0],
+                project_id=row[1],
+                task_id=row[2],
+                task_title=row[3],
+                submitted_by_user_id=row[4],
+                explanation=row[5],
+                submitted_at=row[6],
+                files=[
+                    EvidenceFileRead(
+                        id=file.id,
+                        original_filename=file.original_filename,
+                        media_type=file.media_type,
+                        byte_size=file.byte_size,
+                        sha256=file.sha256,
+                        scan_status=file.scan_status,
+                        created_at=file.created_at,
+                    )
+                    for file in files_by_submission[row[0]]
+                ],
+            )
+            for row in page_rows
+        ]
+        return EvidenceReviewQueuePage(
+            items=items, total=total_count, limit=limit, offset=offset
+        )
+    except Exception as exc:
+        session.rollback()
+        if is_evidence_database_timeout(exc):
+            raise EvidenceUnavailableError(
+                "Evidence service is temporarily busy; retry the request"
+            ) from None
+        raise
 
 
 def get_evidence_download(

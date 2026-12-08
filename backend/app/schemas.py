@@ -1,11 +1,13 @@
 from datetime import date, datetime
+from enum import StrEnum
 from typing import Literal
 from uuid import UUID
 
-from pydantic import EmailStr, field_validator, model_validator
+from pydantic import ConfigDict, EmailStr, field_validator, model_validator
 from sqlmodel import Field, SQLModel
 
 from backend.app.models import (
+    EvidenceReviewDecision,
     EvidenceScanStatus,
     EvidenceSubmissionStatus,
     MilestoneStatus,
@@ -281,6 +283,65 @@ class EvidenceFileRead(SQLModel):
     created_at: datetime
 
 
+class EvidenceReviewStatus(StrEnum):
+    SUBMITTED = "submitted"
+    APPROVED = "approved"
+    CHANGES_REQUESTED = "changes_requested"
+    REJECTED = "rejected"
+
+
+class EvidenceReviewCreate(SQLModel):
+    model_config = ConfigDict(extra="forbid")
+
+    decision: EvidenceReviewDecision
+    feedback: str | None = None
+
+    @model_validator(mode="after")
+    def validate_feedback(self) -> "EvidenceReviewCreate":
+        if self.feedback is not None:
+            self.feedback = self.feedback.strip()
+            if not self.feedback:
+                raise ValueError("Feedback cannot be blank when supplied")
+            if len(self.feedback) > 5000:
+                raise ValueError("Feedback cannot exceed 5000 characters")
+        if self.decision != EvidenceReviewDecision.APPROVED and self.feedback is None:
+            raise ValueError("Feedback is required for this review decision")
+        return self
+
+
+class EvidenceReviewRead(SQLModel):
+    id: UUID
+    project_id: UUID
+    submission_id: UUID
+    reviewer_user_id: UUID
+    decision: EvidenceReviewDecision
+    feedback: str | None
+    created_at: datetime
+
+
+class EvidenceReviewHistoryRead(SQLModel):
+    submission_id: UUID
+    items: list[EvidenceReviewRead]
+
+
+class EvidenceReviewQueueItem(SQLModel):
+    submission_id: UUID
+    project_id: UUID
+    task_id: UUID
+    task_title: str
+    submitted_by_user_id: UUID
+    explanation: str
+    submitted_at: datetime
+    files: list[EvidenceFileRead]
+
+
+class EvidenceReviewQueuePage(SQLModel):
+    items: list[EvidenceReviewQueueItem]
+    total: int
+    limit: int
+    offset: int
+
+
 class EvidenceSubmissionRead(SQLModel):
     id: UUID
     project_id: UUID
@@ -288,6 +349,7 @@ class EvidenceSubmissionRead(SQLModel):
     submitted_by_user_id: UUID
     explanation: str
     status: EvidenceSubmissionStatus
+    review_status: EvidenceReviewStatus
     created_at: datetime
     files: list[EvidenceFileRead]
 
