@@ -9,6 +9,7 @@ from sqlalchemy import (
     DateTime,
     ForeignKeyConstraint,
     Index,
+    LargeBinary,
     SmallInteger,
     String,
     UniqueConstraint,
@@ -65,6 +66,19 @@ class EvidenceReviewDecision(StrEnum):
     REJECTED = "rejected"
 
 
+class EmailVerificationState(StrEnum):
+    PENDING_CLAIM = "pending_claim"
+    VERIFIED = "verified"
+    LEGACY_UNVERIFIED = "legacy_unverified"
+    MANUAL_REVIEW_REQUIRED = "manual_review_required"
+
+
+class AccountRecoveryTokenPurpose(StrEnum):
+    PASSWORD_RECOVERY = "password_recovery"
+    NEW_ACCOUNT_CLAIM = "new_account_claim"
+    EMAIL_CHANGE_VERIFICATION = "email_change_verification"
+
+
 # Python 3.12 str.strip()/str.isspace() whitespace code points (Unicode 15.0).
 # Keep this explicit in SQL so database validation does not depend on lc_ctype.
 PYTHON_STRIP_WHITESPACE_SQL = " || ".join(
@@ -83,11 +97,66 @@ class EvidenceScanStatus(StrEnum):
 
 class User(SQLModel, table=True):
     __tablename__ = "users"
+    __table_args__ = (
+        CheckConstraint("auth_version > 0", name="ck_users_positive_auth_version"),
+        CheckConstraint("membership_epoch > 0", name="ck_users_positive_membership_epoch"),
+        CheckConstraint(
+            "email_verification_state IS NOT NULL OR anonymized_at IS NOT NULL",
+            name="ck_users_verification_state_required",
+        ),
+        CheckConstraint(
+            "email_verification_state IS NULL OR email_verification_state IN "
+            "('pending_claim', 'verified', 'legacy_unverified', 'manual_review_required')",
+            name="ck_users_valid_email_verification_state",
+        ),
+        CheckConstraint(
+            "(anonymized_at IS NOT NULL AND is_active = false "
+            "AND email_verification_state IS NULL AND email_verified_at IS NULL) "
+            "OR (anonymized_at IS NULL AND email_verification_state IS NOT NULL "
+            "AND email_verification_state IN ('pending_claim', 'verified', "
+            "'legacy_unverified', 'manual_review_required') AND "
+            "((email_verification_state = 'verified' AND email_verified_at IS NOT NULL) "
+            "OR (email_verification_state <> 'verified' AND email_verified_at IS NULL)))",
+            name="ck_users_verification_lifecycle_consistent",
+        ),
+        CheckConstraint(
+            "deactivated_at IS NULL OR is_active = false",
+            name="ck_users_deactivation_timestamp_consistent",
+        ),
+    )
 
     id: UUID = Field(default_factory=uuid4, primary_key=True)
     email: str = Field(max_length=320, unique=True, index=True)
     password_hash: str = Field(max_length=255)
     is_active: bool = Field(default=True, nullable=False)
+    auth_version: int = Field(
+        default=1,
+        sa_column=Column(BigInteger, nullable=False, server_default=text("1")),
+    )
+    membership_epoch: int = Field(
+        default=1,
+        sa_column=Column(BigInteger, nullable=False, server_default=text("1")),
+    )
+    email_verification_state: EmailVerificationState | None = Field(
+        default=EmailVerificationState.LEGACY_UNVERIFIED,
+        sa_column=Column(String(32), nullable=True, server_default=text("'legacy_unverified'")),
+    )
+    email_verified_at: datetime | None = Field(
+        default=None,
+        sa_column=Column(DateTime(timezone=True), nullable=True),
+    )
+    security_held_at: datetime | None = Field(
+        default=None,
+        sa_column=Column(DateTime(timezone=True), nullable=True),
+    )
+    deactivated_at: datetime | None = Field(
+        default=None,
+        sa_column=Column(DateTime(timezone=True), nullable=True),
+    )
+    anonymized_at: datetime | None = Field(
+        default=None,
+        sa_column=Column(DateTime(timezone=True), nullable=True),
+    )
     created_at: datetime = Field(default_factory=utc_now, nullable=False)
 
 
@@ -109,6 +178,10 @@ class Membership(SQLModel, table=True):
     __table_args__ = (
         CheckConstraint(
             "role IN ('leader', 'faculty_mentor', 'student')", name="ck_memberships_valid_role"
+        ),
+        CheckConstraint(
+            "user_membership_epoch > 0",
+            name="ck_memberships_positive_user_membership_epoch",
         ),
         Index(
             "uq_memberships_active_project_user",
@@ -133,8 +206,181 @@ class Membership(SQLModel, table=True):
         foreign_key="users.id", ondelete="RESTRICT", nullable=False, index=True
     )
     role: ProjectRole = Field(sa_column=Column(String(20), nullable=False))
+    user_membership_epoch: int = Field(
+        default=1,
+        sa_column=Column(BigInteger, nullable=False, server_default=text("1")),
+    )
     joined_at: datetime = Field(default_factory=utc_now, nullable=False)
     left_at: datetime | None = Field(default=None)
+
+
+class EmailIdentityGeneration(SQLModel, table=True):
+    __tablename__ = "email_identity_generations"
+    __table_args__ = (
+        CheckConstraint(
+            "octet_length(identifier_digest) = 32",
+            name="ck_email_identity_generations_digest_length",
+        ),
+        CheckConstraint(
+            "key_version > 0", name="ck_email_identity_generations_positive_key_version"
+        ),
+        CheckConstraint("generation > 0", name="ck_email_identity_generations_positive_generation"),
+        CheckConstraint(
+            "updated_at >= created_at", name="ck_email_identity_generations_timestamp_order"
+        ),
+        UniqueConstraint(
+            "key_version", "identifier_digest", name="uq_email_identity_generations_key_digest"
+        ),
+    )
+
+    id: UUID = Field(default_factory=uuid4, primary_key=True)
+    identifier_digest: bytes = Field(sa_column=Column(LargeBinary, nullable=False))
+    key_version: int = Field(sa_column=Column(SmallInteger, nullable=False))
+    generation: int = Field(
+        default=1, sa_column=Column(BigInteger, nullable=False, server_default=text("1"))
+    )
+    created_at: datetime = Field(default_factory=utc_now, nullable=False)
+    updated_at: datetime = Field(default_factory=utc_now, nullable=False)
+
+
+class AccountRecoveryToken(SQLModel, table=True):
+    __tablename__ = "account_recovery_tokens"
+    __table_args__ = (
+        CheckConstraint(
+            "purpose IN ('password_recovery', 'new_account_claim', 'email_change_verification')",
+            name="ck_account_recovery_tokens_valid_purpose",
+        ),
+        CheckConstraint(
+            "octet_length(token_digest) = 32",
+            name="ck_account_recovery_tokens_digest_length",
+        ),
+        CheckConstraint(
+            "recipient_generation > 0",
+            name="ck_account_recovery_tokens_positive_recipient_generation",
+        ),
+        CheckConstraint(
+            "expires_at > created_at",
+            name="ck_account_recovery_tokens_expiry_after_creation",
+        ),
+        CheckConstraint(
+            "(consumed_at IS NULL OR consumed_at >= created_at) AND "
+            "(revoked_at IS NULL OR revoked_at >= created_at) AND "
+            "NOT (consumed_at IS NOT NULL AND revoked_at IS NOT NULL)",
+            name="ck_account_recovery_tokens_terminal_state_consistent",
+        ),
+        UniqueConstraint("token_digest", name="uq_account_recovery_tokens_digest"),
+        Index("ix_account_recovery_tokens_email_identity", "email_identity_id"),
+        Index(
+            "ix_account_recovery_tokens_user_purpose_expiry",
+            "user_id",
+            "purpose",
+            "expires_at",
+        ),
+    )
+
+    id: UUID = Field(default_factory=uuid4, primary_key=True)
+    user_id: UUID = Field(foreign_key="users.id", ondelete="RESTRICT", nullable=False)
+    email_identity_id: UUID = Field(
+        foreign_key="email_identity_generations.id", ondelete="RESTRICT", nullable=False
+    )
+    recipient_generation: int = Field(sa_column=Column(BigInteger, nullable=False))
+    purpose: AccountRecoveryTokenPurpose = Field(sa_column=Column(String(32), nullable=False))
+    token_digest: bytes = Field(sa_column=Column(LargeBinary, nullable=False))
+    created_at: datetime = Field(default_factory=utc_now, nullable=False)
+    expires_at: datetime = Field(sa_column=Column(DateTime(timezone=True), nullable=False))
+    consumed_at: datetime | None = Field(default=None)
+    revoked_at: datetime | None = Field(default=None)
+
+
+class AccountSecurityEvent(SQLModel, table=True):
+    __tablename__ = "account_security_events"
+    __table_args__ = (
+        CheckConstraint(
+            "length(event_type) BETWEEN 1 AND 64",
+            name="ck_account_security_events_event_type_length",
+        ),
+        CheckConstraint(
+            "jsonb_typeof(metadata) = 'object'", name="ck_account_security_events_metadata_object"
+        ),
+        Index("ix_account_security_events_subject_time", "subject_user_id", "occurred_at", "id"),
+        Index("ix_account_security_events_actor_time", "actor_user_id", "occurred_at", "id"),
+    )
+
+    id: UUID = Field(default_factory=uuid4, primary_key=True)
+    subject_user_id: UUID = Field(foreign_key="users.id", ondelete="RESTRICT", nullable=False)
+    actor_user_id: UUID | None = Field(default=None, foreign_key="users.id", ondelete="RESTRICT")
+    event_type: str = Field(max_length=64, nullable=False)
+    occurred_at: datetime = Field(default_factory=utc_now, nullable=False)
+    correlation_id: UUID = Field(nullable=False)
+    event_metadata: dict[str, object] = Field(
+        default_factory=dict,
+        sa_column=Column("metadata", JSONB, nullable=False, server_default=text("'{}'::jsonb")),
+    )
+
+
+class PlatformSecurityEvent(SQLModel, table=True):
+    __tablename__ = "platform_security_events"
+    __table_args__ = (
+        CheckConstraint(
+            "actor_kind IN ('operator', 'system')",
+            name="ck_platform_security_events_valid_actor_kind",
+        ),
+        CheckConstraint(
+            "(actor_kind = 'operator' AND actor_user_id IS NOT NULL) OR "
+            "(actor_kind = 'system' AND actor_user_id IS NULL)",
+            name="ck_platform_security_events_actor_identity_consistent",
+        ),
+        CheckConstraint(
+            "length(event_type) BETWEEN 1 AND 64",
+            name="ck_platform_security_events_event_type_length",
+        ),
+        CheckConstraint(
+            "jsonb_typeof(metadata) = 'object'", name="ck_platform_security_events_metadata_object"
+        ),
+        CheckConstraint(
+            "correlation_id IS NOT NULL OR case_id IS NOT NULL",
+            name="ck_platform_security_events_correlation_or_case",
+        ),
+        Index("ix_platform_security_events_subject_time", "subject_user_id", "occurred_at", "id"),
+        Index("ix_platform_security_events_project_time", "project_id", "occurred_at", "id"),
+    )
+
+    id: UUID = Field(default_factory=uuid4, primary_key=True)
+    actor_kind: str = Field(max_length=16, nullable=False)
+    actor_user_id: UUID | None = Field(
+        default=None, foreign_key="users.id", ondelete="RESTRICT"
+    )
+    subject_user_id: UUID | None = Field(default=None, foreign_key="users.id", ondelete="RESTRICT")
+    project_id: UUID | None = Field(default=None, foreign_key="projects.id", ondelete="RESTRICT")
+    event_type: str = Field(max_length=64, nullable=False)
+    occurred_at: datetime = Field(default_factory=utc_now, nullable=False)
+    correlation_id: UUID | None = Field(default=None)
+    case_id: UUID | None = Field(default=None)
+    event_metadata: dict[str, object] = Field(
+        default_factory=dict,
+        sa_column=Column("metadata", JSONB, nullable=False, server_default=text("'{}'::jsonb")),
+    )
+
+
+class SecurityProtocolState(SQLModel, table=True):
+    __tablename__ = "security_protocol_state"
+    __table_args__ = (
+        CheckConstraint("singleton_id = 1", name="ck_security_protocol_state_singleton"),
+        CheckConstraint("protocol_version = 1", name="ck_security_protocol_state_protocol_version"),
+        CheckConstraint(
+            "schema_capability = 'account_security_v1'",
+            name="ck_security_protocol_state_schema_capability",
+        ),
+        CheckConstraint(
+            "state IN ('prepared', 'active')", name="ck_security_protocol_state_valid_state"
+        ),
+    )
+
+    singleton_id: int = Field(sa_column=Column(SmallInteger, primary_key=True, default=1))
+    protocol_version: int = Field(default=1, nullable=False)
+    schema_capability: str = Field(default="account_security_v1", max_length=32, nullable=False)
+    state: str = Field(default="prepared", max_length=16, nullable=False)
+    updated_at: datetime = Field(default_factory=utc_now, nullable=False)
 
 
 class Milestone(SQLModel, table=True):

@@ -369,7 +369,7 @@ def test_evidence_review_migration_upgrade_and_downgrade(test_engine):
             connection.commit()
             assert connection.execute(
                 text("SELECT version_num FROM alembic_version")
-            ).scalar_one() == "0008_evidence_reviews"
+            ).scalar_one() == "0009_account_security"
             assert connection.execute(
                 text("SELECT to_regclass('evidence_reviews')")
             ).scalar_one()
@@ -549,7 +549,7 @@ def test_migration_concurrency_setup_failure_cleans_all_acquired_resources(test_
         normal_revision = checkout.exec_driver_sql(
             "SELECT version_num FROM public.alembic_version"
         ).scalar_one()
-        assert normal_revision == "0008_evidence_reviews"
+        assert normal_revision == "0009_account_security"
 
 
 def test_evidence_review_downgrade_refuses_existing_history(test_engine):
@@ -691,6 +691,10 @@ def test_review_downgrade_locks_project_before_review_table(test_engine):
     with _migration_concurrency_scope(test_engine) as resources:
         schema = resources.schema
         connection = resources.primary
+        config = Config("alembic.ini")
+        config.attributes["connection"] = connection
+        command.downgrade(config, "0008_evidence_reviews")
+        connection.commit()
         reviewer_id, submitter_id, project_id, task_id, submission_id = [
             uuid4() for _ in range(5)
         ]
@@ -857,4 +861,4 @@ def test_review_downgrade_locks_project_before_review_table(test_engine):
     with test_engine.connect() as verify_normal_schema:
         assert verify_normal_schema.execute(
             text("SELECT version_num FROM public.alembic_version")
-        ).scalar_one() == "0008_evidence_reviews"
+        ).scalar_one() == "0009_account_security"

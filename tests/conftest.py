@@ -113,9 +113,38 @@ def _truncate_test_data(test_engine):
                 "DISABLE TRIGGER trg_evidence_reviews_no_truncate"
             )
         )
+        connection.execute(
+            text(
+                "ALTER TABLE account_security_events "
+                "DISABLE TRIGGER trg_account_security_events_no_truncate"
+            )
+        )
+        connection.execute(
+            text(
+                "ALTER TABLE platform_security_events "
+                "DISABLE TRIGGER trg_platform_security_events_no_truncate"
+            )
+        )
         try:
-            connection.execute(text("TRUNCATE TABLE memberships, projects, users CASCADE"))
+            connection.execute(
+                text(
+                    "TRUNCATE TABLE projects, users, memberships, "
+                    "email_identity_generations CASCADE"
+                )
+            )
         finally:
+            connection.execute(
+                text(
+                    "ALTER TABLE platform_security_events "
+                    "ENABLE TRIGGER trg_platform_security_events_no_truncate"
+                )
+            )
+            connection.execute(
+                text(
+                    "ALTER TABLE account_security_events "
+                    "ENABLE TRIGGER trg_account_security_events_no_truncate"
+                )
+            )
             connection.execute(
                 text(
                     "ALTER TABLE evidence_reviews "
