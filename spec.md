@@ -6,7 +6,7 @@
 
 **Product Type:** Full-stack web application
 
-**Purpose:** Build a secure, role-based project management and work-verification platform for college students, project leaders and faculty mentors.
+**Purpose:** A secure, full-stack project management, collaboration, and work-verification platform for academic institutions, corporate organizations, and independent project teams.
 
 BuildTrace must manage the complete lifecycle of engineering and software projects, including team formation, task allocation, milestones, evidence submission, reviews, approvals, progress tracking and repository activity.
 
@@ -14,7 +14,7 @@ This is a real application with persistent database records, backend authorizati
 
 ## 2. PRIMARY OBJECTIVE
 
-Build the application with the following capabilities:
+BuildTrace extends the existing application with the following implemented and approved capabilities; see Sections 21 to 31 for status and roadmap:
 
 - User registration, authentication and account management.
 - Project creation and management.
@@ -33,7 +33,7 @@ Implement these features incrementally according to the development stages below
 
 ## 3. USER ROLES
 
-BuildTrace has three project-level roles:
+BuildTrace retains three project-level permission roles. Display terminology depends on persisted project type; terminology does not create a second authorization system:
 
 ### Leader
 - Coordinates the project.
@@ -58,6 +58,8 @@ BuildTrace has three project-level roles:
 - Updates permitted task statuses.
 - Submits evidence for eligible assignments.
 - Views submission and review history.
+
+For corporate projects, display Leader as Project Manager, Faculty Mentor as Supervisor, and Student as Employee. Their permissions initially remain equivalent to the existing backend roles. Independent projects select either academic or corporate project type.
 
 IMPORTANT:
 Roles are scoped to individual projects. Never use a global account role as a substitute for project membership authorization.
@@ -400,31 +402,7 @@ Credentials must never be exposed to the frontend or application logs.
 
 ## 15. DEVELOPMENT STAGES
 
-Implement the project in this exact order.
-
-Stage 1: Project foundation and memberships.
-
-Stage 2: Membership management and authorization.
-
-Stage 3: Milestones and task management.
-
-Stage 4: Evidence submission and private file handling.
-
-Stage 5: Review and approval workflow.
-
-Stage 6: Frontend application and role-aware workflows.
-
-Stage 7: Dashboard, activity timeline and notifications.
-
-Stage 8: GitHub repository integration.
-
-Stage 9: Security hardening, deployment and production readiness.
-
-Stage 10: Optional AI-assisted insights.
-
-Do not skip stages or start unrelated future-stage functionality without approval.
-
-AI functionality is not part of the initial MVP.
+The current approved roadmap is in Section 28. Stages 1 through 5 are complete. Future work requires an explicitly approved scope and must follow Section 31. Do not infer implementation authorization from roadmap approval. Security-critical prerequisites must be implemented when required rather than automatically deferred to Stage 9. Optional capabilities must not block the core academic, corporate, or independent project workflows.
 
 ## 16. TESTING REQUIREMENTS
 
@@ -469,43 +447,11 @@ uv run pytest tests -q
 
 Run relevant frontend lint, type and build checks when frontend functionality is implemented.
 
-## 17. GITHUB WORKFLOW
+## 17. GIT WORKFLOW
 
-There are two remotes:
+The verified repository workflow is branch `main` with remote `origin` and target `origin/main`. Inspect the actual branch, HEAD, tracking state, remotes, and working tree before any Git operation; do not rely on this document as a live checkpoint. Do not push to an unverified remote or branch.
 
-- origin: Original upstream FastAPI template.
-- personal: Personal BuildTrace GitHub repository.
-
-The working branch is master.
-
-The personal repository target branch is main.
-
-IMPORTANT:
-
-Never push BuildTrace work to origin.
-
-Use:
-
-git push personal master:main
-
-For every completed stage:
-
-1. Review the agreed scope.
-2. Implement the functionality.
-3. Run focused tests.
-4. Run the full relevant test suite.
-5. Run lint and static checks.
-6. Verify migrations where applicable.
-7. Inspect the complete diff.
-8. Check for secrets and unrelated modifications.
-9. Commit using a descriptive conventional commit message.
-10. Push to personal:main.
-11. Verify GitHub Actions.
-12. Update the project progress log.
-
-Do not commit or push incomplete, unreviewed functionality.
-
-Never commit real .env files, passwords, tokens or private keys.
+For every authorized completed stage: inspect scope; implement only approved work; run focused and full regressions; run lint/static/migration checks; inspect tracked and untracked diffs for secrets and unrelated changes; obtain independent acceptance; remediate confirmed defects; stage only approved files; commit descriptively; push to verified `origin/main` only when authorized; verify GitHub Actions; and update progress accurately. Never stage `.vscode/`, `.env`, credentials, backups, or private evidence.
 
 ## 18. CODEX WORKING PROTOCOL
 
@@ -569,7 +515,7 @@ Correct failures before proceeding.
 
 STEP 6 — COMMIT AND PUSH
 
-Only after approval and successful verification, commit and push to the personal repository.
+Only after approval and successful verification, commit and push to the verified, authorized remote and branch (currently origin/main).
 
 STEP 7 — UPDATE PROGRESS
 
@@ -602,40 +548,137 @@ A stage is complete only when:
 - Full relevant tests pass.
 - Static checks pass.
 - Diff review is complete.
-- Commit is created.
-- Commit is pushed to personal:main.
+- Commit is created when authorized.
+- Commit is pushed to the verified remote and branch when authorized.
 - GitHub Actions passes.
 - Project progress is updated.
 
-## 20. FIRST INSTRUCTION TO CODEX
+## 20. ORIGINAL REPOSITORY BOOTSTRAP INSTRUCTION
 
-You are starting development of BuildTrace.
+This section preserves the original bootstrap instruction as project history. It is not a current task authorization. For new work, inspect the actual repository and follow the approved scope/plan/implementation/review workflow. Preserve the existing architecture and project history; do not implement a stage before its scope is approved.
 
-Read and understand this complete specification before taking action.
+## 21. EXPANDED PRODUCT VISION AND IMPLEMENTATION STATUS
 
-First inspect the repository and determine its actual state.
+BuildTrace supports academic institutions, corporate organizations, and independent project teams. Retain the existing FastAPI, PostgreSQL, SQLAlchemy/SQLModel, Alembic, React, Vite, TypeScript, uv, and GitHub Actions architecture. Do not add frameworks, services, or dependencies without demonstrated need and approval.
 
-If an existing FastAPI template is present, preserve and reuse its working infrastructure.
+**Implemented and accepted:** Stages 1 through 5, including project memberships, milestones/tasks, private evidence submission and recovery protections, immutable evidence reviews, review APIs, and derived review status. Current schema head: `0008_evidence_reviews`. The recorded local regression baseline is 266 collected, 261 passed, 0 failed, and 5 existing platform-specific skips; Stage 5 selection: 97 passed. The user confirmed the latest GitHub Actions result was green. These are recorded results, not tests rerun during this specification revision.
 
-If the repository is empty, establish the specified architecture without changing the product requirements.
+**Approved but not implemented:** organization workspaces and tenant isolation, project types, account lifecycle, invitations, departments/teams, offboarding, organization audit history, advanced task collaboration, complete role-aware frontend, dashboards/reporting/notifications, optional integrations, and later-stage capabilities. This approval authorizes documentation revision only.
 
-Do not immediately generate the entire application.
+## 22. PROJECT OWNERSHIP, TYPE, AND ROLE TERMINOLOGY
 
-Your first response must contain:
+Organization ownership and project type are separate. Persist a nullable `projects.organization_id` that references a valid organization when non-null. A null value represents an independent project. Project type is a separate field with two initial values: `academic` and `corporate`; independent projects may select either type, and independent is not a third project type. Existing independent projects retain a null `organization_id`; legacy projects are classified as academic by the backfill and retain their identifiers and all history. In the initial release, organization association is selected only during initial project creation. The project update API and backend services must not allow organization association to be added, removed, or changed afterward. Moving a project between organizations, transferring an independent project into an organization, or transferring an organization-owned project to independent ownership each requires separate architectural design and explicit authorization. Association must never silently grant access to private project data.
 
-1. Your understanding of BuildTrace.
-2. Current repository structure and existing functionality.
-3. Which development stages are already implemented, if any.
-4. Missing functionality.
-5. Proposed implementation plan for the first incomplete stage.
-6. Expected files to be created or modified.
-7. Database and migration strategy.
-8. Authorization and security considerations.
-9. Testing and acceptance criteria.
-10. Risks and unresolved decisions.
+Keep backend permission values `leader`, `faculty_mentor`, and `student`. Display labels are:
 
-Do not write or modify code until the implementation plan has been reviewed and explicitly approved.
+| Backend role | Academic | Corporate |
+|---|---|---|
+| Leader | Project Leader | Project Manager |
+| Faculty Mentor | Faculty Mentor | Supervisor |
+| Student | Student | Employee |
 
-BuildTrace must be developed as a reliable, secure, maintainable application, not as a quick prototype.
+Corporate labels initially have exactly the existing permissions. Do not create a duplicate corporate authorization system. Permission differences require a separately approved permission matrix. Preserve exactly one accountable active Leader per non-archived project, one accountable task assignee, project-scoped roles, historical membership episodes, backend authorization, and existing evidence submission/review restrictions.
 
-**Follow the blueprint's product rules and preserve project history, authorization and data integrity throughout development.**
+## 23. ORGANIZATION WORKSPACES AND VISIBILITY
+
+Future workspaces support academic institutions and corporate organizations, multiple organizations per user, independent projects, owners, administrators and members, membership history, departments, teams, invitations/onboarding, suspension/offboarding, and organization audit history. Organization roles are distinct from project roles. Begin with one accountable owner per organization; ownership transfer is atomic, and the sole owner cannot be removed or deactivated until ownership is resolved.
+
+Define a permission/visibility matrix for organization owner, administrator, member, project Leader, Faculty Mentor, Student, and nonmember before implementation. Organization administrators may manage workspace settings, invitations, organization memberships, departments, and teams as allowed by that matrix, but do not thereby gain access to private project content, tasks, evidence, attachments, or review history. Organization discovery exposes only approved metadata. Reports and aggregates must not become an indirect authorization bypass.
+
+Department and team membership is explicit and historical. It does not itself grant project access. Projects may be associated with organizational divisions where authorized. Do not introduce complex nested hierarchies in the initial release.
+
+Invitations must expire, be single-use, use securely generated and stored tokens, bind intended recipient and organization, require authenticated acceptance, support cancellation, prevent duplicate active memberships, validate role assignment, be rate-limited, and generate audit history. Organization invitation acceptance does not automatically grant project membership. SSO is not required for the initial workspace release.
+
+Apply the organization revocation boundary consistently to project reads/writes, tasks, evidence submission/download, review creation/history, notifications, reports/exports, and future integrations, while preserving project-level checks. Workspace discovery and organization-wide reporting may expose only explicitly approved metadata.
+
+## 24. ACCOUNT LIFECYCLE, SUSPENSION, AND OFFBOARDING
+
+Account lifecycle is a mandatory prerequisite for production organization onboarding and requires detailed security/privacy design. Requirements include secure recovery with expiring, single-use tokens; non-enumerating responses; rate limiting and abuse protection; deactivation that denies subsequent authenticated access and revokes or invalidates sessions/tokens; account deletion/anonymization that preserves stable historical identifiers; retaining evidence and review records; and revoking integration credentials when integrations exist. Define recovery delivery securely. Never expose recovery tokens through ordinary responses or logs.
+
+Specify handling of existing tokens, organization ownership, project leadership, assigned tasks, pending invitations, project memberships, and later account reactivation. Offboarding must revoke access promptly; eventual cleanup alone is not an authorization boundary. Do not leave active projects without an eligible Leader. Preserve membership episodes and immutable history.
+
+If cleanup spans transactions, define the revocation linearization point, persistent cleanup state, retry/idempotency behavior, failure visibility, and completion criteria. Prove the authorization of every intermediate state; do not adopt a two-phase or background cleanup design without that proof. Account recovery and deletion require explicit privacy/retention decisions before implementation.
+
+## 25. TENANT ISOLATION, TRANSACTIONS, AND LOCK ORDER
+
+Enforce tenant scope in backend services and database relationships. Validate organization and project scope explicitly and use database constraints to prevent cross-tenant associations where appropriate. The frontend is never a security boundary. Do not introduce PostgreSQL row-level security in the initial implementation without a separately approved design for database roles, policies, transaction-local context, connection pooling, and tests.
+
+Preserve project-first serialization unless a reviewed design proves a change necessary. Design organization and project locking together for organization creation/membership changes, organization-owned project creation, invitation acceptance, ownership transfer, project leadership transfer, offboarding, account deactivation, and multi-project operations. Acquire multiple project locks in ascending UUID order and same-type rows in stable identifier order. Account-only operations must not acquire an account lock and later wait on project or membership locks.
+
+Before implementation, document the lock graph, transaction boundaries, how project authorization observes organization suspension, how project creation serializes with offboarding, and the precise revocation linearization point. Organization lifecycle operations must not retain a conflicting membership lock while waiting indefinitely for project locks. Define finite database lock and statement deadlines before potentially blocking operations, rollback and retry behavior, and sanitized timeout responses. Distinguish PostgreSQL lock/statement deadlines from network or other infrastructure timeout controls. Use real PostgreSQL concurrency tests with separate sessions and bounded deterministic synchronization. Do not claim every possible deadlock is eliminated.
+
+Existing project-scoped project-first serialization and Stage 5 review ordering are accepted behavior. Future organization work must reconcile with them rather than silently changing existing services.
+
+## 26. ADVANCED TASK MANAGEMENT - STAGE 5B
+
+Stage 5B is approved to plan for subtasks, checklists, same-project task dependencies with cycle prevention, collaborators, watchers, comments, mentions, start dates, activity history, and basic task/project templates. Preserve one accountable task assignee. Collaborators receive only explicitly defined permissions; watchers receive authorized notifications and no mutation permissions. Neither automatically receives evidence submission rights: submission remains restricted to an eligible current assignee under existing rules. Comments and mentions require project authorization. Dependencies stay within one project unless a separately approved cross-project design exists. Recurring tasks, advanced templates, Gantt views, and advanced resource planning are optional later capabilities.
+
+Specify interaction with assignment changes, task completion, archival, and evidence history before implementation. Activity history must reflect actual events.
+
+## 27. EVIDENCE, APPROVALS, REPORTS, AND INTEGRATIONS
+
+### Evidence and attachments
+
+Preserve private storage, authorization, immutable evidence records, recovery controls, and existing PDF/PNG/JPEG/TXT support. DOCX, XLSX, PPTX, and external reference links are planned, not enabled. Before enabling office formats require actual content validation, bounded decompression and archive-bomb protection, macro/active-content policy, malware scanning, size/resource limits, private storage, authorized downloads, and fail-closed production behavior. Production scanner integration is a prerequisite for production use of expanded document types. External URLs are initially stored as references; do not fetch them server-side without an approved SSRF protection design.
+
+### Review and approval
+
+Preserve Stage 5: one immutable final `EvidenceReview` per submission; decisions `approved`, `changes_requested`, or `rejected`; no self-review; independent immutable resubmissions; historical reviewer identity; derived `review_status`; and persisted submission status `submitted`. Reviews do not automatically complete tasks or milestones. No review edit/delete endpoints. Multi-step approvals remain optional. If approved later, implement a separate versioned workflow layer with immutable execution history; do not replace historical reviews. Any relationship between workflow completion and the final review record requires explicit approval.
+
+### Dashboards, reports, and notifications
+
+Stage 7 is planned for persisted-data-based project/milestone progress, task status, workload distribution, deadlines/overdue tasks, bottlenecks, pending reviews, and authorized department summaries. It may include notifications, reminders, escalations, and authorized CSV, Excel, and PDF reports. Queries and exports must respect project visibility and private evidence rules; aggregates must not reveal unauthorized data. Do not implement invasive employee surveillance, hidden activity tracking, keystroke monitoring, or automatic employee rankings. Notifications derive from real domain events and remain safe under retries. Prefer the existing blueprint's PostgreSQL-backed job queue and separate worker unless an approved need justifies otherwise.
+
+### Optional integrations and enterprise capabilities
+
+GitHub is optional for every project type, disabled by default, and never required for core use. Future support may include private repositories, secure credential handling, enable/disconnect controls, and historical provenance. Preserve webhook signature validation, deduplication, stable external IDs, explicit identity mapping, provenance (`webhook`, `historical_api`, `state_snapshot`), and no fabricated history. Never expose credentials to frontend/logs. Additional providers require separate approval.
+
+SSO, timesheets, budgets, resource allocation, restricted client access, advanced custom fields, organization branding, recurring reports, public API, external webhooks, advanced templates/workflows, and AI are optional. AI must not silently mutate records, approve evidence, or make consequential employment decisions.
+
+## 28. APPROVED ROADMAP AND PRIORITIES
+
+Stages 1 through 5 are complete. Approved future roadmap:
+
+| Stage | Scope | Priority |
+|---|---|---|
+| 5A | Organization workspaces, tenant isolation, project types, account lifecycle, invitations, departments/teams, offboarding, organization audit | P0 |
+| 5B | Advanced task management and collaboration | P1 |
+| 6 | Complete academic/corporate role-aware frontend workflows | P0 for full product rollout after backend authorization exists |
+| 7 | Dashboards, notifications, reminders, authorized reporting | P1 |
+| 8 | Optional GitHub and other separately approved integrations | P2 |
+| 9 | Production security, scalability, scanner integration, deployment-wide coordination, DB privilege separation, backups/recovery, monitoring, deployment readiness | P0 before production deployment |
+| 10 | Optional AI capabilities | P2 |
+| 11 | Optional advanced enterprise capabilities | P2 |
+
+P0 means necessary for the secure workspace platform or production gate; P1 means important collaboration/management; P2 means optional/advanced. Priority does not authorize implementation or require every P0 item to ship together. Security-critical prerequisites must be delivered before dependent production use and are not automatically deferred to Stage 9.
+
+## 29. STAGE 5A INITIAL PHASE STRUCTURE
+
+These eight phase boundaries are approved for detailed planning and may be refined based on dependencies. They do not authorize implementation:
+
+1. **Architecture and policy:** permission/visibility matrix, tenant boundaries, lifecycle rules, lock graph, transaction design, privacy decisions, and acceptance criteria. The exact implementation protocol requires detailed Phase 1 architecture approval.
+2. **Organization-independent account lifecycle foundations:** secure password recovery and delivery; expiring, single-use tokens; non-enumerating responses; rate limiting and abuse protection; session/token revocation; account deactivation foundations; deletion/anonymization foundations; historical identity preservation; and safeguards for existing project leadership and task assignment invariants. This phase does not complete organization-dependent lifecycle controls. Do not enable an account operation that would violate current project leadership, membership, or assignment invariants.
+3. **Organization data foundation:** organization models and additive migrations, with existing data preservation and legacy backfill.
+4. **Organization services:** organization memberships, tenant authorization, ownership transfer foundations, and organization-scoped project creation.
+5. **Departments, teams, and invitation foundations:** explicit historical memberships and secure invitation functionality may be implemented and tested. Production organization onboarding remains disabled until all applicable lifecycle and tenant safeguards in the acceptance gate below are complete.
+6. **Organization-owned project integration and lifecycle completion:** organization ownership safeguards and transfer interactions; organization-dependent account deactivation, deletion and anonymization; organization membership revocation; project membership cleanup; pending invitation handling; organization and project leadership resolution; outstanding task assignment resolution; immediate tenant authorization revocation; persistent cleanup state where necessary; idempotent retries and failure visibility; and historical record preservation.
+7. **API integration, security, migration, and concurrency verification:** verify lifecycle, invitation, onboarding, offboarding, and tenant authorization requirements together, including PostgreSQL concurrency and migration compatibility.
+8. **Independent acceptance and closure:** remediation, documentation, full verification, approved Git workflow, and CI.
+
+### Production organization onboarding acceptance gate
+
+Do not enable production organization onboarding until applicable account lifecycle controls are implemented and accepted; organization ownership safeguards are enforced; project leadership and task assignment invariants are preserved; invitation acceptance and revocation are secure; organization-dependent lifecycle integration is complete; tenant authorization is enforced across relevant access paths; offboarding promptly revokes access; and relevant authorization and concurrency tests pass. Completion of Phase 2 alone does not satisfy the complete account lifecycle requirement. The detailed implementation protocol remains subject to Phase 1 architecture approval.
+
+## 30. MIGRATION, COMPATIBILITY, AND VERIFICATION
+
+Use additive migrations after `0008_evidence_reviews`; never rewrite applied migrations. Preserve user/project identifiers, membership episodes, milestones, tasks, activity, submissions, files, reviews, and storage identity pairing. Backfill legacy projects to `academic` and leave them independent. Do not silently associate them with organizations or alter access semantics. Keep existing API behavior compatible where practical. Downgrades must refuse if removal would destroy meaningful new data; never reset or recreate databases as a migration strategy.
+
+Retain the fail-closed `BUILDTRACE_TEST_DATABASE_URL` guard. Never run destructive fixtures against development/production databases. Use isolated schemas for migration tests and independent PostgreSQL sessions with bounded deterministic synchronization for concurrency tests. Restore or invalidate pooled connections safely. Run test suites sequentially when sharing the dedicated database. Keep the accepted Stage 1 through Stage 5 regressions; report actual counts and platform skips, not expected counts as results.
+
+New acceptance coverage includes cross-tenant isolation, shared users across organizations, organization/project role boundaries, administrators denied private evidence, ownership transfer, recovery/token revocation, deactivation, invitation expiry/single-use, department/team membership, project creation/offboarding races, project writes/revocation races, evidence/review denial after offboarding, multi-project lock ordering, leadership/assignment preservation, migration backfill/downgrade refusal, historical record preservation, and independent-project compatibility. Continue focused/full backend tests, Ruff, compilation, Alembic current/check, relevant frontend checks, complete diff review, and actual CI verification.
+
+## 31. CURRENT REPOSITORY WORKFLOW AND DOCUMENTATION STATUS
+
+The verified repository uses branch `main` and remote `origin`; inspect live Git state for each operation. Workflow: inspect and plan; obtain scope approval; implement only approved scope; run focused/full regressions; independently review; remediate confirmed defects; stage only approved files; commit descriptively; push to verified `origin/main` only when authorized; confirm GitHub Actions; update progress accurately. Never stage `.vscode/`, `.env`, credentials, backups, or private evidence. Distinguish user-confirmed CI from independently inspected runs and never invent test counts.
+
+`PROJECT_PROGRESS.md` is chronological implementation/operations history. This specification defines current accepted behavior and approved future requirements. Neither may imply that future work is implemented. The current recorded Stage 5 schema head is `0008_evidence_reviews`; the user-reported development database migration and operational verification are complete. The Stage 5 regression results are stated in Section 21.
