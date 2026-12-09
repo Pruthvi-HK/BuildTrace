@@ -55,7 +55,23 @@ Stage 4 endpoints:
 - `GET /api/v1/projects/{project_id}/submissions/{submission_id}`
 - `GET /api/v1/projects/{project_id}/submissions/{submission_id}/files/{file_id}/download`
 
-There are no evidence update, delete, or review endpoints in Stage 4. PostgreSQL rejects evidence row updates, deletes, and direct or cascading truncation. Migration downgrades lock both evidence tables before checking history and refuse to remove existing evidence or an initialized storage identity. These controls protect against application-level operations, not a privileged database administrator. Production attachment uploads remain unavailable until a real scanner is configured. The frontend remains unchanged; evidence screens and review workflows belong to later stages.
+Stage 4 added no evidence update, delete, or review endpoints. PostgreSQL rejects evidence row updates, deletes, and direct or cascading truncation. Migration downgrades lock both evidence tables before checking history and refuse to remove existing evidence or an initialized storage identity. These controls protect against application-level operations, not a privileged database administrator. Production attachment uploads remain unavailable until a real scanner is configured. The frontend remains unchanged; evidence screens and review workflows are backend capabilities only.
+
+## Stage 5 evidence review and approval
+
+Each evidence submission may receive at most one immutable final review: `approved`, `changes_requested`, or `rejected`. Active project Leaders and Faculty Mentors may review another user's submission; Students cannot create reviews, and self-review is prohibited for every role. Reviewers must be active project members. Inactive accounts and former members cannot use review functionality. Archived projects are read-only: authorized members can view review history and the pending queue, but cannot add reviews or evidence.
+
+Feedback is optional for `approved` and required for `changes_requested` and `rejected`. Supplied feedback is trimmed with Python `str.strip()` semantics and is limited to 5,000 characters after trimming. Review records and historical reviewer UUIDs are immutable. There are no review update or delete operations.
+
+Reviewing a submission never changes its persisted evidence status, task status, or milestone status. Evidence status remains `submitted`; API evidence responses derive `review_status` as `submitted` when no review exists, or the stored decision after review. A resubmission is a new independent evidence record and must pass the normal current assignment, membership, and role checks. A previous decision does not grant permission to submit again. Students may continue reading their own evidence history while active project members; Leaders and Mentors may read project evidence history. Cross-project resources remain hidden.
+
+Stage 5 review endpoints:
+
+- `POST /api/v1/projects/{project_id}/submissions/{submission_id}/reviews` — create the final review; returns HTTP 201.
+- `GET /api/v1/projects/{project_id}/submissions/{submission_id}/reviews` — read the submission's zero-or-one review history.
+- `GET /api/v1/projects/{project_id}/review-queue` — list pending submissions for active Leaders and Mentors. Optional `task_id` filters by a task in that project; `limit` defaults to 50 and is bounded from 1 to 100; `offset` defaults to 0 and must be nonnegative. Results are ordered oldest first with submission UUID as the tie-breaker.
+
+Review endpoints reuse backend authorization and transaction services. Request bodies cannot set reviewer identity or review status. Review responses contain review metadata and derived status, not storage keys or filesystem paths. Attachments remain private and downloads continue to authorize each request. No frontend review workflow, notifications, account lifecycle endpoints, production scanner integration, or deployment-wide scanner coordination is included. The dedicated test database is at migration `0008_evidence_reviews`; the development database has not been migrated for Stage 5 and requires separate operational verification before deployment.
 
 Milestone endpoints:
 
@@ -86,6 +102,8 @@ Requirements: Python 3.12+, `uv`, Node.js 20+, and PostgreSQL.
 
 Tests require `BUILDTRACE_TEST_DATABASE_URL` to point to `buildtrace@localhost:5433/buildtrace_test`. The test fixture reads the process environment first and falls back to the ignored local `.env` file. It refuses other hosts, ports, roles, or database names and verifies the connected database before applying migrations or truncating test records.
 
+Run backend tests and lint with `uv run pytest tests -q` and `uv run ruff check .`. Run only one test process at a time against the shared dedicated test database.
+
 ## API routes
 
 - `GET /health`
@@ -104,4 +122,4 @@ Tests require `BUILDTRACE_TEST_DATABASE_URL` to point to `buildtrace@localhost:5
 - `DELETE /api/v1/projects/{project_id}/members/{user_id}`
 - `POST /api/v1/projects/{project_id}/leadership-transfer`
 
-The backend now exposes Stage 1–4 APIs. Frontend workflows remain outside this phase.
+The backend exposes Stage 1–5 APIs, including evidence review, history, and pending-queue endpoints. Frontend workflows remain unimplemented.
