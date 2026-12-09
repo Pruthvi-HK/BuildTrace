@@ -1,0 +1,403 @@
+# BuildTrace Stage 5A Architecture
+
+**Status:** Accepted architecture for documentation; awaiting independent documentation acceptance. Stage 5A functionality is not implemented. This document defines the approved architecture and acceptance gates; it does not authorize implementation.
+
+**Relationship to the master specification:** `spec.md` remains the master product and development specification. Its Stage 5A sections state the binding requirements and roadmap and link here for detailed policy, schema, transaction and API design. If wording conflicts, this detailed document records the accepted Stage 5A decisions; the discrepancy must be corrected in both documents before implementation. This document does not supersede applicable Stage 1–5 requirements.
+
+## 1. Purpose, scope and status
+
+Stage 5A adds organization workspaces, tenant isolation and account lifecycle safeguards to the existing BuildTrace application. It extends the existing FastAPI, PostgreSQL, SQLModel/SQLAlchemy, Alembic and React architecture. It does not rebuild the product, authorize implementation, or add organization features to the current implementation.
+
+Stages 1–5 are recorded complete. The recorded local baseline is 266 tests collected, 261 passed, 0 failed and 5 platform-specific skips; the recorded Stage 5 selection is 97 passed. The recorded development and dedicated test database revision is `0008_evidence_reviews`. CI is recorded as green and user-confirmed. These are checkpoint records, not verification performed while preparing this document.
+
+## 2. Accepted decision register
+
+| ID | Decision |
+|---|---|
+| D01 | One current accountable organization owner. Only the owner transfers ownership or appoints/removes administrators. Administrators manage ordinary members, invitations, divisions and allowlisted settings. Organization authority never grants private project access. |
+| D02 | Projects are private by default. Initially, project discovery requires project membership; do not expose nonmember project metadata. |
+| D03 | Active organization owners and administrators may create organization projects. Creator and initial Leader must satisfy organization and project eligibility. |
+| D04 | Organization type and project type are independent. Project type is `academic` or `corporate`; independent is an ownership mode, not a type. Project type and nullable organization association are creation-only initially. |
+| D05 | Flat departments and teams; a team may optionally belong to one department. A project has at most one of each. When both are provided, a department-bound team must match the project department. Division membership grants no project access. |
+| D06 | Normal deactivation, anonymization and offboarding require responsibility resolution. Emergency security revocation is separate and immediate. |
+| D07 | Initial configurable recommendations: 30-minute JWT, 15-minute recovery token, 256-bit recovery/invitation token entropy, 3 recovery sends per canonical identifier/hour, and 72-hour invitation expiry. Additional source/redemption limits are in Section 30. |
+| D08 | Reactivation requires verified identity and a new auth version. Ended membership episodes are never restored automatically. Anonymized accounts cannot reactivate. |
+| D09 | Anonymization preserves UUID references and immutable history, removes unnecessary identity/credentials and revokes tokens/invitations. Residual content and retention limits remain explicit; no legal compliance claim is made. |
+| D10 | Offboarding uses an immediate authorization fence and persistent, bounded, idempotent cleanup. No new worker framework without approval. |
+| D11 | Suspended organizations deny ordinary project reads and writes; narrowly scoped recovery/audit remains. Suspension can be restored by an authorized workflow. Organization archival is terminal initially and permits authorized historical reads only. |
+| D12 | A download is authorized at the verified file-open point. An already opened stream may finish; a new authorization/open after revocation fails. |
+
+## 3. Project types, ownership and roles
+
+`projects.organization_id` is nullable: null means independent; non-null references one organization. Legacy projects are backfilled as academic and remain independent. Project type has exactly two initial values, academic and corporate, and is independent of organization type. Association and type are chosen at initial creation and cannot be changed by project update APIs or backend services. Transfers between organizations or between independent and organization-owned status require separate design and authorization.
+
+Backend project roles remain `leader`, `faculty_mentor`, and `student`:
+
+| Backend role | Academic label | Corporate label |
+|---|---|---|
+| Leader | Project Leader | Project Manager |
+| Faculty Mentor | Faculty Mentor | Supervisor |
+| Student | Student | Employee |
+
+Corporate labels retain existing permissions. Exactly one structurally current Leader membership episode exists for every non-archived project. This does not mean the account is necessarily operationally eligible during an emergency hold; see Section 20. One task has one accountable assignee. Current assignment eligibility and evidence submission remain backend-enforced.
+
+## 4. Organization authority and lifecycle
+
+Organization roles are separate from project roles. Active organizations have one current owner membership episode. The same accountable owner episode remains recorded for suspended and archived organizations; an owner hold may make authority temporarily ineligible but does not silently appoint a replacement.
+
+- **Owner:** manages organization settings; transfers ownership; appoints/removes administrators; suspends/restores/archives the organization; manages ordinary members and divisions.
+- **Administrator:** manages ordinary members, member invitations, divisions and specifically allowlisted settings. Cannot modify/remove the owner, appoint administrators, transfer ownership, archive/suspend the organization, or access private project content without project membership.
+- **Member:** may access only explicitly allowed workspace metadata and their own membership information; project access requires project membership.
+- **Suspended member / former member / nonmember:** no ordinary project access. Former membership history does not authorize access.
+- **Inactive, security-held or anonymized account:** no authenticated application access.
+
+Administrators may perform only containment operations allowed by the permission matrix during a held-owner condition: suspend ordinary members, cancel invitations, and read authorized organization audit. They cannot grant new authority, create projects or expand access. Owner-only actions remain blocked until owner restoration or approved owner recovery.
+
+An organization can transition active → suspended → active through an authorized restoration, and active or suspended → archived. Archived is terminal initially. Suspension denies ordinary project reads and writes. Archival denies writes but permits historical reads only to members satisfying the current account, organization generation and project membership predicates. Archival requires responsibility resolution and safe cleanup/fencing; it does not delete project or membership history.
+
+## 5. Organization permission matrix
+
+| Actor/state | Workspace settings and divisions | Ordinary membership/invitation | Owner/admin management | Project discovery/content | Organization audit |
+|---|---|---|---|---|---|
+| Active owner | Yes | Yes | Owner-only actions permitted | Content only with project membership; no discovery by default | Authorized organization events |
+| Active administrator | Allowlisted settings; departments/teams | Ordinary members and member invitations | Cannot change owner/admin roles | Content only with project membership | Scoped admin events |
+| Active member | Read own membership and explicitly permitted workspace metadata | No administration | No | Only if separately a current project member | Own membership events |
+| Suspended member | Recovery/appeal only | No | No | No | No ordinary audit access |
+| Former member/nonmember | No | No | No | No | No |
+| Inactive/held/anonymized account | No authenticated operations | No | No | No | Recovery/security channel only |
+| Suspended organization | Narrow owner/admin recovery | No ordinary invitations | Restoration authority only | No ordinary project reads or writes | Authorized security/audit only |
+| Archived organization | Historical organization metadata | No | No changes; terminal | Authorized historical reads only | Authorized retained audit |
+
+Organization ownership, administration, departments, teams, reports, notifications and project metadata never provide an alternate route to private project data. Organization project discovery initially returns no projects to nonmembers.
+
+## 6. Project permission matrix
+
+| Project context | Read | Write |
+|---|---|---|
+| Independent, non-archived | Active account plus current project membership and role-specific visibility | Same, non-archived, permitted role/action, operationally eligible Leader |
+| Organization-owned, active organization | Active account, active current organization episode/generation and current project membership | Same, non-archived, permitted role/action, operationally eligible Leader |
+| Suspended organization | No ordinary project read | No ordinary project write |
+| Archived organization | Authorized historical read by active current-generation organization and project members | No write |
+| Suspended/former/stale-generation member | No project read, including history and files | No write |
+| Organization owner/admin without project membership | No project content | No project mutation |
+| Department/team member without project membership | No project content | No project mutation |
+| Archived project | Authorized historical reads if all other predicates hold | No write |
+| Governance-frozen project | Authorized historical reads if organization state permits | Ordinary mutations denied |
+| Inactive, held or anonymized account | No authenticated access | No write |
+
+These rules apply to project detail, membership lists/history, milestones, tasks/activity, evidence submission/list/detail, downloads, review creation/history/queue, and future reports/exports/notifications/integrations. Cross-tenant and guessed identifiers use hidden-resource behavior. Reports and aggregates must not bypass these rules.
+
+## 7. Account lifecycle and historical identity
+
+Account state covers active, inactive/deactivated, security-held, and anonymized conditions. Normal deactivation/anonymization is rejected until applicable organization ownership, project leadership and active-project task responsibilities are resolved. Assigned tasks in active projects, including completed tasks, must be resolved; archived-project task assignments are historical and cannot be modified. Emergency hold is not normal deactivation and does not wait for responsibility resolution.
+
+Reactivation requires securely verified identity, increments auth version and global membership epoch, and does not restore ended membership episodes. Anonymized accounts cannot reactivate. Existing user UUIDs remain stable; evidence, reviews, task activity and audit references are preserved. Future integration credentials must be revoked where integrations exist.
+
+## 8. Explicit email-verification states and legacy compatibility
+
+Use an explicit `email_verification_state`; do not infer identity state from a nullable timestamp alone:
+
+- `pending_claim`: new registration, no authenticated project history or project membership permitted.
+- `verified`: mailbox ownership established through the approved secure claim flow.
+- `legacy_unverified`: migrated account without verification evidence; may continue existing independent-project workflows, but cannot use organization onboarding/invitations.
+- `manual_review_required`: legacy historical account whose identity cannot be established safely by mailbox possession alone; historical project/evidence access is not transferred to another account.
+
+Keep `email_verified_at` for the verification time and constrain consistency with the enum. Migration explicitly classifies legacy users; it does not invent verification evidence. A legacy historical account needing recovery/verification requires restricted manual identity resolution. New registrations cannot acquire project records before mailbox claim.
+
+Canonicalization must match the existing account-uniqueness convention (validated address converted through the shared existing normalization policy, currently lowercase). Do not add provider-specific alias rewriting. Detect normalization collisions before introducing new uniqueness rules.
+
+## 9. Pre-registration safeguards
+
+New unverified accounts cannot log in to protected workflows, create projects, join projects, accept invitations or acquire historical records. A delivered claim token permits the mailbox owner to set a new password, replacing any possibly attacker-selected pending password, and mark the new account verified atomically.
+
+For a legacy historical account, receiving a token at the current email alone cannot transfer its UUID/history. Use restricted manual identity resolution. Email equality is not proof that a new or replacement account owns the old account’s history.
+
+## 10. Recovery and verification tokens
+
+Generate at least 256 bits of cryptographic randomness; store only a purpose-bound digest, never the raw token. Token purposes include password recovery, new-account claim, and email change/verification. Store account UUID, canonical-recipient snapshot or identity-generation binding, issue/expiry/consumption/revocation timestamps, and a unique digest. Use restrictive FKs and one-use conditional consumption.
+
+Recovery requests are non-enumerating and return the same generic accepted response for unknown, inactive and known accounts. Inactive accounts do not receive recovery delivery. A successful reset changes the password, increments auth version, revokes other account-specific tokens and writes mandatory account-security audit in one transaction. New unverified claim replaces the pending password. Legacy historical recovery uses manual resolution.
+
+No raw token is returned by ordinary API or written to logs. Production recovery and verification delivery remain disabled until a secure delivery provider and retry mechanism are configured and accepted. Test delivery may use an isolated capture adapter, never a production response/log.
+
+## 11. Invitations and delivery
+
+Invitation records bind organization, canonical email identity and generation, optional existing account UUID, role, inviter, token digest, state, expiry and delivery/acceptance/cancellation times. Admin-created invitations grant ordinary member status only; administrator appointment is owner-only. Acceptance creates organization membership only, never project membership.
+
+- Verified existing account: authenticated UUID and verified canonical email must match the bound invitation.
+- Unverified new account: invitation token is a mailbox claim; acceptance resets its pending password, verifies email and creates organization membership atomically.
+- Legacy unverified historical account: no automatic invite acceptance or identity transfer; restricted manual resolution applies.
+- Email change/anonymization: advances email identity generation, immediately making old invitations unusable; cleanup cancels them later.
+- Existing-account invitation: bound UUID prevents acceptance by a replacement account.
+- Pre-registration invitation: bound email identity generation prevents acceptance after email reuse; an authorized resend is required.
+- Suspended/offboarded account or organization and expired/cancelled invitation: acceptance fails without revealing private resource existence.
+
+Resend rotates the invitation token and invalidates the prior digest. Recovery issuance does not invalidate other unexpired tokens, preventing request-based victim lockout. Delivery failure revokes the attempted digest and records a safe delivery outcome; retry generates a new token. Production delivery remains disabled until configured.
+
+## 12. Authentication version and revocation
+
+Add mandatory positive integer `users.auth_version`, backfilled to `1`. New JWTs include it. Reject missing, malformed, boolean, negative and stale claims with generic 401. The authenticated principal carries both user UUID and token version. Existing JWTs require fresh login at cutover.
+
+Every protected read rechecks account state/version at its authorization and response-materialization boundary. Every protected mutation rechecks under the account lock in its transaction. Downloads hold authorization locks through the file-open point. Password reset/change, deactivation, reactivation, anonymization and global security hold increment auth version. Tenant-only suspension does not invalidate global tokens or access to other organizations.
+
+To avoid hashing under locks, verify/hash outside the transaction, then lock Account and recheck the observed credential/version before writing or issuing a token. Login/reset races have one serialized result: a reset that wins invalidates the old login observation; a login that wins issues the version that a subsequent reset invalidates.
+
+## 13. Global membership epochs
+
+Add `users.membership_epoch BIGINT NOT NULL CHECK (membership_epoch > 0)`. Project membership episodes store `user_membership_epoch`. Normal deactivation, anonymization and reactivation transitions that invalidate old project access advance the epoch atomically. Authorization requires exact equality. Rejoining after reactivation requires new membership authorization; an old open episode does not regain access.
+
+## 14. Tenant membership generations
+
+Keep a stable `organization_members` identity per organization/user and a monotonic `authorization_generation`. Organization project-membership episodes store the stable identity UUID and the generation under which they were authorized. Project authorization requires exact generation equality and an active current organization-membership episode.
+
+Role changes and ownership transfers preserve the generation, so continuing project access remains valid. Suspension denies access through episode state; explicit restoration of a suspended non-ended episode may restore continuing access. Permanent offboarding advances generation at the immediate revocation fence. Rejoin creates a new membership episode and generation. Cleanup records the revoked generation and may close only project-membership episodes matching that old identity/generation. Delayed cleanup cannot affect new membership or restore access.
+
+If rejoin occurs before cleanup and an old project membership episode remains structurally open, a fresh project grant takes Project-first locks, then applicable Organization, Account, stable organization-member, organization-membership, and ProjectMembership locks. It proves the old episode's account epoch or tenant generation is stale and therefore non-authorizing, closes that episode, and inserts a new episode carrying current epochs/generations in one transaction. The existing unique-current project-membership constraint remains in force; do not weaken it to permit overlap. Cleanup is scoped to the obsolete epoch/generation and cannot close the new row. Ordinary role changes preserve valid continuing project access; suspension denies access until explicit restoration of the same non-ended episode. This also applies when a global account membership epoch changed. Multiple organizations are fenced independently.
+
+## 15. Email identity generations
+
+Maintain an email identity-generation record keyed by a keyed digest of the canonical address. Registrations, invitation issuance/acceptance, claims, email changes, anonymization and reuse bind to the current generation. Email change/anonymization advances the old address generation, immediately invalidating invitations tied to it. Existing-account invitations also bind the UUID.
+
+Initialize a missing generation safely with `INSERT ... ON CONFLICT DO NOTHING`, then `SELECT ... FOR UPDATE` and re-read the winning row before using it. Concurrent registration/invitation initialization must converge on one row/generation.
+
+Keyed-digest rotation must never reset a generation or make old invitations valid. Retain key-version metadata and preserve mappings/generation across rotation. The exact cryptographic key migration process is an activation gate: no production identity-generation/invitation feature until rotation, recovery and collision behavior are separately reviewed. Do not store raw email in rate-limit or generation keys.
+
+## 16. Membership episodes and division continuity
+
+Organization role change closes one role episode and creates another atomically. Continuing department/team associations close against the old episode and are recreated against the new one in the same transaction. Ownership transfer carries valid division associations forward. Suspension/restoration retains the non-ended episode and association history; authorization still requires active state. Offboarding ends associations and membership; rejoining creates new episode history and a new generation. Role changes on suspended members preserve suspended state and cannot reactivate access.
+
+Departments and teams are flat, organization-owned, archiveable and historically retained. A team may optionally reference one department in the same organization. Project associations are at most one department and one team; if both are supplied and the team has a department, it must match. Division membership never grants project access.
+
+## 17. Normal offboarding and persistent cleanup
+
+Normal offboarding requires resolution of owner/Leader and active-project task responsibilities before final removal. The final organization transaction writes a revocation fence, advances tenant generation, inserts a persistent cleanup operation and organization audit event atomically. This is the revocation linearization point.
+
+Cleanup is bounded, idempotent and retryable. It processes projects in ascending UUID, one project per transaction, closes only episodes matching the operation’s target identity/generation, records safe failure codes and completion. Failure visibility must not disclose project content. Immediate authorization does not depend on cleanup finishing. No Redis/Celery or new worker framework is implied.
+
+## 18. Platform Security Operator
+
+The Platform Security Operator is separate from organization/project roles and receives no private project, attachment, review, impersonation or general organization-admin access. Initially use a restricted administrative command, not a public HTTP API. Bootstrap from a controlled administrative host with strong host authentication, two-person initial provisioning, distinct operator identities, case identifiers and append-only event records. Urgent holds may be applied promptly by one authorized operator with mandatory second-person review; restoration and emergency transfers require dual approval.
+
+Commands accept only target identity/scope, action, case ID, expected state/version and—when eligible—a specifically authorized successor. Responses return operation state only. Database administrators remain a privileged trust boundary.
+
+## 19. Global and tenant emergency holds
+
+- **Global account hold:** immediately increments auth version and denies all authenticated access across organizations and independent projects. It does not wait for responsibility cleanup.
+- **Tenant-only hold:** under Organization-first ordering, suspends that membership and denies access only within that organization. Other organizations and independent projects remain usable.
+- **Normal deactivation/offboarding:** remains responsibility-resolution-first.
+
+Global hold preserves historical accountability and does not end the Leader membership episode. Tenant suspension does not delete memberships. Restoration requires secure verification/incident clearance, audit and fresh authentication. No operator is granted project-content access.
+
+## 20. Leader invariant and derived governance freeze
+
+Distinguish three states:
+
+1. **Structurally current Leader:** one open Leader membership episode exists for each non-archived project. PostgreSQL uniqueness/deferred integrity protections preserve this invariant.
+2. **Operationally eligible Leader:** the current Leader’s account is active, not security-held/anonymized, token/account state is valid, and for organization projects the organization and current tenant membership are active at the required generation.
+3. **Governance-frozen project:** a structurally current Leader exists but is not operationally eligible. Ordinary project mutations are denied; allowed historical reads remain subject to organization/project read rules.
+
+This is an explicit accepted refinement of the master specification, not a weakening of leadership integrity. Every ordinary project mutation locks and rechecks current Leader eligibility. Holds do not remove or replace the Leader episode automatically.
+
+Where an eligible independent-project emergency successor exists, the active Leader may nominate that current active Student. A controlled emergency transfer can use only the valid recorded nominee. Where no eligible Student exists, emergency revocation still takes effect, the project freezes, and recovery requires verified Leader restoration or a separately approved, auditable recovery procedure. No arbitrary successor is appointed and no platform operator gets private project access. This is an operational availability limitation.
+
+## 21. Emergency restoration and transfer
+
+Restoration is a controlled command after identity/incident verification. It increments auth version, revokes old tokens and requires fresh login. It does not restore ended episodes. A held but non-ended Leader may resume after restoration if project/organization state remains eligible.
+
+Independent-project emergency leadership transfer is a Phase 2 capability only after audit foundations, full protected-path retrofit, operator provisioning and command controls are active. It requires dual approval and the valid predesignated eligible Student; transaction is Project-first and atomically ends the held Leader episode and creates the successor Leader episode. Task assignments are not automatically changed; the new Leader may reassign through ordinary authorization. If no valid successor exists, transfer is unavailable and the project remains frozen pending restoration or a separately approved recovery procedure.
+
+Organization-dependent owner/Leader transfer and tenant emergency recovery are Phase 6. A global hold may not bypass normal owner or project role rules for organization data.
+
+## 22. Organization suspension and archival
+
+Suspension immediately blocks ordinary project reads and writes for the organization, including historical evidence and downloads. Only scoped recovery, containment and authorized audit operations remain. Restoration requires authorized owner workflow and audit; membership episodes are not silently ended or recreated.
+
+Archival is terminal. It blocks writes and onboarding but allows historical reads only to active current-generation organization members who also hold current project membership. Suspended, former or stale-generation members and inactive/held/anonymized accounts remain denied. No archival cascade deletes historical records.
+
+## 23. Exact read and write authorization predicates
+
+For any protected request, require a valid JWT, active account, no security hold/anonymization and matching `auth_version`.
+
+**Project membership is operationally current** only if the membership episode has no departure timestamp and its stored user epoch equals the User’s current `membership_epoch`.
+
+**Independent project read:** current project membership plus account predicate; archived project reads remain allowed under existing role/history rules.
+
+**Organization project read:** current project membership and account predicate; matching stable organization-member identity/generation; active current organization-membership episode; organization is active or archived. Suspended organization/member is denied. Archived organization permits historical reads only.
+
+**Project write:** the relevant read predicates plus non-archived project, active organization, active tenant episode/generation where applicable, permitted project role/action, operationally eligible current Leader and current task/assignment eligibility. Archived projects and organizations reject writes.
+
+These predicates govern project list queries and every project/resource read and write as well as resource-ID routes. A guessed identifier or hidden tenant resource returns the established hidden-resource behavior. Archived organizations permit historical reads only, and only for active, non-held, non-anonymized users with a current project-membership episode and matching current organization generation; suspended organizations deny ordinary project reads and writes. Suspended members, former members, stale generations, inactive accounts, held accounts and anonymized accounts cannot read archived history. The same predicates apply to project details, membership history, milestones, tasks/activity, evidence, reviews, file downloads and future reports/exports. Downloads recheck authorization through successful verified file-open; already-open streams may finish.
+
+## 24. Proposed database entities and constraints
+
+| Entity | Purpose and constraints |
+|---|---|
+| `users` | Existing UUID retained; add positive `auth_version`, positive `membership_epoch`, explicit email-verification state/timestamp, hold/anonymization fields. Checks enforce coherent state. Never delete historical User rows. |
+| `account_recovery_tokens` | User UUID, purpose, 32-byte digest, recipient binding, expiry/consume/revoke timestamps; unique digest, one-use transaction, FK RESTRICT. |
+| `account_security_events` | Append-only account lifecycle/recovery audit; stable actor/subject UUID, event/time/correlation and safe metadata; no credentials/tokens. |
+| `platform_security_operators` / `platform_security_events` | Narrow command authority and append-only hold/transfer/provisioning audit. No content access. |
+| `email_identity_generations` | Keyed email digest, key version and positive generation; unique digest/version rules, safe concurrent initialization. Key rotation is an activation gate. |
+| `security_rate_limit_buckets` | Optional database-backed fixed windows keyed by keyed digest; bounded retention; no raw identifiers. |
+| `organizations` | UUID, type, status, name/normalized slug, timestamps and creator FK RESTRICT. Unique normalized slug; valid state/type checks; owner invariant via unique current-owner constraint plus transactional/deferred existence check. |
+| `organization_members` | Stable organization/user identity, unique pair, restrictive FKs, authorization generation. |
+| `organization_membership_episodes` | Role/state/time history; at most one current episode; owner uniqueness; restrictive FKs. Role change creates a new episode. |
+| `departments`, `teams` | Organization-scoped UUIDs, state/name; Team has optional same-organization department. Composite unique/FKs prevent cross-tenant links. |
+| `department_membership_episodes`, `team_membership_episodes` | Historical links to division and organization-member episode; tenant-aware composite FKs and unique current association. Close/recreate with role episode changes. |
+| `organization_invitations` | Org, canonical recipient digest/generation, optional bound User UUID, member role, inviter, token digest/state/expiry/delivery lifecycle. Unique digest; explicit pending-state uniqueness; restrictive FKs. |
+| `organization_audit_events` | Append-only org actor/target/event/time/correlation/safe metadata. Update/delete/truncate protection. |
+| `organization_lifecycle_operations` | Persistent target identity/generation, state/retry/lease/safe error, unique open operation. Optional bounded per-project item rows. |
+| `projects` | Add nullable organization FK, academic/corporate project type, optional department/team. Immutable after creation. Legacy academic/null backfill. Composite FKs and a narrow consistency rule for team/department. |
+| `memberships` | Preserve existing project episodes/unique-current constraint; add global user epoch and nullable tenant identity/generation. Check both tenant fields null together or populated together. |
+
+All historical FKs use restrictive deletion. Database constraints enforce identity and tenant relationships; service transactions enforce dynamic active/role/epoch predicates. No PostgreSQL RLS without separate approval.
+
+## 25. PostgreSQL transaction and lock hierarchy
+
+Set finite transaction-local lock and statement deadlines before potentially blocking operations. Roll back failures and return sanitized retryable timeout errors. No claim is made that static ordering proves all deadlocks impossible.
+
+**Existing project operations:** Project rows ascending UUID → Organization rows ascending UUID → Accounts ascending UUID → organization-member identities → organization-membership episodes → ProjectMembership episodes → dependent records. Use `FOR UPDATE` on changed rows and `FOR SHARE` on authorization rows that must remain stable through read/open or commit. Lock the current Leader’s account on every ordinary mutation.
+
+**Organization-only operations:** Organization → Accounts sorted → organization-member identities → membership episodes → invitation/division/audit/cleanup records. Never acquire an existing Project lock afterward.
+
+**Account-only operations:** Account → account-specific recovery, verification, email-identity, rate-limit, account-audit and cleanup records. Never acquire Project or Organization locks afterward.
+
+**New project creation:** no existing project row is lockable. Independent creation starts with Account. Organization-owned creation starts with Organization → Accounts → organization-member rows, then inserts Project/initial Leader atomically. Do not expose it until all tenant authorization paths are enabled.
+
+Use `FOR UPDATE` for lifecycle/membership/Leader/Task rows being changed; `FOR SHARE` for stable authorization checks. Account lifecycle updates must conflict with the account share/update locks held by project operations. Foreign-key `FOR KEY SHARE`, implicit `FOR NO KEY UPDATE`, unique-index waits, ORM flush/autoflush and deferred triggers must be included in implementation review; none substitutes for explicit authorization locks. Acquire explicit locks before ORM flush. Do not hide cross-table lock acquisition in triggers.
+
+## 26. Existing-service retrofit inventory
+
+Phase 2 must retrofit these actual paths before activating holds or version enforcement:
+
+| Existing path | Required retrofit |
+|---|---|
+| Registration/login/current-user (`routes.py`, `dependencies.py`, `security.py`) | Explicit account verification state, versioned principal, claim flow, locked credential/version recheck. |
+| `list_projects_for_user`, `get_project_for_member` | Filter account state, user epoch, membership episode and later tenant generation; history cannot authorize. |
+| `update_project`, `archive_project` | Project-first lock; account/token recheck; current Leader account eligibility and governance freeze. |
+| `add_project_member`, role change, removal, leadership transfer | Project-first; sorted actor/target accounts; validate epochs/roles; close stale current episode before fresh grant; preserve partial unique constraint. |
+| Milestone create/update/archive | Project-first; check actor/current Leader account; freeze check. |
+| Task create/update/reassign/reopen | Project-first; lock actor/assignee accounts sorted, membership episodes, Task/Milestone; preserve completed-task responsibility and reopen semantics. |
+| Evidence authorize/create | Keep staging outside row locks; final Project-first transaction checks account/version/epoch/tenant/assignment. |
+| Review creation | Project-first; account/version, tenant and project membership, submission lock; preserve unique final review and immutable record. |
+| Project/task/evidence/review reads and queues | Apply complete account/epoch/tenant predicates and share locks through materialization. |
+| Evidence download | Apply predicates through verified file-open before releasing DB locks; already-open stream may finish. |
+
+Task reopening retains current Stage 3 status rules and milestone reopening transaction. Completed tasks remain assigned until explicitly reassigned in active projects and are included in normal responsibility checks. Archived project task assignments are historical. No review automatically changes task or milestone state.
+
+## 27. High-risk concurrency sequences
+
+| Race | Required order and result |
+|---|---|
+| Global hold vs project mutation | Project → current Leader/actor/target Accounts. Hold is Account-only. Mutation commits first or resumes after hold and rejects. Hold never waits on Project. |
+| Hold vs leadership transfer | Transfer locks Project, then sorted Accounts/memberships. If hold wins, ordinary transfer rejects; controlled command can only use recorded eligible nominee. |
+| Hold vs ownership transfer | Transfer locks Organization then sorted owner/target Accounts. Account-only hold never requests Organization. Recheck both after locking. |
+| Hold vs task assignment | Project → sorted Accounts → memberships → Task. Hold wins and assignment rejects, or assignment commits and normal deactivation sees responsibility. |
+| Tenant offboard vs project write | Project write takes Project then Organization/share and member-generation locks. Offboard takes Organization/account/member and commits fence without Project. Either prior write commits before fence, or later write sees revoked generation. |
+| Offboard/rejoin/cleanup | Offboard increments tenant generation; rejoin creates another generation. Cleanup targets only recorded old generation. |
+| Anonymization vs invitation acceptance | Acceptance takes Organization → Account → email identity → Invitation. Anonymization takes Account → email identity and no Organization. Winner is rechecked after locks; anonymization cannot cycle with acceptance. |
+| Email change vs acceptance | Same Account/email identity serialization; old-generation invitation fails after change. |
+| Concurrent generation initialization | Unique keyed identity row plus `INSERT ON CONFLICT DO NOTHING`, then locked read. All contenders use the persisted winning generation. |
+| Recovery token redemption | Account → token rows; one transaction consumes; concurrent loser sees consumed state. |
+
+Use real PostgreSQL separate sessions, bounded barriers/events, lock observation where needed, propagated worker errors and reliable cleanup. Do not use arbitrary sleeps as primary synchronization.
+
+## 28. Proposed API and command contracts
+
+These are future contracts, not implemented routes.
+
+| Operation | Purpose/request/response | Authorization, transaction, audit and errors |
+|---|---|---|
+| Recovery request | `POST /api/v1/auth/recovery-requests`, `{email}` → same generic `202` body for all account states | Public, rate-limited, non-enumerating; eligible active verified accounts only receive delivery. No account-existence detail. |
+| Recovery redemption | `POST /api/v1/auth/recovery-redemptions`, `{token,new_password}` → `204` | Account → token; one-use reset, auth-version increment, token revocation and audit atomic. Invalid/expired tokens receive generic failure. |
+| New-account claim | `POST /api/v1/auth/email-claims`, `{token,new_password}` → `204` | Purpose and recipient generation bound; atomically replaces pending password, verifies mailbox and audits. No protected history before claim. |
+| Email change | `POST /api/v1/auth/email-change-requests` and `/email-change-confirmations`; request/confirm token → safe verification state, `202`/`204` | Authenticated verified account; proof at new mailbox, account+email generation lock, increment auth version, audit, invalidate old-address invitations. |
+| Password change | `PATCH /api/v1/auth/password`, `{current_password,new_password}` → `204` | Authenticated; expensive hashing outside locks, account credential/version recheck and audit in transaction. |
+| Deactivation | `POST /api/v1/account/deactivation`, `{confirmation}` → safe account state/operation ID, `202` or `409` | Account-only; recheck responsibility; increment auth version/global epoch; mandatory audit. Reject unresolved ordinary responsibilities. |
+| Reactivation | `POST /api/v1/account/reactivation`, `{identity_proof}` → safe account state, `204` or `409` | Restricted verified recovery procedure; increment auth version/global epoch; preserve ended episodes; anonymized account rejected. |
+| Anonymization | `POST /api/v1/account/anonymization`, `{confirmation,reason_code}` → cleanup operation ID, `202` or `409` | Account-only; responsibility recheck, credential/token/email-generation revocation, persistent cleanup and audit; no organization/project lock. |
+| Organization creation/settings | `POST /api/v1/organizations`, or `PATCH /api/v1/organizations/{id}` with allowlisted metadata → safe organization metadata, `201`/`200` | Authenticated eligible creator/owner; atomic initial owner and audit. Owner/admin settings scope; org-first locks. |
+| Organization membership/ownership | Scoped membership role/suspension and ownership-transfer routes → safe episode/operation result, `200`/`201`/`409` | Owner-only ownership/admin elevation; admins only ordinary-member scope; no project access grant. Org-first locks and same-transaction audit. |
+| Invitation create/resend/cancel/accept | Org-scoped request `{email,member_role}`; authenticated accept `{token}` → safe invitation/membership state, `201`/`200`/`204` | Recipient and email generation bound; Organization → Account → identity → Invitation; one use; no project membership. Generic invalid/cancelled/expired result. |
+| Offboarding/status/retry | Offboard target membership/reason; `GET` operation status; authorized retry command → operation ID/state, `202`/`200`/`409` | Owner/admin within scope; immediate generation fence and audit; bounded idempotent cleanup. Retry allowed only to authorized operator with safe failure status. |
+| Organization restore/archive | `POST /api/v1/organizations/{id}/restore` or `/archive`, `{reason_code}` → state/event ID, `200`/`409` | Owner-only normal workflow; archive terminal and responsibility-safe; restoration only from suspended. Org-first, audit atomic. |
+| Platform command `account-hold` / `account-restore` | Target UUID, global/tenant scope, action, case ID, expected state/version → operation state only | Controlled host, strong authentication, append-only audit, no project data. Urgent hold may be single-operator with mandatory second-person review; restore requires dual approval. |
+| Platform command `independent-project-emergency-transfer` | Project UUID, recorded eligible nominee, case ID and dual approval → operation state only | Project-first; nominated current eligible Student only; rejects absent/ineligible nominee; no arbitrary successor or private-content access. |
+
+Standard errors: unauthenticated/inactive/held `401`; hidden tenant resource `404`; authenticated disallowed action `403`; invalid state/duplicate `409`; schema invalid `422`; source throttling `429`. Recovery issuance remains generic `202`.
+
+## 29. Account, platform and organization audit
+
+Phase 2 account/platform audit foundations precede account lifecycle and hold mutations. Phase 3 organization append-only audit foundations precede organization mutations. Business change and mandatory audit event commit or roll back together.
+
+Events retain actor/target UUID, event type, UTC timestamp, correlation/case ID and allowlisted safe metadata. Never store passwords, raw tokens, integration credentials, private evidence contents or unnecessary personal data. Security events are restricted to the affected user or authorized security operator; organization audit is scoped to owners/authorized administrators and a member’s own membership events. Immutable triggers reject update/delete/truncate. An audit insertion failure aborts the associated mutation.
+
+## 30. Rate limits, anonymization and retention
+
+Initial configurable limits: 3 recovery sends per canonical identifier/hour; source 10/minute and 30/hour; redemption 5 failed attempts/source/15 minutes and 20/hour; invitation creation 10/actor/org/hour and 30/source/hour; acceptance 10/source/minute and 30/hour. Tune operationally without permanent target-account lockout. Use keyed digests and fixed windows with bounded cleanup; never store raw email/IP in rate-limit keys.
+
+Anonymization disables the account, replaces email with a unique synthetic non-deliverable address, replaces password hash with an unusable random credential, clears verification state, increments auth/membership epochs, revokes account tokens and advances prior email generation. It retains UUIDs and immutable history. Invitation cleanup is separate and generation-scoped. Potential residual identification remains in evidence text/files, filenames, review feedback, project/task content and historical metadata. Retention/legal policy requires separate assessment; do not claim legal compliance.
+
+## 31. Migration, compatibility, deployment and rollback
+
+Use additive migrations after `0008_evidence_reviews`; do not rewrite applied migrations or reset databases. Backfill legacy projects academic/null and legacy email state as unverified/manual-review where applicable. Preserve all identifiers, membership/task/evidence/review history and storage identity pairing. Composite tenant FKs, checks, partial unique indexes and append-only triggers must be migration-tested. Downgrade refuses when meaningful lifecycle, epoch, audit or tenant history would be lost.
+
+Before activating security semantics, drain incompatible workers, perform additive migration/backfill checks, provision operators, verify audit capability and retrofit all protected reads/writes. New workers must check a minimum application security protocol/schema capability and fail closed. Set the activation gate only after the complete retrofit and independent verification. Existing incompatible workers must be stopped and prevented from reconnecting; key rotation is not sufficient to make them authorization-compatible.
+
+Prefer forward fixes. Roll back only to a separately verified build that enforces all persisted security state. Never lower protocol state or reset epochs/versions. Rotate signing keys when token compatibility requires it and require fresh login; this does not authorize incompatible old code. If no compatible rollback exists, keep traffic gated and remediate forward.
+
+## 32. Eight-phase Stage 5A roadmap
+
+1. **Architecture and policy:** this document, permissions, epochs, emergency rules, lock graph, privacy and acceptance gates.
+2. **Organization-independent account lifecycle:** explicit email states, recovery/claim, auth version/global epoch, account/platform audit, normal responsibility safeguards, global holds and independent-project recovery. No organization features.
+3. **Organization data and audit foundations:** additive org/member/division/invitation/cleanup schemas, organization audit protections, project type/nullable organization fields. No exposed mutation before audit exists.
+4. **Organization services and tenant authorization:** organization membership/ownership services and complete tenant guard across every project/evidence path. Organization project access remains gated until all paths are protected.
+5. **Departments, teams and invitation foundations:** historical division associations and secure invitation flows; delivery/onboarding production-gated.
+6. **Organization project integration and lifecycle completion:** org projects, owner/Leader succession, tenant emergency holds, offboarding, organization-dependent deactivation/anonymization and audit.
+7. **Integrated API/security/migration/concurrency verification:** lifecycle, invitations, all access paths, migration and PostgreSQL races together.
+8. **Independent acceptance and closure:** remediate, document, verify and use the approved Git workflow.
+
+Phase boundaries may be refined only without weakening approved requirements. Security-critical prerequisites are delivered before dependent use, not deferred automatically to Stage 9.
+
+## 33. Phase 2 implementation subphases
+
+Phase 2 requires its own explicit implementation authorization. Proposed subphases:
+
+1. Add account state, auth version, global membership epoch, explicit email-verification state, account/platform audit and compatibility gate; backfill legacy states without inventing verification.
+2. Retrofit authentication principal, login/reset concurrency, startup gate and every protected existing read/write path. No lifecycle behavior activates yet.
+3. Add recovery/claim/email-change token handling, protected rate limits and test-only delivery capture. Production delivery remains disabled.
+4. Add restricted operator registry/command, dual-approval provisions, global hold/restore, append-only security events and independent-project successor/transfer safeguards.
+5. Add normal deactivation/reactivation/anonymization, responsibility checks, epochs and persistent cleanup; account-only transaction stays account-only.
+6. Require independent-project successor designation where available; absence never blocks emergency revocation, but causes a documented governance freeze pending verified restoration or separately approved recovery.
+7. Run migration, focused/full regressions, real PostgreSQL concurrency verification, compatible-worker activation drills and independent review before enabling security state.
+
+Anticipated files require a separate authorized plan; no files or migrations are created by this architecture document.
+
+## 34. Phase-specific acceptance tests
+
+**Phase 2:** auth claim validation; legacy/new email states; pre-registration claim resets pending password; legacy historical manual-resolution path; recovery generic response/rates/single-use; login/reset races; account deactivation vs project creation/membership/leadership/assignment; global epoch stale access; current-Leader eligibility/governance freeze; independent hold/restore/nominee transfer; compatibility gate and audit failure rollback. No organization-generation or invitation tests are assigned to this phase.
+
+**Phase 3:** additive migration/backfill, owner/membership/division/audit constraints, unique owner, membership generations, project tenant FKs, safe downgrade refusal, history preservation.
+
+**Phase 4:** organization/project role separation, cross-tenant isolation, every read/write path, organization project activation gate, project lock order and admin denied private evidence.
+
+**Phase 5:** email-generation invitation binding, verified/unverified cases, expiry/resend/cancel/delivery failure, concurrent acceptance, role validation and division continuity.
+
+**Phase 6:** generation fence before cleanup, rejoin-before-cleanup, safe retry, owner/Leader responsibility, organization suspension/archive read/write matrix, tenant emergency holds/transfers, immutable history.
+
+**Phase 7:** integrated multi-session races, account/tenant generations, project creation/offboarding, evidence/download/review authorization, archived/suspended semantics, migrations, timeouts and all Stage 1–5 regressions. Use the fail-closed dedicated DB guard, real PostgreSQL sessions, bounded deterministic synchronization and sequential suites.
+
+**Phase 8:** independent acceptance, remediation, documentation and approved Git workflow. No phase may weaken earlier accepted tests.
+
+## 35. Activation gates and exclusions
+
+Global holds activate only after complete account/version/epoch enforcement across protected paths, audit foundations, operator bootstrap and compatibility checks. Independent-project emergency transfer is available only through controlled commands and a verified eligible nominee; no nominee means revocation plus freeze, not denial of emergency revocation. Organization onboarding remains disabled until lifecycle, tenant, audit, invitation, offboarding and concurrency acceptance is complete.
+
+Explicit exclusions: no Phase 2 implementation authorization here; no public superuser API, impersonation, arbitrary successor selection, RLS, worker framework, email provider, corporate-specific permission system, project ownership transfers, frontend workflows, advanced enterprise features or unrelated functionality.
+
+## 36. Security and availability limitations
+
+Emergency revocation prioritizes access denial over project availability. A held sole Leader with no eligible successor leaves the project frozen. A held sole owner blocks owner-only organization governance. Verified restoration or separately approved auditable recovery is required; operators do not receive private project access. This is an explicit operational availability limitation, not an invitation to auto-appoint successors.
+
+## 37. Documentation and implementation status
+
+This architecture is accepted for documentation and is awaiting independent documentation acceptance. Stage 5A Phase 2 implementation has not started. Recorded Stage 1–5 verification, database revision and user-confirmed CI are not new verification results from this document.
