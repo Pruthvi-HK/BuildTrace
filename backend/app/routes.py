@@ -24,6 +24,10 @@ from backend.app.evidence_db import (
 from backend.app.evidence_storage_admin import get_database_storage_identity
 from backend.app.models import EvidenceScanStatus, Membership, TaskPriority, TaskStatus, User
 from backend.app.schemas import (
+    EvidenceReviewCreate,
+    EvidenceReviewCreatedRead,
+    EvidenceReviewHistoryRead,
+    EvidenceReviewQueuePage,
     EvidenceSubmissionPage,
     EvidenceSubmissionRead,
     LeadershipTransferRead,
@@ -59,11 +63,13 @@ from backend.app.services import (
     archive_project,
     authorize_evidence_submission,
     change_member_role,
+    create_evidence_review,
     create_evidence_submission,
     create_milestone,
     create_project_with_leader,
     create_task,
     get_evidence_download,
+    get_evidence_review_history,
     get_evidence_submission,
     get_project_for_member,
     get_project_milestone,
@@ -71,6 +77,7 @@ from backend.app.services import (
     list_active_project_members,
     list_evidence_submissions,
     list_membership_history,
+    list_pending_evidence_reviews,
     list_project_milestones,
     list_project_tasks,
     list_projects_for_user,
@@ -770,6 +777,73 @@ def get_evidence_submission_route(
 ) -> EvidenceSubmissionRead:
     try:
         return get_evidence_submission(session, project_id, user.id, submission_id)
+    except DBAPIError as exc:
+        _raise_retryable_evidence_timeout(session, exc)
+        raise
+
+
+@router.post(
+    "/projects/{project_id}/submissions/{submission_id}/reviews",
+    response_model=EvidenceReviewCreatedRead,
+    status_code=status.HTTP_201_CREATED,
+)
+def create_evidence_review_route(
+    project_id: UUID,
+    submission_id: UUID,
+    data: EvidenceReviewCreate,
+    user: Annotated[User, Depends(get_evidence_user)],
+    session: SessionDep,
+) -> EvidenceReviewCreatedRead:
+    try:
+        review = create_evidence_review(session, user.id, project_id, submission_id, data)
+        # The service returns a materialized schema snapshot after commit. Derive
+        # the response projection from that snapshot without another query.
+        return EvidenceReviewCreatedRead(
+            **review.model_dump(), review_status=review.decision
+        )
+    except DBAPIError as exc:
+        _raise_retryable_evidence_timeout(session, exc)
+        raise
+
+
+@router.get(
+    "/projects/{project_id}/submissions/{submission_id}/reviews",
+    response_model=EvidenceReviewHistoryRead,
+)
+def get_evidence_review_history_route(
+    project_id: UUID,
+    submission_id: UUID,
+    user: Annotated[User, Depends(get_evidence_user)],
+    session: SessionDep,
+) -> EvidenceReviewHistoryRead:
+    try:
+        return get_evidence_review_history(session, project_id, user.id, submission_id)
+    except DBAPIError as exc:
+        _raise_retryable_evidence_timeout(session, exc)
+        raise
+
+
+@router.get(
+    "/projects/{project_id}/review-queue",
+    response_model=EvidenceReviewQueuePage,
+)
+def get_project_review_queue(
+    project_id: UUID,
+    user: Annotated[User, Depends(get_evidence_user)],
+    session: SessionDep,
+    task_id: UUID | None = None,
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> EvidenceReviewQueuePage:
+    try:
+        return list_pending_evidence_reviews(
+            session,
+            project_id,
+            user.id,
+            task_id=task_id,
+            limit=limit,
+            offset=offset,
+        )
     except DBAPIError as exc:
         _raise_retryable_evidence_timeout(session, exc)
         raise

@@ -319,6 +319,12 @@ class EvidenceReviewRead(SQLModel):
     created_at: datetime
 
 
+class EvidenceReviewCreatedRead(EvidenceReviewRead):
+    """Review creation response with its derived final evidence status."""
+
+    review_status: EvidenceReviewDecision
+
+
 class EvidenceReviewHistoryRead(SQLModel):
     submission_id: UUID
     items: list[EvidenceReviewRead]
