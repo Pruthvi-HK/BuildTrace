@@ -13,6 +13,7 @@ import pytest
 from fastapi.testclient import TestClient
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import event, text, update
+from sqlalchemy.exc import OperationalError
 from sqlmodel import Session, select
 from starlette.requests import ClientDisconnect, Request
 
@@ -38,8 +39,8 @@ from backend.app.schemas import ProjectCreate, TaskUpdate
 from backend.app.security import create_access_token
 from backend.app.services import (
     EvidenceUnavailableError,
-    NotFoundError,
     ServiceError,
+    UnauthorizedError,
     add_project_member,
     archive_project,
     authorize_evidence_submission,
@@ -223,6 +224,101 @@ def test_submission_download_and_task_status_are_unchanged(session, tmp_path, mo
     assert download.headers["x-content-type-options"] == "nosniff"
     assert download.headers["cache-control"] == "private, no-store"
     assert "attachment;" in download.headers["content-disposition"]
+
+
+def _create_downloadable_attachment(
+    session, tmp_path, monkeypatch, *, raise_server_exceptions=True
+):
+    _leader, student, _successor, mentor, project, task = _setup(session)
+    root = tmp_path / "private-download-failure"
+    storage = _test_storage(session, root)
+    monkeypatch.setattr(routes, "get_settings", lambda: _settings(root))
+    monkeypatch.setattr(routes, "get_private_evidence_storage", lambda _root, _identity: storage)
+    client = _client(session, raise_server_exceptions=raise_server_exceptions)
+    submitted = client.post(
+        f"/api/v1/projects/{project.id}/tasks/{task.id}/submissions",
+        headers=_auth(student),
+        files=_multipart("authorized download", b"private bytes"),
+    )
+    assert submitted.status_code == 201, submitted.text
+    return client, mentor, project.id, submitted.json(), storage
+
+
+def test_download_closes_real_handle_when_post_open_rollback_fails(
+    session, tmp_path, monkeypatch
+):
+    client, mentor, project_id, submission, storage = _create_downloadable_attachment(
+        session, tmp_path, monkeypatch, raise_server_exceptions=False
+    )
+    actual_open = storage.open_object
+    opened_handles = []
+    failure_injected = False
+
+    def observe_open(storage_key):
+        handle = actual_open(storage_key)
+        opened_handles.append(handle)
+        return handle
+
+    original_rollback = Session.rollback
+
+    def fail_once_after_open(request_session):
+        nonlocal failure_injected
+        if opened_handles and not failure_injected:
+            failure_injected = True
+            raise OperationalError(
+                "controlled post-open rollback failure", {}, RuntimeError("connection lost")
+            )
+        return original_rollback(request_session)
+
+    monkeypatch.setattr(storage, "open_object", observe_open)
+    monkeypatch.setattr(Session, "rollback", fail_once_after_open)
+
+    response = client.get(
+        f"/api/v1/projects/{project_id}/submissions/{submission['id']}"
+        f"/files/{submission['files'][0]['id']}/download",
+        headers=_auth(mentor),
+    )
+
+    assert failure_injected
+    assert len(opened_handles) == 1
+    assert opened_handles[0].closed
+    assert response.status_code == 500
+    assert response.json() == {"detail": "The request could not be completed"}
+    assert b"private bytes" not in response.content
+    assert str(tmp_path) not in response.text
+
+
+def test_download_closes_real_handle_when_streaming_response_construction_fails(
+    session, tmp_path, monkeypatch
+):
+    client, mentor, project_id, submission, storage = _create_downloadable_attachment(
+        session, tmp_path, monkeypatch, raise_server_exceptions=False
+    )
+    actual_open = storage.open_object
+    opened_handles = []
+
+    def observe_open(storage_key):
+        handle = actual_open(storage_key)
+        opened_handles.append(handle)
+        return handle
+
+    def fail_response_construction(*_args, **_kwargs):
+        raise RuntimeError("controlled response construction failure")
+
+    monkeypatch.setattr(storage, "open_object", observe_open)
+    monkeypatch.setattr(routes, "StreamingResponse", fail_response_construction)
+
+    response = client.get(
+        f"/api/v1/projects/{project_id}/submissions/{submission['id']}"
+        f"/files/{submission['files'][0]['id']}/download",
+        headers=_auth(mentor),
+    )
+
+    assert len(opened_handles) == 1
+    assert opened_handles[0].closed
+    assert response.status_code == 500
+    assert b"private bytes" not in response.content
+    assert str(tmp_path) not in response.text
 
 
 def test_completed_task_text_only_submission_and_mentor_read_only(
@@ -1455,7 +1551,7 @@ def test_account_deactivation_winning_race_denies_evidence_reads(
             with Session(test_engine) as read_session:
                 try:
                     read_operation(read_session)
-                except NotFoundError:
+                except UnauthorizedError:
                     return "denied"
                 return "allowed"
 

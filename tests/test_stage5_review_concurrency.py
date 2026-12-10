@@ -664,13 +664,13 @@ def test_review_and_archive_observe_both_forced_project_lock_orders(
     original_archive = routes.archive_project
     original_create_review = routes.create_evidence_review
 
-    def observed_lock_project(request_session, requested_project_id):
+    def observed_lock_project(request_session, requested_project_id, *args, **kwargs):
         kind = getattr(operation_local, "kind", None)
         if requested_project_id == project_id and kind in pids:
             with state_lock:
                 pids[kind] = _postgres_backend_pid(request_session)
             attempted[kind].set()
-        result = original_lock_project(request_session, requested_project_id)
+        result = original_lock_project(request_session, requested_project_id, *args, **kwargs)
         if requested_project_id == project_id and kind in acquired:
             acquired[kind].set()
             if kind == first_operation and not permit_first.wait(timeout=10):

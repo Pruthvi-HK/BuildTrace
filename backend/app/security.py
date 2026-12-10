@@ -1,3 +1,4 @@
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
@@ -7,6 +8,20 @@ from pwdlib import PasswordHash
 from backend.app.config import get_settings
 
 password_hash = PasswordHash.recommended()
+_MAX_AUTH_VERSION = 2**63 - 1
+
+
+@dataclass(frozen=True, slots=True)
+class AuthenticatedPrincipal:
+    """Immutable identity and credential version captured from a validated JWT."""
+
+    user_id: UUID
+    auth_version: int
+
+    @property
+    def id(self) -> UUID:
+        """Compatibility for existing route code while it is migrated to user_id."""
+        return self.user_id
 
 
 def hash_password(password: str) -> str:
@@ -17,14 +32,28 @@ def verify_password(password: str, encoded: str) -> bool:
     return password_hash.verify(password, encoded)
 
 
-def create_access_token(user_id: UUID) -> str:
+def create_access_token(user_id: UUID, auth_version: int = 1) -> str:
+    if type(auth_version) is not int or not 1 <= auth_version <= _MAX_AUTH_VERSION:
+        raise ValueError("Invalid authentication version")
     settings = get_settings()
     expires = datetime.now(UTC) + timedelta(minutes=settings.access_token_minutes)
     return jwt.encode(
-        {"sub": str(user_id), "exp": expires}, settings.jwt_secret, algorithm="HS256"
+        {"sub": str(user_id), "auth_version": auth_version, "exp": expires},
+        settings.jwt_secret,
+        algorithm="HS256",
     )
 
 
-def decode_access_token(token: str) -> UUID:
+def decode_access_token(token: str) -> AuthenticatedPrincipal:
     payload = jwt.decode(token, get_settings().jwt_secret, algorithms=["HS256"])
-    return UUID(payload["sub"])
+    raw_user_id = payload.get("sub")
+    raw_version = payload.get("auth_version")
+    if not isinstance(raw_user_id, str):
+        raise jwt.InvalidTokenError("Invalid subject")
+    if type(raw_version) is not int or not 1 <= raw_version <= _MAX_AUTH_VERSION:
+        raise jwt.InvalidTokenError("Invalid authentication version")
+    try:
+        user_id = UUID(raw_user_id)
+    except (ValueError, TypeError, AttributeError):
+        raise jwt.InvalidTokenError("Invalid subject") from None
+    return AuthenticatedPrincipal(user_id=user_id, auth_version=raw_version)

@@ -1,5 +1,6 @@
 import asyncio
 import contextvars
+import sys
 from datetime import date
 from typing import Annotated
 from urllib.parse import quote
@@ -14,6 +15,7 @@ from sqlmodel import select
 from starlette.datastructures import UploadFile
 from starlette.formparsers import MultiPartException, MultiPartParser
 
+from backend.app.authorization import require_account_eligible
 from backend.app.config import get_settings
 from backend.app.dependencies import CurrentUser, SessionDep, get_current_user, oauth2_scheme
 from backend.app.evidence_db import (
@@ -54,7 +56,12 @@ from backend.app.schemas import (
     UserCreate,
     UserRead,
 )
-from backend.app.security import create_access_token, hash_password, verify_password
+from backend.app.security import (
+    AuthenticatedPrincipal,
+    create_access_token,
+    hash_password,
+    verify_password,
+)
 from backend.app.services import (
     DuplicateEmailError,
     ServiceError,
@@ -107,7 +114,7 @@ router = APIRouter(prefix="/api/v1")
 
 def get_evidence_user(
     token: Annotated[str, Depends(oauth2_scheme)], session: SessionDep
-) -> User:
+) -> AuthenticatedPrincipal:
     """Apply evidence-local database deadlines before account authorization reads."""
     try:
         configure_evidence_transaction(session)
@@ -278,38 +285,59 @@ def register(data: UserCreate, session: SessionDep) -> User:
 def login(
     form: Annotated[OAuth2PasswordRequestForm, Depends()], session: SessionDep
 ) -> TokenResponse:
-    user = session.exec(select(User).where(User.email == form.username.lower())).first()
-    if user is None or not user.is_active or not verify_password(form.password, user.password_hash):
+    snapshot = session.exec(
+        select(User.id, User.password_hash, User.auth_version).where(
+            User.email == form.username.lower()
+        )
+    ).first()
+    session.rollback()
+    if snapshot is None:
         raise HTTPException(status_code=401, detail="Email or password is incorrect")
-    return TokenResponse(access_token=create_access_token(user.id))
+    user_id, password_hash_snapshot, auth_version_snapshot = snapshot
+    if not verify_password(form.password, password_hash_snapshot):
+        raise HTTPException(status_code=401, detail="Email or password is incorrect")
+    try:
+        user = require_account_eligible(session, user_id)
+        if (
+            user.password_hash != password_hash_snapshot
+            or user.auth_version != auth_version_snapshot
+        ):
+            session.rollback()
+            raise HTTPException(status_code=401, detail="Email or password is incorrect")
+        token = create_access_token(user.id, user.auth_version)
+        session.commit()
+    except Exception as exc:
+        from backend.app.authorization import AccountAuthorizationFailure
+
+        session.rollback()
+        if isinstance(exc, AccountAuthorizationFailure):
+            raise HTTPException(status_code=401, detail="Email or password is incorrect") from None
+        raise
+    return TokenResponse(access_token=token)
 
 
 @router.get("/auth/me", response_model=UserRead)
-def me(user: CurrentUser) -> User:
-    return user
+def me(user: CurrentUser, session: SessionDep) -> UserRead:
+    authorized = require_account_eligible(session, user.user_id, principal=user)
+    response = UserRead.model_validate(authorized)
+    session.rollback()
+    return response
 
 
 @router.post("/projects", response_model=ProjectRead, status_code=status.HTTP_201_CREATED)
 def create_project(data: ProjectCreate, user: CurrentUser, session: SessionDep) -> ProjectRead:
     project, membership = create_project_with_leader(session, user, data)
-    return ProjectRead(
-        **project.model_dump(), current_membership_id=membership.id
-    )
+    return ProjectRead(**project.model_dump(), current_membership_id=membership.id)
 
 
 @router.get("/projects", response_model=list[ProjectRead])
 def get_projects(user: CurrentUser, session: SessionDep) -> list[ProjectRead]:
     projects = list_projects_for_user(session, user.id)
+    membership_ids = session.info.get("authorized_project_memberships", {})
     return [
         ProjectRead(
             **project.model_dump(),
-            current_membership_id=session.exec(
-                select(Membership.id).where(
-                    Membership.project_id == project.id,
-                    Membership.user_id == user.id,
-                    Membership.left_at.is_(None),
-                )
-            ).first(),
+            current_membership_id=membership_ids[project.id],
         )
         for project in projects
     ]
@@ -330,9 +358,7 @@ def update_project_detail(
 
 
 @router.post("/projects/{project_id}/archive", response_model=ProjectRead)
-def archive_project_route(
-    project_id: UUID, user: CurrentUser, session: SessionDep
-) -> ProjectRead:
+def archive_project_route(project_id: UUID, user: CurrentUser, session: SessionDep) -> ProjectRead:
     project = archive_project(session, user.id, project_id)
     membership = session.exec(
         select(Membership).where(
@@ -389,15 +415,11 @@ def get_project_membership_history(
 def add_project_member_route(
     project_id: UUID, data: MembershipCreate, user: CurrentUser, session: SessionDep
 ) -> MembershipRead:
-    membership = add_project_member(
-        session, user.id, project_id, data.user_id, data.role
-    )
+    membership = add_project_member(session, user.id, project_id, data.user_id, data.role)
     return _membership_read(membership)
 
 
-@router.patch(
-    "/projects/{project_id}/members/{user_id}/role", response_model=MembershipRead
-)
+@router.patch("/projects/{project_id}/members/{user_id}/role", response_model=MembershipRead)
 def change_project_member_role(
     project_id: UUID,
     user_id: UUID,
@@ -409,9 +431,7 @@ def change_project_member_role(
     return _membership_read(membership)
 
 
-@router.delete(
-    "/projects/{project_id}/members/{user_id}", status_code=status.HTTP_204_NO_CONTENT
-)
+@router.delete("/projects/{project_id}/members/{user_id}", status_code=status.HTTP_204_NO_CONTENT)
 def remove_project_member_route(
     project_id: UUID, user_id: UUID, user: CurrentUser, session: SessionDep
 ) -> Response:
@@ -419,9 +439,7 @@ def remove_project_member_route(
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
-@router.post(
-    "/projects/{project_id}/leadership-transfer", response_model=LeadershipTransferRead
-)
+@router.post("/projects/{project_id}/leadership-transfer", response_model=LeadershipTransferRead)
 def transfer_project_leadership_route(
     project_id: UUID,
     data: LeadershipTransferRequest,
@@ -448,27 +466,21 @@ def create_project_milestone(
     return create_milestone(session, user.id, project_id, data)
 
 
-@router.get(
-    "/projects/{project_id}/milestones", response_model=list[MilestoneRead]
-)
+@router.get("/projects/{project_id}/milestones", response_model=list[MilestoneRead])
 def get_project_milestones(
     project_id: UUID, user: CurrentUser, session: SessionDep
 ) -> list[MilestoneRead]:
     return list_project_milestones(session, project_id, user.id)
 
 
-@router.get(
-    "/projects/{project_id}/milestones/{milestone_id}", response_model=MilestoneRead
-)
+@router.get("/projects/{project_id}/milestones/{milestone_id}", response_model=MilestoneRead)
 def get_project_milestone_route(
     project_id: UUID, milestone_id: UUID, user: CurrentUser, session: SessionDep
 ) -> MilestoneRead:
     return get_project_milestone(session, project_id, user.id, milestone_id)
 
 
-@router.patch(
-    "/projects/{project_id}/milestones/{milestone_id}", response_model=MilestoneRead
-)
+@router.patch("/projects/{project_id}/milestones/{milestone_id}", response_model=MilestoneRead)
 def update_project_milestone(
     project_id: UUID,
     milestone_id: UUID,
@@ -539,18 +551,14 @@ def get_project_tasks(
     return TaskPage(items=tasks, total=total, limit=limit, offset=offset)
 
 
-@router.get(
-    "/projects/{project_id}/tasks/{task_id}", response_model=TaskRead
-)
+@router.get("/projects/{project_id}/tasks/{task_id}", response_model=TaskRead)
 def get_project_task_route(
     project_id: UUID, task_id: UUID, user: CurrentUser, session: SessionDep
 ) -> TaskRead:
     return get_project_task(session, project_id, user.id, task_id)
 
 
-@router.patch(
-    "/projects/{project_id}/tasks/{task_id}", response_model=TaskRead
-)
+@router.patch("/projects/{project_id}/tasks/{task_id}", response_model=TaskRead)
 def update_project_task(
     project_id: UUID,
     task_id: UUID,
@@ -576,9 +584,7 @@ def get_project_task_activity(
     activities, total = list_task_activity(
         session, project_id, user.id, task_id, limit=limit, offset=offset
     )
-    return TaskActivityPage(
-        items=activities, total=total, limit=limit, offset=offset
-    )
+    return TaskActivityPage(items=activities, total=total, limit=limit, offset=offset)
 
 
 @router.post(
@@ -590,7 +596,7 @@ async def submit_task_evidence(
     project_id: UUID,
     task_id: UUID,
     request: Request,
-    user: Annotated[User, Depends(get_evidence_user)],
+    user: Annotated[AuthenticatedPrincipal, Depends(get_evidence_user)],
     session: SessionDep,
 ) -> EvidenceSubmissionRead:
     settings = get_settings()
@@ -746,7 +752,7 @@ async def submit_task_evidence(
 def get_task_evidence_submissions(
     project_id: UUID,
     task_id: UUID,
-    user: Annotated[User, Depends(get_evidence_user)],
+    user: Annotated[AuthenticatedPrincipal, Depends(get_evidence_user)],
     session: SessionDep,
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
     offset: Annotated[int, Query(ge=0)] = 0,
@@ -772,7 +778,7 @@ def get_task_evidence_submissions(
 def get_evidence_submission_route(
     project_id: UUID,
     submission_id: UUID,
-    user: Annotated[User, Depends(get_evidence_user)],
+    user: Annotated[AuthenticatedPrincipal, Depends(get_evidence_user)],
     session: SessionDep,
 ) -> EvidenceSubmissionRead:
     try:
@@ -791,16 +797,14 @@ def create_evidence_review_route(
     project_id: UUID,
     submission_id: UUID,
     data: EvidenceReviewCreate,
-    user: Annotated[User, Depends(get_evidence_user)],
+    user: Annotated[AuthenticatedPrincipal, Depends(get_evidence_user)],
     session: SessionDep,
 ) -> EvidenceReviewCreatedRead:
     try:
         review = create_evidence_review(session, user.id, project_id, submission_id, data)
         # The service returns a materialized schema snapshot after commit. Derive
         # the response projection from that snapshot without another query.
-        return EvidenceReviewCreatedRead(
-            **review.model_dump(), review_status=review.decision
-        )
+        return EvidenceReviewCreatedRead(**review.model_dump(), review_status=review.decision)
     except DBAPIError as exc:
         _raise_retryable_evidence_timeout(session, exc)
         raise
@@ -813,7 +817,7 @@ def create_evidence_review_route(
 def get_evidence_review_history_route(
     project_id: UUID,
     submission_id: UUID,
-    user: Annotated[User, Depends(get_evidence_user)],
+    user: Annotated[AuthenticatedPrincipal, Depends(get_evidence_user)],
     session: SessionDep,
 ) -> EvidenceReviewHistoryRead:
     try:
@@ -829,7 +833,7 @@ def get_evidence_review_history_route(
 )
 def get_project_review_queue(
     project_id: UUID,
-    user: Annotated[User, Depends(get_evidence_user)],
+    user: Annotated[AuthenticatedPrincipal, Depends(get_evidence_user)],
     session: SessionDep,
     task_id: UUID | None = None,
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
@@ -849,14 +853,12 @@ def get_project_review_queue(
         raise
 
 
-@router.get(
-    "/projects/{project_id}/submissions/{submission_id}/files/{file_id}/download"
-)
+@router.get("/projects/{project_id}/submissions/{submission_id}/files/{file_id}/download")
 def download_evidence_file(
     project_id: UUID,
     submission_id: UUID,
     file_id: UUID,
-    user: Annotated[User, Depends(get_evidence_user)],
+    user: Annotated[AuthenticatedPrincipal, Depends(get_evidence_user)],
     session: SessionDep,
 ):
     settings = get_settings()
@@ -867,49 +869,66 @@ def download_evidence_file(
     except DBAPIError as exc:
         _raise_retryable_evidence_timeout(session, exc)
         raise
+    file_stream = None
+    stream_owns_handle = False
     try:
-        identity = get_database_storage_identity(session)
-        original_filename = evidence_file.original_filename
-        media_type = evidence_file.media_type
-        byte_size = evidence_file.byte_size
-        storage = get_private_evidence_storage(settings.evidence_storage_root, identity)
-        file_stream = storage.open_object(storage_key)
-        # Authorization and metadata are materialized and the descriptor is
-        # verified; release project/account locks before a potentially slow stream.
-        session.rollback()
-    except EvidenceDatabaseTimeout:
-        session.rollback()
-        raise HTTPException(
-            status_code=503,
-            detail="Evidence service is temporarily busy; retry the request",
-        ) from None
-    except RuntimeError:
-        raise HTTPException(status_code=503, detail="Evidence file is unavailable") from None
-    except EvidenceStorageError:
-        session.rollback()
-        raise HTTPException(status_code=503, detail="Evidence file is unavailable") from None
-    display_name = sanitize_filename(original_filename)
-    ascii_name = display_name.encode("ascii", "replace").decode("ascii").replace('"', "_")
-    disposition = (
-        f'attachment; filename="{ascii_name}"; '
-        f"filename*=UTF-8''{quote(display_name, safe='')}"
-    )
-
-    def stream_file():
         try:
-            while chunk := file_stream.read(64 * 1024):
-                yield chunk
-        finally:
-            file_stream.close()
+            identity = get_database_storage_identity(session)
+            original_filename = evidence_file.original_filename
+            media_type = evidence_file.media_type
+            byte_size = evidence_file.byte_size
+            storage = get_private_evidence_storage(settings.evidence_storage_root, identity)
+            file_stream = storage.open_object(storage_key)
+            # Authorization and metadata are materialized and the descriptor is
+            # verified; release project/account locks before a potentially slow stream.
+            session.rollback()
+        except EvidenceDatabaseTimeout:
+            session.rollback()
+            raise HTTPException(
+                status_code=503,
+                detail="Evidence service is temporarily busy; retry the request",
+            ) from None
+        except RuntimeError:
+            raise HTTPException(status_code=503, detail="Evidence file is unavailable") from None
+        except EvidenceStorageError:
+            session.rollback()
+            raise HTTPException(status_code=503, detail="Evidence file is unavailable") from None
 
-    return StreamingResponse(
-        stream_file(),
-        media_type=media_type,
-        headers={
-            "Content-Disposition": disposition,
-            "Content-Length": str(byte_size),
-            "X-Content-Type-Options": "nosniff",
-            "Cache-Control": "private, no-store",
-            "Pragma": "no-cache",
-        },
-    )
+        display_name = sanitize_filename(original_filename)
+        ascii_name = display_name.encode("ascii", "replace").decode("ascii").replace('"', "_")
+        disposition = (
+            f"attachment; filename=\"{ascii_name}\"; "
+            f"filename*=UTF-8''{quote(display_name, safe='')}"
+        )
+        opened_stream = file_stream
+
+        def stream_file():
+            try:
+                while chunk := opened_stream.read(64 * 1024):
+                    yield chunk
+            finally:
+                opened_stream.close()
+
+        response = StreamingResponse(
+            stream_file(),
+            media_type=media_type,
+            headers={
+                "Content-Disposition": disposition,
+                "Content-Length": str(byte_size),
+                "X-Content-Type-Options": "nosniff",
+                "Cache-Control": "private, no-store",
+                "Pragma": "no-cache",
+            },
+        )
+        # Ownership transfers only after response construction has succeeded.
+        stream_owns_handle = True
+        return response
+    finally:
+        if file_stream is not None and not stream_owns_handle:
+            active_error = sys.exception()
+            try:
+                file_stream.close()
+            except Exception:
+                # Keep the transaction/response failure as the externally visible error.
+                if active_error is None:
+                    raise
