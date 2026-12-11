@@ -13,9 +13,7 @@ from alembic import command
 def require_test_database_url() -> str:
     database_url = os.environ.get("BUILDTRACE_TEST_DATABASE_URL")
     if not database_url:
-        database_url = dotenv_values(".env", interpolate=True).get(
-            "BUILDTRACE_TEST_DATABASE_URL"
-        )
+        database_url = dotenv_values(".env", interpolate=True).get("BUILDTRACE_TEST_DATABASE_URL")
     if not database_url:
         pytest.exit("BUILDTRACE_TEST_DATABASE_URL is required; refusing to run tests without it")
     url = make_url(database_url)
@@ -83,6 +81,7 @@ def test_engine():
 @pytest.fixture
 def reset_test_database(test_engine):
     """Return a test-only cleanup operation for tests using test_engine directly."""
+
     def reset():
         _truncate_test_data(test_engine)
 
@@ -95,36 +94,20 @@ def _truncate_test_data(test_engine):
         # the evidence TRUNCATE guards inside this cleanup transaction; the
         # transaction restores them before returning and application code never
         # receives a trigger-bypass setting or privilege.
-        connection.execute(
-            text(
-                "ALTER TABLE evidence_files "
-                "DISABLE TRIGGER trg_evidence_files_no_truncate"
-            )
+        guarded_triggers = (
+            ("evidence_files", "trg_evidence_files_no_truncate"),
+            ("evidence_submissions", "trg_evidence_submissions_no_truncate"),
+            ("evidence_reviews", "trg_evidence_reviews_no_truncate"),
+            ("account_security_events", "trg_account_security_events_no_truncate"),
+            ("platform_security_events", "trg_platform_security_events_no_truncate"),
+            ("platform_security_operators", "trg_platform_security_operators_no_truncate"),
+            ("platform_security_cases", "trg_platform_security_cases_no_truncate"),
+            ("platform_security_case_targets", "trg_platform_security_targets_no_truncate"),
+            ("platform_security_approvals", "trg_platform_security_approvals_no_truncate"),
+            ("platform_security_governance", "trg_platform_security_governance_update"),
         )
-        connection.execute(
-            text(
-                "ALTER TABLE evidence_submissions "
-                "DISABLE TRIGGER trg_evidence_submissions_no_truncate"
-            )
-        )
-        connection.execute(
-            text(
-                "ALTER TABLE evidence_reviews "
-                "DISABLE TRIGGER trg_evidence_reviews_no_truncate"
-            )
-        )
-        connection.execute(
-            text(
-                "ALTER TABLE account_security_events "
-                "DISABLE TRIGGER trg_account_security_events_no_truncate"
-            )
-        )
-        connection.execute(
-            text(
-                "ALTER TABLE platform_security_events "
-                "DISABLE TRIGGER trg_platform_security_events_no_truncate"
-            )
-        )
+        for table, trigger in guarded_triggers:
+            connection.execute(text(f'ALTER TABLE "{table}" DISABLE TRIGGER "{trigger}"'))
         try:
             connection.execute(
                 text(
@@ -132,37 +115,15 @@ def _truncate_test_data(test_engine):
                     "email_identity_generations CASCADE"
                 )
             )
+            connection.execute(
+                text(
+                    "UPDATE platform_security_governance SET bootstrap_completed_at = NULL, "
+                    "updated_at = now() WHERE singleton_id = 1"
+                )
+            )
         finally:
-            connection.execute(
-                text(
-                    "ALTER TABLE platform_security_events "
-                    "ENABLE TRIGGER trg_platform_security_events_no_truncate"
-                )
-            )
-            connection.execute(
-                text(
-                    "ALTER TABLE account_security_events "
-                    "ENABLE TRIGGER trg_account_security_events_no_truncate"
-                )
-            )
-            connection.execute(
-                text(
-                    "ALTER TABLE evidence_reviews "
-                    "ENABLE TRIGGER trg_evidence_reviews_no_truncate"
-                )
-            )
-            connection.execute(
-                text(
-                    "ALTER TABLE evidence_submissions "
-                    "ENABLE TRIGGER trg_evidence_submissions_no_truncate"
-                )
-            )
-            connection.execute(
-                text(
-                    "ALTER TABLE evidence_files "
-                    "ENABLE TRIGGER trg_evidence_files_no_truncate"
-                )
-            )
+            for table, trigger in reversed(guarded_triggers):
+                connection.execute(text(f'ALTER TABLE "{table}" ENABLE TRIGGER "{trigger}"'))
 
 
 @pytest.fixture

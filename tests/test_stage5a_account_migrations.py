@@ -79,7 +79,7 @@ def _expect_security_downgrade_refusal(connection):
 
 def test_empty_schema_upgrade_and_safe_pre_activation_downgrade(test_engine):
     with _isolated_schema(test_engine) as (connection, _schema):
-        _upgrade(connection, "head")
+        _upgrade(connection, "0009_account_security")
         version_column_length = connection.execute(
             text(
                 "SELECT character_maximum_length FROM information_schema.columns "
@@ -250,7 +250,7 @@ def test_populated_legacy_upgrade_preserves_history_and_backfills_explicitly(tes
         )
         connection.commit()
 
-        _upgrade(connection, "head")
+        _upgrade(connection, "0009_account_security")
         assert _revision(connection) == "0009_account_security"
         assert connection.execute(
             text(
@@ -301,27 +301,33 @@ def test_populated_legacy_upgrade_preserves_history_and_backfills_explicitly(tes
             ).scalar_one()
             == 3
         )
-        assert connection.execute(
-            text("SELECT role FROM memberships WHERE id = :id"),
-            {"id": leader_membership_id},
-        ).scalar_one() == "leader"
-        assert connection.execute(
-            text("SELECT left_at IS NOT NULL FROM memberships WHERE id = :id"),
-            {"id": old_membership_id},
-        ).scalar_one() is True
-        assert connection.execute(
-            text("SELECT left_at IS NULL FROM memberships WHERE id = :id"),
-            {"id": current_membership_id},
-        ).scalar_one() is True
+        assert (
+            connection.execute(
+                text("SELECT role FROM memberships WHERE id = :id"),
+                {"id": leader_membership_id},
+            ).scalar_one()
+            == "leader"
+        )
+        assert (
+            connection.execute(
+                text("SELECT left_at IS NOT NULL FROM memberships WHERE id = :id"),
+                {"id": old_membership_id},
+            ).scalar_one()
+            is True
+        )
+        assert (
+            connection.execute(
+                text("SELECT left_at IS NULL FROM memberships WHERE id = :id"),
+                {"id": current_membership_id},
+            ).scalar_one()
+            is True
+        )
         assert connection.execute(
             text("SELECT id, project_id FROM milestones WHERE id = :id"),
             {"id": milestone_id},
         ).one() == (milestone_id, project_id)
         assert connection.execute(
-            text(
-                "SELECT id, project_id, milestone_id, assignee_user_id "
-                "FROM tasks WHERE id = :id"
-            ),
+            text("SELECT id, project_id, milestone_id, assignee_user_id FROM tasks WHERE id = :id"),
             {"id": task_id},
         ).one() == (task_id, project_id, milestone_id, student_id)
         assert connection.execute(
@@ -357,7 +363,7 @@ def test_populated_legacy_upgrade_preserves_history_and_backfills_explicitly(tes
 
 def test_downgrade_refuses_each_meaningful_security_state(test_engine):
     with _isolated_schema(test_engine, "stage5a_downgrade") as (connection, _schema):
-        _upgrade(connection, "head")
+        _upgrade(connection, "0009_account_security")
         user_id, project_id, membership_id = uuid4(), uuid4(), uuid4()
         connection.execute(
             text(
@@ -536,7 +542,7 @@ def test_downgrade_refuses_each_meaningful_security_state(test_engine):
 
 def test_downgrade_refuses_missing_compatibility_singleton_without_recreating_it(test_engine):
     with _isolated_schema(test_engine, "stage5a_missing_protocol") as (connection, _schema):
-        _upgrade(connection, "head")
+        _upgrade(connection, "0009_account_security")
         user_id, project_id, membership_id = uuid4(), uuid4(), uuid4()
         connection.execute(
             text(
@@ -569,16 +575,20 @@ def test_downgrade_refuses_missing_compatibility_singleton_without_recreating_it
             connection.execute(text("SELECT count(*) FROM security_protocol_state")).scalar_one()
             == 0
         )
-        assert connection.execute(
-            text("SELECT id FROM users WHERE id = :id"), {"id": user_id}
-        ).scalar_one() == user_id
-        assert connection.execute(
-            text("SELECT id FROM projects WHERE id = :id"), {"id": project_id}
-        ).scalar_one() == project_id
         assert (
             connection.execute(
-                text("SELECT to_regclass('account_security_events')")
+                text("SELECT id FROM users WHERE id = :id"), {"id": user_id}
             ).scalar_one()
+            == user_id
+        )
+        assert (
+            connection.execute(
+                text("SELECT id FROM projects WHERE id = :id"), {"id": project_id}
+            ).scalar_one()
+            == project_id
+        )
+        assert (
+            connection.execute(text("SELECT to_regclass('account_security_events')")).scalar_one()
             is not None
         )
         assert (
@@ -595,7 +605,7 @@ def test_downgrade_refuses_missing_compatibility_singleton_without_recreating_it
 
 def test_protocol_schema_rejects_noninitial_version_and_capability_values(test_engine):
     with _isolated_schema(test_engine, "stage5a_protocol_values") as (connection, _schema):
-        _upgrade(connection, "head")
+        _upgrade(connection, "0009_account_security")
 
         for statement in (
             "UPDATE security_protocol_state SET protocol_version = 2 WHERE singleton_id = 1",
@@ -619,7 +629,7 @@ def test_protocol_schema_rejects_noninitial_version_and_capability_values(test_e
 
 def test_concurrent_security_write_cannot_bypass_downgrade_refusal(test_engine):
     with _isolated_schema(test_engine, "stage5a_downgrade_race") as (setup, schema):
-        _upgrade(setup, "head")
+        _upgrade(setup, "0009_account_security")
         user_id = uuid4()
         setup.execute(
             text(
@@ -731,10 +741,8 @@ def test_concurrent_security_write_cannot_bypass_downgrade_refusal(test_engine):
 
 def test_downgrade_lock_first_blocks_security_write_and_preserves_legacy_data(test_engine):
     with _isolated_schema(test_engine, "stage5a_downgrade_first") as (setup, schema):
-        _upgrade(setup, "head")
-        user_id, project_id, membership_id, milestone_id, task_id = [
-            uuid4() for _ in range(5)
-        ]
+        _upgrade(setup, "0009_account_security")
+        user_id, project_id, membership_id, milestone_id, task_id = [uuid4() for _ in range(5)]
         setup.execute(
             text(
                 "INSERT INTO users (id, email, password_hash, is_active, created_at) "
@@ -893,18 +901,11 @@ def test_downgrade_lock_first_blocks_security_write_and_preserves_legacy_data(te
             with test_engine.connect() as verify:
                 verify.exec_driver_sql(f'SET search_path TO "{schema}"')
                 assert _revision(verify) == "0008_evidence_reviews"
+                assert verify.execute(text("SELECT to_regclass('users')")).scalar_one() is not None
                 assert (
-                    verify.execute(text("SELECT to_regclass('users')")).scalar_one()
-                    is not None
+                    verify.execute(text("SELECT to_regclass('projects')")).scalar_one() is not None
                 )
-                assert (
-                    verify.execute(text("SELECT to_regclass('projects')")).scalar_one()
-                    is not None
-                )
-                assert (
-                    verify.execute(text("SELECT to_regclass('tasks')")).scalar_one()
-                    is not None
-                )
+                assert verify.execute(text("SELECT to_regclass('tasks')")).scalar_one() is not None
                 assert (
                     verify.execute(
                         text(
@@ -915,9 +916,12 @@ def test_downgrade_lock_first_blocks_security_write_and_preserves_legacy_data(te
                     ).scalar_one()
                     == 0
                 )
-                assert verify.execute(
-                    text("SELECT id FROM users WHERE id = :id"), {"id": user_id}
-                ).scalar_one() == user_id
+                assert (
+                    verify.execute(
+                        text("SELECT id FROM users WHERE id = :id"), {"id": user_id}
+                    ).scalar_one()
+                    == user_id
+                )
                 assert verify.execute(
                     text("SELECT id, role FROM memberships WHERE id = :id"),
                     {"id": membership_id},
