@@ -76,14 +76,19 @@ def schema_capability(session: Session) -> str:
         ).scalar_one_or_none()
     except Exception:
         raise AccountSecurityUnavailable("Account security is temporarily unavailable") from None
-    if row not in {"account_security_v1", "account_security_v2"}:
+    if row not in {"account_security_v1", "account_security_v2", "account_security_v3"}:
         raise AccountSecurityUnavailable("Account security is temporarily unavailable")
     return row
 
 
 def require_v2(session: Session) -> None:
-    if schema_capability(session) != "account_security_v2":
+    if schema_capability(session) not in {"account_security_v2", "account_security_v3"}:
         raise AccountSecurityUnavailable("Account security is temporarily unavailable")
+
+
+def require_v3(session: Session) -> None:
+    if schema_capability(session) != "account_security_v3":
+        raise AccountSecurityUnavailable("Account lifecycle is temporarily unavailable")
 
 
 def _configured_hmac_key(setting_name: str, version_name: str) -> tuple[int, bytes]:
@@ -236,6 +241,7 @@ def issue_account_token(
         AccountRecoveryTokenPurpose.EMAIL_CHANGE_VERIFICATION: (
             AccountAuditType.EMAIL_CHANGE_TOKEN_ISSUED
         ),
+        AccountRecoveryTokenPurpose.ACCOUNT_REACTIVATION: AccountAuditType.RECOVERY_TOKEN_ISSUED,
     }[purpose]
     append_account_security_event(
         session,
@@ -376,6 +382,12 @@ def _locked_token_and_user(
     if token is None:
         raise AccountSecurityRejected
     now = session.execute(text("SELECT clock_timestamp()")).scalar_one()
+    reactivation_state = (
+        purpose == AccountRecoveryTokenPurpose.ACCOUNT_REACTIVATION
+        and not user.is_active
+        and user.deactivated_at is not None
+        and user.email_verification_state == EmailVerificationState.VERIFIED
+    )
     if (
         token.purpose != purpose
         or token.issued_auth_version is None
@@ -384,7 +396,7 @@ def _locked_token_and_user(
         or token.consumed_at is not None
         or token.revoked_at is not None
         or now >= token.expires_at
-        or not user.is_active
+        or (not user.is_active and not reactivation_state)
         or user.security_held_at is not None
         or user.anonymized_at is not None
     ):
@@ -466,6 +478,10 @@ def request_email_change(
     current_password: str,
 ) -> bool:
     normalized = canonical_email(new_email)
+    from backend.app.account_lifecycle import is_reserved_synthetic_email
+
+    if is_reserved_synthetic_email(normalized):
+        raise AccountAddressConflict
     snapshot = session.exec(
         select(User.password_hash, User.auth_version).where(User.id == principal.user_id)
     ).first()
@@ -528,6 +544,10 @@ def confirm_email_change(
     new_email: str,
 ) -> None:
     normalized = canonical_email(new_email)
+    from backend.app.account_lifecycle import is_reserved_synthetic_email
+
+    if is_reserved_synthetic_email(normalized):
+        raise AccountAddressConflict
     try:
         user, target_identity, token = _locked_token_and_user(
             session,

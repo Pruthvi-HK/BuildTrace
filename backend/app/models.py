@@ -78,6 +78,7 @@ class AccountRecoveryTokenPurpose(StrEnum):
     PASSWORD_RECOVERY = "password_recovery"
     NEW_ACCOUNT_CLAIM = "new_account_claim"
     EMAIL_CHANGE_VERIFICATION = "email_change_verification"
+    ACCOUNT_REACTIVATION = "account_reactivation"
 
 
 # Python 3.12 str.strip()/str.isspace() whitespace code points (Unicode 15.0).
@@ -263,7 +264,8 @@ class AccountRecoveryToken(SQLModel, table=True):
     __tablename__ = "account_recovery_tokens"
     __table_args__ = (
         CheckConstraint(
-            "purpose IN ('password_recovery', 'new_account_claim', 'email_change_verification')",
+            "purpose IN ('password_recovery', 'new_account_claim', "
+            "'email_change_verification', 'account_reactivation')",
             name="ck_account_recovery_tokens_valid_purpose",
         ),
         CheckConstraint(
@@ -462,6 +464,83 @@ class SecurityEmailOutbox(SQLModel, table=True):
     terminal_at: datetime | None = Field(default=None)
     safe_failure_code: str | None = Field(default=None, max_length=48)
     created_at: datetime = Field(default_factory=utc_now, nullable=False)
+
+
+class AccountLifecycleOperation(SQLModel, table=True):
+    """Durable, generation-bound post-transition cleanup work."""
+
+    __tablename__ = "account_lifecycle_operations"
+    __table_args__ = (
+        CheckConstraint(
+            "operation_type IN ('deactivation', 'anonymization')",
+            name="ck_account_lifecycle_operations_type",
+        ),
+        CheckConstraint(
+            "state IN ('pending', 'leased', 'retry', 'completed', 'terminal')",
+            name="ck_account_lifecycle_operations_state",
+        ),
+        CheckConstraint(
+            "source_auth_version > 0 AND target_auth_version = source_auth_version + 1",
+            name="ck_account_lifecycle_operations_auth_generation",
+        ),
+        CheckConstraint(
+            "source_membership_epoch > 0 "
+            "AND target_membership_epoch = source_membership_epoch + 1",
+            name="ck_account_lifecycle_operations_membership_generation",
+        ),
+        CheckConstraint(
+            "attempt_count BETWEEN 0 AND 32",
+            name="ck_account_lifecycle_operations_attempts",
+        ),
+        CheckConstraint("updated_at >= created_at", name="ck_account_lifecycle_operations_updated"),
+        CheckConstraint(
+            "available_at >= created_at AND (completed_at IS NULL OR completed_at >= created_at)",
+            name="ck_account_lifecycle_operations_timestamps",
+        ),
+        CheckConstraint(
+            "(state = 'leased' AND lease_token IS NOT NULL AND lease_expires_at IS NOT NULL) OR "
+            "(state <> 'leased' AND lease_token IS NULL AND lease_expires_at IS NULL)",
+            name="ck_account_lifecycle_operations_lease_state",
+        ),
+        CheckConstraint(
+            "(state = 'completed' AND completed_at IS NOT NULL AND safe_failure_code IS NULL) OR "
+            "(state = 'terminal' AND completed_at IS NULL AND safe_failure_code IS NOT NULL) OR "
+            "(state = 'retry' AND completed_at IS NULL AND safe_failure_code IS NOT NULL) OR "
+            "(state IN ('pending', 'leased') AND completed_at IS NULL "
+            "AND safe_failure_code IS NULL)",
+            name="ck_account_lifecycle_operations_terminal_state",
+        ),
+        CheckConstraint(
+            "safe_failure_code IS NULL OR safe_failure_code IN "
+            "('leader_responsibility', 'cleanup_invariant', 'attempts_exhausted')",
+            name="ck_account_lifecycle_operations_failure_code",
+        ),
+        UniqueConstraint(
+            "user_id", "operation_type", "target_auth_version", "target_membership_epoch",
+            name="uq_account_lifecycle_operations_generation",
+        ),
+        Index(
+            "ix_account_lifecycle_operations_due",
+            "state", "available_at", "created_at", "id",
+        ),
+    )
+
+    id: UUID = Field(default_factory=uuid4, primary_key=True)
+    user_id: UUID = Field(foreign_key="users.id", ondelete="RESTRICT", nullable=False)
+    operation_type: str = Field(max_length=24, nullable=False)
+    state: str = Field(default="pending", max_length=16, nullable=False)
+    source_auth_version: int = Field(sa_column=Column(BigInteger, nullable=False))
+    target_auth_version: int = Field(sa_column=Column(BigInteger, nullable=False))
+    source_membership_epoch: int = Field(sa_column=Column(BigInteger, nullable=False))
+    target_membership_epoch: int = Field(sa_column=Column(BigInteger, nullable=False))
+    created_at: datetime = Field(default_factory=utc_now, nullable=False)
+    updated_at: datetime = Field(default_factory=utc_now, nullable=False)
+    available_at: datetime = Field(default_factory=utc_now, nullable=False)
+    completed_at: datetime | None = Field(default=None)
+    attempt_count: int = Field(default=0, sa_column=Column(SmallInteger, nullable=False))
+    safe_failure_code: str | None = Field(default=None, max_length=48)
+    lease_token: UUID | None = Field(default=None)
+    lease_expires_at: datetime | None = Field(default=None)
 
 
 class AccountSecurityEvent(SQLModel, table=True):
@@ -958,7 +1037,8 @@ class SecurityProtocolState(SQLModel, table=True):
             name="ck_security_protocol_state_positive_identity_key_version",
         ),
         CheckConstraint(
-            "schema_capability IN ('account_security_v1', 'account_security_v2')",
+            "schema_capability IN ('account_security_v1', 'account_security_v2', "
+            "'account_security_v3')",
             name="ck_security_protocol_state_schema_capability",
         ),
         CheckConstraint(

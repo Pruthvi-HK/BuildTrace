@@ -263,6 +263,17 @@ def deliver_one(session: Session, adapter: EmailDeliveryAdapter) -> bool:
     ):
         session.rollback()
         return False
+    try:
+        purpose = AccountRecoveryTokenPurpose(token.purpose)
+    except ValueError:
+        _terminalize(session, user, token, row, now, "token_ineligible")
+        return False
+    reactivation_eligible = (
+        purpose == AccountRecoveryTokenPurpose.ACCOUNT_REACTIVATION
+        and not user.is_active
+        and user.deactivated_at is not None
+        and user.email_verification_state == EmailVerificationState.VERIFIED
+    )
     invalid = (
         token.issued_auth_version is None
         or token.issued_auth_version != user.auth_version
@@ -270,7 +281,7 @@ def deliver_one(session: Session, adapter: EmailDeliveryAdapter) -> bool:
         or token.consumed_at is not None
         or token.revoked_at is not None
         or now >= token.expires_at
-        or not user.is_active
+        or (not user.is_active and not reactivation_eligible)
         or user.security_held_at is not None
         or user.anonymized_at is not None
         or row.attempt_count >= MAX_DELIVERY_ATTEMPTS
@@ -278,10 +289,12 @@ def deliver_one(session: Session, adapter: EmailDeliveryAdapter) -> bool:
     if invalid:
         _terminalize(session, user, token, row, now, "token_ineligible")
         return False
-    purpose = AccountRecoveryTokenPurpose(token.purpose)
     if purpose == AccountRecoveryTokenPurpose.PASSWORD_RECOVERY and (
         user.email_verification_state != EmailVerificationState.VERIFIED
     ):
+        _terminalize(session, user, token, row, now, "token_ineligible")
+        return False
+    if purpose == AccountRecoveryTokenPurpose.ACCOUNT_REACTIVATION and not reactivation_eligible:
         _terminalize(session, user, token, row, now, "token_ineligible")
         return False
     if purpose == AccountRecoveryTokenPurpose.NEW_ACCOUNT_CLAIM and (

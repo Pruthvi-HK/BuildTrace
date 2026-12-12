@@ -173,7 +173,7 @@ def test_0010_registration_first_serializes_before_upgrade_and_preserves_account
                 )
                 assert (
                     verify.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
-                    == "0011_account_recovery"
+                    == "0012_account_lifecycle"
                 )
                 assert verify.execute(
                     text("SELECT count(*) FROM account_recovery_tokens WHERE user_id=:id"),
@@ -254,7 +254,7 @@ def test_upgrade_first_serializes_before_v2_registration_and_commits_complete_cl
                 assert persisted.email_verification_state == EmailVerificationState.PENDING_CLAIM
                 assert (
                     verify.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
-                    == "0011_account_recovery"
+                    == "0012_account_lifecycle"
                 )
                 token = verify.exec(
                     select(AccountRecoveryToken).where(
@@ -322,7 +322,7 @@ def test_schema_0011_startup_and_account_security_capability_are_supported(
     from backend.app.account_security import require_v2
 
     with _isolated_schema(test_engine) as (connection, schema):
-        _upgrade(connection)
+        _upgrade(connection, "0011_account_recovery")
         schema_engine = create_engine(
             test_engine.url,
             connect_args={"options": f"-csearch_path={schema}"},
@@ -364,7 +364,7 @@ def test_writer_first_token_insert_blocks_downgrade_and_preserves_state(test_eng
         requested = Event()
 
         def observe_lock_request(_conn, _cursor, statement, _params, _context, _many):
-            if "LOCK TABLE projects, users IN ACCESS EXCLUSIVE MODE" in statement:
+            if statement.startswith("LOCK TABLE users IN ACCESS EXCLUSIVE MODE"):
                 requested.set()
 
         def downgrade():
@@ -401,7 +401,9 @@ def test_writer_first_token_insert_blocks_downgrade_and_preserves_state(test_eng
             assert blocked, "downgrade did not wait for the writer's account reference lock"
             writer.commit()
             future.result(timeout=8)
-            assert _revision(migration) == "0011_account_recovery"
+            # The 0012 downgrade and the refused 0011 downgrade are one
+            # transactional Alembic operation; the refusal restores 0012.
+            assert _revision(migration) == "0012_account_lifecycle"
             assert (
                 migration.execute(
                     text("SELECT issued_auth_version FROM account_recovery_tokens WHERE id=:id"),

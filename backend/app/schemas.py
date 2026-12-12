@@ -3,7 +3,7 @@ from enum import StrEnum
 from typing import Literal
 from uuid import UUID
 
-from pydantic import ConfigDict, EmailStr, field_validator, model_validator
+from pydantic import ConfigDict, EmailStr, StrictBool, field_validator, model_validator
 from sqlmodel import Field, SQLModel
 
 from backend.app.models import (
@@ -70,6 +70,44 @@ class EmailChangeRequest(SQLModel):
 class EmailChangeConfirmation(SQLModel):
     token: str = Field(min_length=40, max_length=128)
     new_email: EmailStr
+
+
+class PasswordChangeRequest(SQLModel):
+    current_password: str = Field(min_length=1, max_length=128)
+    new_password: str = Field(min_length=12, max_length=128)
+
+    @field_validator("new_password")
+    @classmethod
+    def password_not_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("Password cannot be blank")
+        return value
+
+
+class LifecycleConfirmationRequest(SQLModel):
+    current_password: str = Field(min_length=1, max_length=128)
+    confirmation: StrictBool
+
+
+class ReactivationRequest(EmailIdentifierRequest):
+    pass
+
+
+class ReactivationRedemption(SQLModel):
+    token: str = Field(min_length=40, max_length=128)
+    new_password: str = Field(min_length=12, max_length=128)
+
+    @field_validator("new_password")
+    @classmethod
+    def password_not_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("Password cannot be blank")
+        return value
+
+
+class LifecycleReceipt(SQLModel):
+    accepted: StrictBool = True
+    operation_id: UUID
 
 
 class ProjectCreate(SQLModel):

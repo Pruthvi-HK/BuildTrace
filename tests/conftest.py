@@ -122,13 +122,15 @@ def _truncate_test_data(test_engine):
             ("platform_security_case_targets", "trg_platform_security_targets_no_truncate"),
             ("platform_security_approvals", "trg_platform_security_approvals_no_truncate"),
             ("platform_security_governance", "trg_platform_security_governance_update"),
+            ("account_lifecycle_operations", "trg_account_lifecycle_operation_history"),
+            ("account_lifecycle_operations", "trg_account_lifecycle_operation_no_truncate"),
         )
         for table, trigger in guarded_triggers:
             connection.execute(text(f'ALTER TABLE "{table}" DISABLE TRIGGER "{trigger}"'))
         try:
             connection.execute(
                 text(
-                    "TRUNCATE TABLE projects, users, memberships, "
+                "TRUNCATE TABLE projects, users, memberships, account_lifecycle_operations, "
                     "email_identity_generations, security_rate_limit_buckets, "
                     "security_key_registry CASCADE"
                 )

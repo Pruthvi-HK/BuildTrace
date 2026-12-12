@@ -18,6 +18,14 @@ from sqlmodel import select
 from starlette.datastructures import UploadFile
 from starlette.formparsers import MultiPartException, MultiPartParser
 
+from backend.app.account_lifecycle import (
+    LifecycleConflict,
+    anonymize_account,
+    change_password,
+    deactivate_account,
+    redeem_reactivation,
+    request_reactivation_token,
+)
 from backend.app.account_security import (
     AccountAddressConflict,
     AccountSecurityRejected,
@@ -56,6 +64,8 @@ from backend.app.schemas import (
     EvidenceSubmissionRead,
     LeadershipTransferRead,
     LeadershipTransferRequest,
+    LifecycleConfirmationRequest,
+    LifecycleReceipt,
     MembershipCreate,
     MembershipHistoryRead,
     MembershipRead,
@@ -63,10 +73,13 @@ from backend.app.schemas import (
     MilestoneCreate,
     MilestoneRead,
     MilestoneUpdate,
+    PasswordChangeRequest,
     ProjectCreate,
     ProjectMemberRead,
     ProjectRead,
     ProjectUpdate,
+    ReactivationRedemption,
+    ReactivationRequest,
     SortOrder,
     TaskActivityPage,
     TaskCreate,
@@ -344,6 +357,177 @@ def _require_account_security_v2(session: DatabaseSession) -> None:
     try:
         require_v2(session)
     except AccountSecurityUnavailable:
+        raise HTTPException(
+            status_code=503, detail={"code": "account_security_unavailable"}
+        ) from None
+
+
+def _require_account_security_v3(session: DatabaseSession) -> None:
+    from backend.app.account_security import require_v3
+
+    try:
+        require_v3(session)
+    except AccountSecurityUnavailable:
+        raise HTTPException(
+            status_code=503, detail={"code": "account_lifecycle_unavailable"}
+        ) from None
+
+
+def _lifecycle_reauthentication(
+    session: DatabaseSession,
+    request: Request,
+    principal: AuthenticatedPrincipal,
+    operation,
+    *,
+    current_password: str,
+):
+    _require_account_security_v3(session)
+    try:
+        if not admit_source_request(session, _account_security_source(request)):
+            raise HTTPException(status_code=429, detail={"code": "request_rate_limited"})
+        reservation = reserve_redemption_attempt(session, _account_security_source(request))
+        if reservation is None:
+            raise HTTPException(status_code=429, detail={"code": "redemption_rate_limited"})
+        try:
+            result = operation(session, principal, current_password=current_password)
+        except AccountSecurityRejected:
+            session.rollback()
+            settle_redemption_attempt(session, reservation, failed=True)
+            raise HTTPException(
+                status_code=401, detail={"code": "current_password_invalid"}
+            ) from None
+        except Exception:
+            session.rollback()
+            settle_redemption_attempt(session, reservation, failed=False)
+            raise
+        settle_redemption_attempt(session, reservation, failed=False)
+        return result
+    except (AccountSecurityUnavailable, RateLimitUnavailable):
+        session.rollback()
+        raise HTTPException(
+            status_code=503, detail={"code": "account_security_unavailable"}
+        ) from None
+
+
+@router.patch("/auth/password", status_code=status.HTTP_204_NO_CONTENT)
+def password_change(
+    payload: PasswordChangeRequest,
+    session: SessionDep,
+    user: CurrentUser,
+    request: Request,
+) -> Response:
+    def mutate(db, principal, *, current_password: str):
+        change_password(
+            db,
+            principal,
+            current_password=current_password,
+            new_password=payload.new_password,
+        )
+
+    _lifecycle_reauthentication(
+        session, request, user, mutate, current_password=payload.current_password
+    )
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post(
+    "/account/deactivation", status_code=status.HTTP_202_ACCEPTED, response_model=LifecycleReceipt
+)
+def account_deactivation(
+    payload: LifecycleConfirmationRequest,
+    session: SessionDep,
+    user: CurrentUser,
+    request: Request,
+) -> LifecycleReceipt:
+    if payload.confirmation is not True:
+        raise HTTPException(status_code=422, detail={"code": "confirmation_required"})
+
+    def mutate(db, principal, *, current_password: str):
+        return deactivate_account(db, principal, current_password=current_password)
+
+    try:
+        operation_id = _lifecycle_reauthentication(
+            session, request, user, mutate, current_password=payload.current_password
+        )
+    except LifecycleConflict as exc:
+        code = str(exc)
+        if code not in {"operator_governance_required", "account_responsibilities_unresolved"}:
+            code = "account_lifecycle_conflict"
+        raise HTTPException(status_code=409, detail={"code": code}) from None
+    return LifecycleReceipt(operation_id=operation_id)
+
+
+@router.post(
+    "/account/anonymization", status_code=status.HTTP_202_ACCEPTED, response_model=LifecycleReceipt
+)
+def account_anonymization(
+    payload: LifecycleConfirmationRequest,
+    session: SessionDep,
+    user: CurrentUser,
+    request: Request,
+) -> LifecycleReceipt:
+    if payload.confirmation is not True:
+        raise HTTPException(status_code=422, detail={"code": "confirmation_required"})
+
+    def mutate(db, principal, *, current_password: str):
+        return anonymize_account(db, principal, current_password=current_password)
+
+    try:
+        operation_id = _lifecycle_reauthentication(
+            session, request, user, mutate, current_password=payload.current_password
+        )
+    except LifecycleConflict as exc:
+        code = str(exc)
+        if code not in {"operator_governance_required", "account_responsibilities_unresolved"}:
+            code = "account_lifecycle_conflict"
+        raise HTTPException(status_code=409, detail={"code": code}) from None
+    return LifecycleReceipt(operation_id=operation_id)
+
+
+@router.post("/auth/reactivation-requests", status_code=status.HTTP_202_ACCEPTED)
+def reactivation_request(
+    payload: ReactivationRequest, session: SessionDep, request: Request
+) -> dict[str, bool]:
+    started_at = time.monotonic()
+    _require_account_security_v3(session)
+    try:
+        if admit_source_request(session, _account_security_source(request)):
+            request_reactivation_token(session, str(payload.email))
+        return {"accepted": True}
+    except (RateLimitUnavailable, AccountSecurityUnavailable):
+        session.rollback()
+        raise HTTPException(
+            status_code=503, detail={"code": "account_security_unavailable"}
+        ) from None
+    finally:
+        _pad_public_account_security_response(started_at)
+
+
+@router.post("/auth/reactivations", status_code=status.HTTP_204_NO_CONTENT)
+def reactivation_redemption(
+    payload: ReactivationRedemption, session: SessionDep, request: Request
+) -> Response:
+    _require_account_security_v3(session)
+    try:
+        if not admit_source_request(session, _account_security_source(request)):
+            raise HTTPException(status_code=429, detail={"code": "request_rate_limited"})
+        reservation = reserve_redemption_attempt(session, _account_security_source(request))
+        if reservation is None:
+            raise HTTPException(status_code=429, detail={"code": "redemption_rate_limited"})
+        try:
+            redeem_reactivation(session, raw_token=payload.token, new_password=payload.new_password)
+        except AccountSecurityRejected:
+            session.rollback()
+            settle_redemption_attempt(session, reservation, failed=True)
+            raise HTTPException(status_code=400, detail={"code": "account_token_invalid"}) from None
+        except Exception:
+            session.rollback()
+            settle_redemption_attempt(session, reservation, failed=False)
+            raise
+        settle_redemption_attempt(session, reservation, failed=False)
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
+    except (AccountSecurityUnavailable, RateLimitUnavailable):
+        session.rollback()
         raise HTTPException(
             status_code=503, detail={"code": "account_security_unavailable"}
         ) from None

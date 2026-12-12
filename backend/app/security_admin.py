@@ -89,7 +89,9 @@ def _compatibility(session: Session) -> None:
         state is None
         or state[0] != 1
         or state[1] != 1
-        or state[2] not in {"account_security_v1", "account_security_v2"}
+        or state[2] not in {
+            "account_security_v1", "account_security_v2", "account_security_v3"
+        }
         or state[3] != "prepared"
     ):
         raise SecurityAdministrationError("security_protocol_unavailable")

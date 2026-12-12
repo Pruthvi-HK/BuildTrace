@@ -251,7 +251,10 @@ def _validate_metadata(
         elif (
             kind == "token_purpose"
             and isinstance(value, str)
-            and value in {"password_recovery", "new_account_claim", "email_change_verification"}
+            and value in {
+                "password_recovery", "new_account_claim", "email_change_verification",
+                "account_reactivation",
+            }
         ):
             result[key] = value
         elif (

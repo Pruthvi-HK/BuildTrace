@@ -532,12 +532,15 @@ def test_competing_delivery_finalizers_serialize_terminal_and_success_outcomes(
 def test_v2_registration_fails_closed_when_production_delivery_is_unconfigured(
     session, test_engine, monkeypatch
 ):
-    from backend.app import config
+    from backend.app import config, services
 
     _client_session(test_engine)
     email = f"production-delivery-disabled-{uuid4()}@example.edu"
+    production_settings = config.get_settings().model_copy(
+        update={"app_environment": "production"}
+    )
     monkeypatch.setattr(
-        config, "get_settings", lambda: SimpleNamespace(app_environment="production")
+        services, "get_settings", lambda: production_settings
     )
     client = TestClient(app)
     try:

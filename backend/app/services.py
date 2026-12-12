@@ -481,17 +481,21 @@ def register_user(session: Session, email: str, password_hash: str) -> User:
     capability = session.execute(
         text("SELECT schema_capability FROM security_protocol_state WHERE singleton_id = 1")
     ).scalar_one_or_none()
-    if capability not in {"account_security_v1", "account_security_v2"}:
+    if capability not in {"account_security_v1", "account_security_v2", "account_security_v3"}:
         raise AccountSecurityUnavailableError
     normalized_email = email.strip().lower()
-    if capability == "account_security_v2":
+    from backend.app.account_lifecycle import is_reserved_synthetic_email
+
+    if is_reserved_synthetic_email(normalized_email):
+        raise DuplicateEmailError
+    if capability in {"account_security_v2", "account_security_v3"}:
         # Serialize canonical-address creation with email changes before a user
         # row or unique-email index entry can be created.
         get_or_create_email_identity(session, normalized_email)
     if session.exec(select(User.id).where(func.lower(User.email) == normalized_email)).first():
         session.rollback()
         raise DuplicateEmailError
-    if capability == "account_security_v2":
+    if capability in {"account_security_v2", "account_security_v3"}:
         # No production delivery adapter is approved/configured in this subphase.
         # Fail before creating an account rather than creating an unclaimable account.
         if get_settings().app_environment != "test":
@@ -509,7 +513,7 @@ def register_user(session: Session, email: str, password_hash: str) -> User:
         )
     session.add(user)
     try:
-        if capability == "account_security_v2":
+        if capability in {"account_security_v2", "account_security_v3"}:
             session.flush()
             issue_account_token(
                 session,
@@ -527,7 +531,7 @@ def register_user(session: Session, email: str, password_hash: str) -> User:
             and getattr(diagnostic, "constraint_name", None) == "ix_users_email"
         ):
             raise DuplicateEmailError from None
-        if capability == "account_security_v2":
+        if capability in {"account_security_v2", "account_security_v3"}:
             raise AccountSecurityUnavailableError from None
         raise
     except Exception as exc:

@@ -40,11 +40,13 @@ def validate_security_compatibility() -> str:
         if (
             singleton_id != 1
             or protocol_version != 1
-            or schema_capability not in {"account_security_v1", "account_security_v2"}
+            or schema_capability not in {
+                "account_security_v1", "account_security_v2", "account_security_v3"
+            }
             or state not in {"prepared", "active"}
         ):
             raise RuntimeError("Database security protocol is unavailable or unsupported")
-        if schema_capability == "account_security_v2":
+        if schema_capability in {"account_security_v2", "account_security_v3"}:
             try:
                 key_version = session.execute(
                     text(
@@ -91,6 +93,11 @@ _SECRET_BEARING_AUTH_PATHS = {
     "/api/v1/auth/email-claims",
     "/api/v1/auth/email-change-requests",
     "/api/v1/auth/email-change-confirmations",
+    "/api/v1/auth/reactivations",
+    "/api/v1/auth/reactivation-requests",
+    "/api/v1/auth/password",
+    "/api/v1/account/deactivation",
+    "/api/v1/account/anonymization",
 }
 
 
