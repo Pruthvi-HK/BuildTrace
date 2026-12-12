@@ -274,13 +274,11 @@ def test_evidence_migration_upgrade_downgrade_and_data_guard(test_engine):
             revision = connection.execute(
                 text("SELECT version_num FROM alembic_version")
             ).scalar_one()
-            assert revision == "0010_security_operators"
+            assert revision == "0011_account_recovery"
             assert connection.execute(
                 text("SELECT to_regclass('evidence_submissions')")
             ).scalar_one()
-            assert connection.execute(
-                text("SELECT to_regclass('evidence_files')")
-            ).scalar_one()
+            assert connection.execute(text("SELECT to_regclass('evidence_files')")).scalar_one()
 
             identity = uuid4()
             connection.execute(
@@ -315,19 +313,19 @@ def test_evidence_migration_upgrade_downgrade_and_data_guard(test_engine):
 
             command.downgrade(config, "0003_stage3_integrity")
             connection.commit()
-            assert connection.execute(
-                text("SELECT to_regclass('evidence_submissions')")
-            ).scalar_one() is None
+            assert (
+                connection.execute(text("SELECT to_regclass('evidence_submissions')")).scalar_one()
+                is None
+            )
             command.upgrade(config, "head")
             connection.commit()
 
-            user_id, project_id, membership_id, task_id, submission_id = [
-                uuid4() for _ in range(5)
-            ]
+            user_id, project_id, membership_id, task_id, submission_id = [uuid4() for _ in range(5)]
             connection.execute(
                 text(
-                    "INSERT INTO users (id, email, password_hash, is_active, created_at) "
-                    "VALUES (:id, :email, 'hash', true, now())"
+                    "INSERT INTO users (id, email, password_hash, is_active, created_at, "
+                    "email_verification_state) VALUES (:id, :email, 'hash', true, now(), "
+                    "'legacy_unverified')"
                 ),
                 {"id": user_id, "email": f"migration-{user_id}@example.edu"},
             )
@@ -375,10 +373,13 @@ def test_evidence_migration_upgrade_downgrade_and_data_guard(test_engine):
             with pytest.raises(RuntimeError, match="historical evidence exists"):
                 command.downgrade(config, "0003_stage3_integrity")
             connection.rollback()
-            assert connection.execute(
-                text("SELECT count(*) FROM evidence_submissions WHERE id = :id"),
-                {"id": submission_id},
-            ).scalar_one() == 1
+            assert (
+                connection.execute(
+                    text("SELECT count(*) FROM evidence_submissions WHERE id = :id"),
+                    {"id": submission_id},
+                ).scalar_one()
+                == 1
+            )
         finally:
             connection.exec_driver_sql("RESET search_path")
             connection.exec_driver_sql(f'DROP SCHEMA IF EXISTS "{schema_name}" CASCADE')
@@ -466,17 +467,13 @@ def test_recovery_aborts_for_missing_or_mismatched_pairing_without_deleting_file
         )
     session.expire_all()
     with pytest.raises(RuntimeError, match="not initialized"):
-        recovery.recover_orphaned_evidence(
-            storage_root=missing_root, database_engine=test_engine
-        )
+        recovery.recover_orphaned_evidence(storage_root=missing_root, database_engine=test_engine)
     assert targets[0].exists()
     session.add(EvidenceStorageIdentity(identity=identity))
     session.commit()
 
     with pytest.raises(EvidenceStorageError, match="does not match"):
-        recovery.recover_orphaned_evidence(
-            storage_root=mismatch_root, database_engine=test_engine
-        )
+        recovery.recover_orphaned_evidence(storage_root=mismatch_root, database_engine=test_engine)
     assert targets[1].exists()
 
 
@@ -509,9 +506,7 @@ def test_recovery_holds_storage_identity_lock_against_changes(
     )
 
     def recover():
-        return recovery.recover_orphaned_evidence(
-            storage_root=root, database_engine=test_engine
-        )
+        return recovery.recover_orphaned_evidence(storage_root=root, database_engine=test_engine)
 
     with ThreadPoolExecutor(max_workers=2) as executor:
         recovery_future = executor.submit(recover)
@@ -631,8 +626,7 @@ def test_storage_identity_database_trigger_rejects_update_and_delete(session):
     with pytest.raises(DBAPIError, match="immutable"):
         session.exec(
             text(
-                "UPDATE evidence_storage_identities SET identity = :identity "
-                "WHERE singleton_id = 1"
+                "UPDATE evidence_storage_identities SET identity = :identity WHERE singleton_id = 1"
             ),
             params={"identity": uuid4()},
         )
@@ -658,9 +652,7 @@ def test_recovery_fails_safely_when_database_is_unavailable(session, test_engine
     )
     try:
         with pytest.raises(OperationalError):
-            recover_orphaned_evidence(
-                storage_root=root, database_engine=unavailable_engine
-            )
+            recover_orphaned_evidence(storage_root=root, database_engine=unavailable_engine)
         assert target.exists()
     finally:
         unavailable_engine.dispose()

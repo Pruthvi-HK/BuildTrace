@@ -8,6 +8,7 @@ from sqlalchemy.exc import DBAPIError, IntegrityError
 from backend.app.models import (
     AccountSecurityEvent,
     EmailIdentityGeneration,
+    EmailVerificationState,
     Membership,
     PlatformSecurityEvent,
     Project,
@@ -31,7 +32,11 @@ def _expect_database_error(session, statement, params):
 
 
 def test_legacy_registration_and_project_membership_keep_dormant_defaults(session):
-    user = User(email=f"stage5a-{uuid4()}@example.edu", password_hash="existing-hash")
+    user = User(
+        email=f"stage5a-{uuid4()}@example.edu",
+        password_hash="existing-hash",
+        email_verification_state=EmailVerificationState.LEGACY_UNVERIFIED,
+    )
     session.add(user)
     session.flush()
     project = Project(name="Schema compatibility", created_by_user_id=user.id)
@@ -157,9 +162,10 @@ def test_token_and_email_identity_constraints_preserve_captured_generation(sessi
     session.execute(
         text(
             "INSERT INTO account_recovery_tokens "
-            "(id, user_id, email_identity_id, recipient_generation, purpose, token_digest, "
+            "(id, user_id, email_identity_id, recipient_generation, issued_auth_version, "
+            "purpose, token_digest, "
             "created_at, expires_at) VALUES (:id, :user_id, :identity_id, 1, "
-            "'password_recovery', :digest, :created, :expires)"
+            "1, 'password_recovery', :digest, :created, :expires)"
         ),
         {
             "id": token_id,
@@ -171,12 +177,11 @@ def test_token_and_email_identity_constraints_preserve_captured_generation(sessi
         },
     )
     session.commit()
-    for purpose in ("new_account_claim", "email_change_verification", "password_recovery"):
-        session.execute(
-            text("UPDATE account_recovery_tokens SET purpose = :purpose WHERE id = :id"),
-            {"id": token_id, "purpose": purpose},
-        )
-        session.commit()
+    _expect_integrity_error(
+        session,
+        "UPDATE account_recovery_tokens SET purpose = 'new_account_claim' WHERE id = :id",
+        {"id": token_id},
+    )
 
     _expect_integrity_error(
         session,
@@ -255,8 +260,7 @@ def test_token_and_email_identity_constraints_preserve_captured_generation(sessi
     )
     _expect_integrity_error(
         session,
-        "UPDATE account_recovery_tokens SET consumed_at = now(), revoked_at = now() "
-        "WHERE id = :id",
+        "UPDATE account_recovery_tokens SET consumed_at = now(), revoked_at = now() WHERE id = :id",
         {"id": token_id},
     )
 

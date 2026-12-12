@@ -46,6 +46,32 @@ class TokenResponse(SQLModel):
     token_type: str = "bearer"
 
 
+class EmailIdentifierRequest(SQLModel):
+    email: EmailStr
+
+
+class TokenPasswordRedemption(SQLModel):
+    token: str = Field(min_length=40, max_length=128)
+    new_password: str = Field(min_length=12, max_length=128)
+
+    @field_validator("new_password")
+    @classmethod
+    def password_not_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("Password cannot be blank")
+        return value
+
+
+class EmailChangeRequest(SQLModel):
+    new_email: EmailStr
+    current_password: str = Field(min_length=1, max_length=128)
+
+
+class EmailChangeConfirmation(SQLModel):
+    token: str = Field(min_length=40, max_length=128)
+    new_email: EmailStr
+
+
 class ProjectCreate(SQLModel):
     name: str = Field(min_length=1, max_length=160)
     description: str = Field(default="", max_length=5000)
@@ -367,7 +393,5 @@ class EvidenceSubmissionPage(SQLModel):
     offset: int
 
 
-TaskSortField = Literal[
-    "status", "assignee", "milestone", "priority", "due_date", "created_at"
-]
+TaskSortField = Literal["status", "assignee", "milestone", "priority", "due_date", "created_at"]
 SortOrder = Literal["asc", "desc"]

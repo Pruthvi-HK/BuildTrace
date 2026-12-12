@@ -23,6 +23,10 @@ class AccountAuditType(StrEnum):
     RECOVERY_COMPLETED = "account.recovery_completed"
     EMAIL_CLAIMED = "account.email_claimed"
     EMAIL_CHANGED = "account.email_changed"
+    RECOVERY_TOKEN_ISSUED = "account.recovery_token_issued"
+    CLAIM_TOKEN_ISSUED = "account.claim_token_issued"
+    EMAIL_CHANGE_TOKEN_ISSUED = "account.email_change_token_issued"
+    DELIVERY_TERMINATED = "account.security_delivery_terminated"
     DEACTIVATED = "account.deactivated"
     REACTIVATED = "account.reactivated"
     ANONYMIZED = "account.anonymized"
@@ -51,6 +55,22 @@ _ACCOUNT_FIELDS: dict[str, dict[str, str]] = {
     AccountAuditType.RECOVERY_COMPLETED: {"auth_version": "positive_int"},
     AccountAuditType.EMAIL_CLAIMED: {"auth_version": "positive_int"},
     AccountAuditType.EMAIL_CHANGED: {"auth_version": "positive_int"},
+    AccountAuditType.RECOVERY_TOKEN_ISSUED: {
+        "purpose": "token_purpose",
+        "identity_generation": "positive_int",
+    },
+    AccountAuditType.CLAIM_TOKEN_ISSUED: {
+        "purpose": "token_purpose",
+        "identity_generation": "positive_int",
+    },
+    AccountAuditType.EMAIL_CHANGE_TOKEN_ISSUED: {
+        "purpose": "token_purpose",
+        "identity_generation": "positive_int",
+    },
+    AccountAuditType.DELIVERY_TERMINATED: {
+        "purpose": "token_purpose",
+        "failure_code": "delivery_failure",
+    },
     AccountAuditType.DEACTIVATED: {
         "auth_version": "positive_int",
         "membership_epoch": "positive_int",
@@ -81,6 +101,10 @@ _ACCOUNT_REQUIRED_FIELDS: dict[str, frozenset[str]] = {
     AccountAuditType.RECOVERY_COMPLETED: frozenset({"auth_version"}),
     AccountAuditType.EMAIL_CLAIMED: frozenset({"auth_version"}),
     AccountAuditType.EMAIL_CHANGED: frozenset({"auth_version"}),
+    AccountAuditType.RECOVERY_TOKEN_ISSUED: frozenset({"purpose", "identity_generation"}),
+    AccountAuditType.CLAIM_TOKEN_ISSUED: frozenset({"purpose", "identity_generation"}),
+    AccountAuditType.EMAIL_CHANGE_TOKEN_ISSUED: frozenset({"purpose", "identity_generation"}),
+    AccountAuditType.DELIVERY_TERMINATED: frozenset({"purpose", "failure_code"}),
     AccountAuditType.DEACTIVATED: frozenset({"auth_version", "membership_epoch"}),
     AccountAuditType.REACTIVATED: frozenset({"auth_version", "membership_epoch"}),
     AccountAuditType.ANONYMIZED: frozenset({"auth_version", "membership_epoch"}),
@@ -223,6 +247,23 @@ def _validate_metadata(
         if kind == "uuid" and isinstance(value, UUID):
             result[key] = str(value)
         elif kind == "positive_int" and type(value) is int and 0 < value <= 2**63 - 1:
+            result[key] = value
+        elif (
+            kind == "token_purpose"
+            and isinstance(value, str)
+            and value in {"password_recovery", "new_account_claim", "email_change_verification"}
+        ):
+            result[key] = value
+        elif (
+            kind == "delivery_failure"
+            and isinstance(value, str)
+            and value
+            in {
+                "token_ineligible",
+                "payload_invalid",
+                "delivery_exhausted",
+            }
+        ):
             result[key] = value
         elif kind == "reason" and isinstance(value, str) and value in _REASONS:
             result[key] = value

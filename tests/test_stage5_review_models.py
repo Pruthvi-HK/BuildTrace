@@ -25,8 +25,25 @@ from backend.app.models import (
 )
 
 PYTHON_STRIP_WHITESPACE_CODEPOINTS = (
-    9, 10, 11, 12, 13, 28, 29, 30, 31, 32, 133, 160, 5760,
-    *range(8192, 8203), 8232, 8233, 8239, 8287, 12288,
+    9,
+    10,
+    11,
+    12,
+    13,
+    28,
+    29,
+    30,
+    31,
+    32,
+    133,
+    160,
+    5760,
+    *range(8192, 8203),
+    8232,
+    8233,
+    8239,
+    8287,
+    12288,
 )
 
 
@@ -168,9 +185,7 @@ def test_database_rejects_invalid_review_values(session, decision, feedback):
 @pytest.mark.parametrize("length", [1, 5000])
 def test_feedback_length_boundaries_are_accepted(session, length):
     reviewer, _, project, submission = _review_context(session, "length")
-    review = _persist_review(
-        session, reviewer, project, submission, "rejected", "x" * length
-    )
+    review = _persist_review(session, reviewer, project, submission, "rejected", "x" * length)
     assert len(review.feedback) == length
 
 
@@ -367,17 +382,17 @@ def test_evidence_review_migration_upgrade_and_downgrade(test_engine):
             config.attributes["connection"] = connection
             command.upgrade(config, "head")
             connection.commit()
-            assert connection.execute(
-                text("SELECT version_num FROM alembic_version")
-            ).scalar_one() == "0010_security_operators"
-            assert connection.execute(
-                text("SELECT to_regclass('evidence_reviews')")
-            ).scalar_one()
+            assert (
+                connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
+                == "0011_account_recovery"
+            )
+            assert connection.execute(text("SELECT to_regclass('evidence_reviews')")).scalar_one()
             command.downgrade(config, "0007_identity_truncate_guard")
             connection.commit()
-            assert connection.execute(
-                text("SELECT to_regclass('evidence_reviews')")
-            ).scalar_one() is None
+            assert (
+                connection.execute(text("SELECT to_regclass('evidence_reviews')")).scalar_one()
+                is None
+            )
             command.upgrade(config, "head")
             connection.commit()
         finally:
@@ -459,9 +474,7 @@ class _MigrationConcurrencyResources:
         # another application schema, including after partial schema creation.
         try:
             with self.engine.begin() as connection:
-                connection.exec_driver_sql(
-                    f'DROP SCHEMA IF EXISTS "{self.schema}" CASCADE'
-                )
+                connection.exec_driver_sql(f'DROP SCHEMA IF EXISTS "{self.schema}" CASCADE')
         except BaseException as exc:
             errors.append(exc)
         return errors
@@ -512,9 +525,9 @@ def test_exceptional_schema_connection_cleanup_does_not_leak_pool_search_path(te
     with test_engine.connect() as checkout:
         search_path = checkout.exec_driver_sql("SHOW search_path").scalar_one()
         assert schema not in search_path
-        assert checkout.exec_driver_sql(
-            "SELECT to_regclass('pool_leak_marker')"
-        ).scalar_one() is None
+        assert (
+            checkout.exec_driver_sql("SELECT to_regclass('pool_leak_marker')").scalar_one() is None
+        )
         assert checkout.exec_driver_sql("SHOW lock_timeout").scalar_one() == "0"
         assert checkout.exec_driver_sql("SHOW statement_timeout").scalar_one() == "0"
     with test_engine.begin() as cleanup:
@@ -538,10 +551,13 @@ def test_migration_concurrency_setup_failure_cleans_all_acquired_resources(test_
     assert len(resources.connections) == 1
     assert all(connection.closed for connection in resources.connections)
     with test_engine.connect() as checkout:
-        assert checkout.execute(
-            text("SELECT to_regnamespace(:schema)"),
-            {"schema": resources.schema},
-        ).scalar_one() is None
+        assert (
+            checkout.execute(
+                text("SELECT to_regnamespace(:schema)"),
+                {"schema": resources.schema},
+            ).scalar_one()
+            is None
+        )
         search_path = checkout.exec_driver_sql("SHOW search_path").scalar_one()
         assert resources.schema not in search_path
         assert checkout.exec_driver_sql("SHOW lock_timeout").scalar_one() == "0"
@@ -549,7 +565,7 @@ def test_migration_concurrency_setup_failure_cleans_all_acquired_resources(test_
         normal_revision = checkout.exec_driver_sql(
             "SELECT version_num FROM public.alembic_version"
         ).scalar_one()
-        assert normal_revision == "0010_security_operators"
+        assert normal_revision == "0011_account_recovery"
 
 
 def test_evidence_review_downgrade_refuses_existing_history(test_engine):
@@ -558,9 +574,10 @@ def test_evidence_review_downgrade_refuses_existing_history(test_engine):
     try:
         connection.execute(
             text(
-                "INSERT INTO users (id, email, password_hash, is_active, created_at) "
-                "VALUES (:id, :email, 'hash', true, now()), "
-                "(:other, :other_email, 'hash', true, now())"
+                "INSERT INTO users (id, email, password_hash, is_active, created_at, "
+                "email_verification_state) VALUES (:id, :email, 'hash', true, now(), "
+                "'legacy_unverified'), "
+                "(:other, :other_email, 'hash', true, now(), 'legacy_unverified')"
             ),
             {
                 "id": user_id,
@@ -607,8 +624,10 @@ def test_evidence_review_downgrade_refuses_existing_history(test_engine):
                 "'approved', NULL, now())"
             ),
             {
-                "id": uuid4(), "project": project_id,
-                "submission": submission_id, "reviewer": user_id,
+                "id": uuid4(),
+                "project": project_id,
+                "submission": submission_id,
+                "reviewer": user_id,
             },
         )
         connection.commit()
@@ -654,8 +673,10 @@ def test_review_downgrade_lock_blocks_concurrent_insertion(test_engine):
                         "VALUES (:id, :project, :submission, :reviewer, 'approved', now())"
                     ),
                     {
-                        "id": uuid4(), "project": uuid4(),
-                        "submission": uuid4(), "reviewer": uuid4(),
+                        "id": uuid4(),
+                        "project": uuid4(),
+                        "submission": uuid4(),
+                        "reviewer": uuid4(),
                     },
                 )
                 writer.commit()
@@ -675,9 +696,10 @@ def test_review_downgrade_lock_blocks_concurrent_insertion(test_engine):
             assert insert_future.result(timeout=5) == "55P03"
             resume_downgrade.set()
             downgrade_future.result(timeout=10)
-        assert connection.execute(
-            text("SELECT version_num FROM alembic_version")
-        ).scalar_one() == "0007_identity_truncate_guard"
+        assert (
+            connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
+            == "0007_identity_truncate_guard"
+        )
     finally:
         resume_downgrade.set()
         event.remove(test_engine, "before_cursor_execute", pause_history_check)
@@ -695,9 +717,7 @@ def test_review_downgrade_locks_project_before_review_table(test_engine):
         config.attributes["connection"] = connection
         command.downgrade(config, "0008_evidence_reviews")
         connection.commit()
-        reviewer_id, submitter_id, project_id, task_id, submission_id = [
-            uuid4() for _ in range(5)
-        ]
+        reviewer_id, submitter_id, project_id, task_id, submission_id = [uuid4() for _ in range(5)]
         connection.execute(
             text(
                 "INSERT INTO users (id, email, password_hash, is_active, created_at) "
@@ -758,14 +778,10 @@ def test_review_downgrade_locks_project_before_review_table(test_engine):
         migration_connection.exec_driver_sql("SET lock_timeout = '5000ms'")
         migration_connection.exec_driver_sql("SET statement_timeout = '15000ms'")
         migration_connection.commit()
-        migration_pid = migration_connection.execute(
-            text("SELECT pg_backend_pid()")
-        ).scalar_one()
+        migration_pid = migration_connection.execute(text("SELECT pg_backend_pid()")).scalar_one()
         migration_attempted = Event()
 
-        def observe_ordered_lock_attempt(
-            conn, cursor, statement, parameters, context, executemany
-        ):
+        def observe_ordered_lock_attempt(conn, cursor, statement, parameters, context, executemany):
             del conn, cursor, parameters, context, executemany
             normalized = " ".join(statement.upper().split())
             if normalized.startswith(
@@ -774,9 +790,7 @@ def test_review_downgrade_locks_project_before_review_table(test_engine):
             ):
                 migration_attempted.set()
 
-        resources.add_listener(
-            test_engine, "before_cursor_execute", observe_ordered_lock_attempt
-        )
+        resources.add_listener(test_engine, "before_cursor_execute", observe_ordered_lock_attempt)
 
         def downgrade():
             config = Config("alembic.ini")
@@ -827,9 +841,7 @@ def test_review_downgrade_locks_project_before_review_table(test_engine):
             # The migration is queued at the project lock. It must not yet own
             # the review lock, so an ordinary review writer can acquire it.
             with _schema_connection(test_engine, schema) as observer:
-                observer.exec_driver_sql(
-                    "LOCK TABLE evidence_reviews IN ROW EXCLUSIVE MODE NOWAIT"
-                )
+                observer.exec_driver_sql("LOCK TABLE evidence_reviews IN ROW EXCLUSIVE MODE NOWAIT")
                 observer.commit()
 
             writer.execute(
@@ -849,16 +861,23 @@ def test_review_downgrade_locks_project_before_review_table(test_engine):
             assert future.result(timeout=10) == "refused-existing-history"
 
         with _schema_connection(test_engine, schema) as verify:
-            assert verify.execute(
-                text("SELECT count(*) FROM evidence_reviews WHERE submission_id = :id"),
-                {"id": submission_id},
-            ).scalar_one() == 1
-            assert verify.execute(
-                text("SELECT version_num FROM alembic_version")
-            ).scalar_one() == "0008_evidence_reviews"
+            assert (
+                verify.execute(
+                    text("SELECT count(*) FROM evidence_reviews WHERE submission_id = :id"),
+                    {"id": submission_id},
+                ).scalar_one()
+                == 1
+            )
+            assert (
+                verify.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
+                == "0008_evidence_reviews"
+            )
 
     assert all(connection.closed for connection in resources.connections)
     with test_engine.connect() as verify_normal_schema:
-        assert verify_normal_schema.execute(
-            text("SELECT version_num FROM public.alembic_version")
-        ).scalar_one() == "0010_security_operators"
+        assert (
+            verify_normal_schema.execute(
+                text("SELECT version_num FROM public.alembic_version")
+            ).scalar_one()
+            == "0011_account_recovery"
+        )

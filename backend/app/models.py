@@ -156,8 +156,10 @@ class User(SQLModel, table=True):
         sa_column=Column(BigInteger, nullable=False, server_default=text("1")),
     )
     email_verification_state: EmailVerificationState | None = Field(
+        # Preserve the ORM's accepted transitional fixture/service default. New
+        # public registration explicitly supplies pending_claim under schema v2.
         default=EmailVerificationState.LEGACY_UNVERIFIED,
-        sa_column=Column(String(32), nullable=True, server_default=text("'legacy_unverified'")),
+        sa_column=Column(String(32), nullable=True, server_default=text("'pending_claim'")),
     )
     email_verified_at: datetime | None = Field(
         default=None,
@@ -273,6 +275,10 @@ class AccountRecoveryToken(SQLModel, table=True):
             name="ck_account_recovery_tokens_positive_recipient_generation",
         ),
         CheckConstraint(
+            "issued_auth_version IS NULL OR issued_auth_version > 0",
+            name="ck_account_recovery_tokens_positive_issued_auth_version",
+        ),
+        CheckConstraint(
             "expires_at > created_at",
             name="ck_account_recovery_tokens_expiry_after_creation",
         ),
@@ -298,12 +304,164 @@ class AccountRecoveryToken(SQLModel, table=True):
         foreign_key="email_identity_generations.id", ondelete="RESTRICT", nullable=False
     )
     recipient_generation: int = Field(sa_column=Column(BigInteger, nullable=False))
+    issued_auth_version: int | None = Field(
+        default=None, sa_column=Column(BigInteger, nullable=True)
+    )
     purpose: AccountRecoveryTokenPurpose = Field(sa_column=Column(String(32), nullable=False))
     token_digest: bytes = Field(sa_column=Column(LargeBinary, nullable=False))
     created_at: datetime = Field(default_factory=utc_now, nullable=False)
     expires_at: datetime = Field(sa_column=Column(DateTime(timezone=True), nullable=False))
     consumed_at: datetime | None = Field(default=None)
     revoked_at: datetime | None = Field(default=None)
+
+
+class SecurityRateLimitBucket(SQLModel, table=True):
+    __tablename__ = "security_rate_limit_buckets"
+    __table_args__ = (
+        CheckConstraint("key_version > 0", name="ck_security_rate_buckets_positive_key_version"),
+        CheckConstraint(
+            "scope IN ('recipient_hour', 'source_minute', 'source_hour', "
+            "'redeem_15m', 'redeem_hour')",
+            name="ck_security_rate_buckets_scope",
+        ),
+        CheckConstraint(
+            "octet_length(key_digest) = 32", name="ck_security_rate_buckets_digest_length"
+        ),
+        CheckConstraint(
+            "counter >= 0 AND counter <= counter_limit",
+            name="ck_security_rate_buckets_counter_bounds",
+        ),
+        CheckConstraint("counter_limit > 0", name="ck_security_rate_buckets_positive_limit"),
+        CheckConstraint("window_end > window_start", name="ck_security_rate_buckets_window_order"),
+        CheckConstraint("expires_at >= window_end", name="ck_security_rate_buckets_expiry"),
+        UniqueConstraint(
+            "scope",
+            "key_version",
+            "key_digest",
+            "window_start",
+            name="uq_security_rate_buckets_identity_window",
+        ),
+        Index("ix_security_rate_buckets_expiry", "expires_at", "id"),
+    )
+
+    id: UUID = Field(default_factory=uuid4, primary_key=True)
+    scope: str = Field(max_length=32, nullable=False)
+    key_version: int = Field(sa_column=Column(SmallInteger, nullable=False))
+    key_digest: bytes = Field(sa_column=Column(LargeBinary, nullable=False))
+    window_start: datetime = Field(sa_column=Column(DateTime(timezone=True), nullable=False))
+    window_end: datetime = Field(sa_column=Column(DateTime(timezone=True), nullable=False))
+    counter: int = Field(
+        default=0, sa_column=Column(BigInteger, nullable=False, server_default=text("0"))
+    )
+    counter_limit: int = Field(sa_column=Column(BigInteger, nullable=False))
+    expires_at: datetime = Field(sa_column=Column(DateTime(timezone=True), nullable=False))
+    created_at: datetime = Field(default_factory=utc_now, nullable=False)
+
+
+class SecurityRedemptionReservation(SQLModel, table=True):
+    __tablename__ = "security_redemption_reservations"
+    __table_args__ = (
+        CheckConstraint(
+            "expires_at > created_at", name="ck_security_redemption_reservations_expiry"
+        ),
+        ForeignKeyConstraint(
+            ["quarter_bucket_id"], ["security_rate_limit_buckets.id"], ondelete="CASCADE"
+        ),
+        ForeignKeyConstraint(
+            ["hour_bucket_id"], ["security_rate_limit_buckets.id"], ondelete="CASCADE"
+        ),
+        Index("ix_security_redemption_reservations_expiry", "expires_at", "id"),
+    )
+
+    id: UUID = Field(default_factory=uuid4, primary_key=True)
+    quarter_bucket_id: UUID = Field(nullable=False)
+    hour_bucket_id: UUID = Field(nullable=False)
+    created_at: datetime = Field(default_factory=utc_now, nullable=False)
+    expires_at: datetime = Field(nullable=False)
+
+
+class SecurityKeyRegistry(SQLModel, table=True):
+    __tablename__ = "security_key_registry"
+    __table_args__ = (
+        CheckConstraint(
+            "purpose IN ('email_identity_hmac', 'rate_limit_hmac', 'outbox_aead')",
+            name="ck_security_key_registry_purpose",
+        ),
+        CheckConstraint("key_version > 0", name="ck_security_key_registry_positive_version"),
+        CheckConstraint(
+            "octet_length(key_fingerprint) = 32", name="ck_security_key_registry_fingerprint_length"
+        ),
+    )
+
+    purpose: str = Field(max_length=24, primary_key=True)
+    key_version: int = Field(sa_column=Column(SmallInteger, nullable=False))
+    key_fingerprint: bytes = Field(sa_column=Column(LargeBinary, nullable=False))
+    registered_at: datetime = Field(default_factory=utc_now, nullable=False)
+
+
+class SecurityEmailOutbox(SQLModel, table=True):
+    __tablename__ = "security_email_outbox"
+    __table_args__ = (
+        CheckConstraint("key_version > 0", name="ck_security_email_outbox_positive_key_version"),
+        CheckConstraint("octet_length(nonce) = 12", name="ck_security_email_outbox_nonce_length"),
+        CheckConstraint(
+            "octet_length(ciphertext) BETWEEN 17 AND 8192 OR ciphertext IS NULL",
+            name="ck_security_email_outbox_ciphertext_length",
+        ),
+        CheckConstraint(
+            "attempt_count BETWEEN 0 AND 8", name="ck_security_email_outbox_attempt_bounds"
+        ),
+        CheckConstraint(
+            "state IN ('pending', 'leased', 'sent', 'terminal')",
+            name="ck_security_email_outbox_state",
+        ),
+        CheckConstraint(
+            "(state = 'leased' AND lease_token IS NOT NULL AND lease_expires_at IS NOT NULL "
+            "AND ciphertext IS NOT NULL) OR "
+            "(state <> 'leased' AND lease_token IS NULL AND lease_expires_at IS NULL)",
+            name="ck_security_email_outbox_lease_state",
+        ),
+        CheckConstraint(
+            "(state IN ('pending', 'leased') AND ciphertext IS NOT NULL AND sent_at IS NULL "
+            "AND terminal_at IS NULL) OR "
+            "(state = 'sent' AND ciphertext IS NULL AND sent_at IS NOT NULL "
+            "AND terminal_at IS NULL) OR "
+            "(state = 'terminal' AND ciphertext IS NULL AND terminal_at IS NOT NULL "
+            "AND sent_at IS NULL)",
+            name="ck_security_email_outbox_terminal_state",
+        ),
+        CheckConstraint(
+            "attempt_count = 0 OR last_attempt_at IS NOT NULL",
+            name="ck_security_email_outbox_attempt_timestamp",
+        ),
+        CheckConstraint(
+            "(state = 'terminal' AND safe_failure_code IS NOT NULL) OR "
+            "(state <> 'terminal' AND safe_failure_code IS NULL)",
+            name="ck_security_email_outbox_failure_state",
+        ),
+        UniqueConstraint("key_version", "nonce", name="uq_security_email_outbox_key_nonce"),
+        UniqueConstraint("token_id", name="uq_security_email_outbox_token"),
+        ForeignKeyConstraint(["token_id"], ["account_recovery_tokens.id"], ondelete="RESTRICT"),
+        Index("ix_security_email_outbox_due", "state", "available_at", "lease_expires_at"),
+    )
+
+    id: UUID = Field(default_factory=uuid4, primary_key=True)
+    token_id: UUID = Field(nullable=False)
+    key_version: int = Field(sa_column=Column(SmallInteger, nullable=False))
+    nonce: bytes = Field(sa_column=Column(LargeBinary, nullable=False))
+    ciphertext: bytes | None = Field(default=None, sa_column=Column(LargeBinary, nullable=True))
+    state: str = Field(default="pending", max_length=16, nullable=False)
+    attempt_count: int = Field(
+        default=0, sa_column=Column(SmallInteger, nullable=False, server_default=text("0"))
+    )
+    available_at: datetime = Field(default_factory=utc_now, nullable=False)
+    last_attempt_at: datetime | None = Field(default=None)
+    lease_token: UUID | None = Field(default=None)
+    lease_expires_at: datetime | None = Field(default=None)
+    sent_at: datetime | None = Field(default=None)
+    terminal_at: datetime | None = Field(default=None)
+    safe_failure_code: str | None = Field(default=None, max_length=48)
+    created_at: datetime = Field(default_factory=utc_now, nullable=False)
 
 
 class AccountSecurityEvent(SQLModel, table=True):
@@ -400,9 +558,7 @@ class PlatformSecurityEvent(SQLModel, table=True):
             "occurred_at",
             "id",
         ),
-        Index(
-            "ix_platform_security_events_case_time", "case_id", "occurred_at", "id"
-        ),
+        Index("ix_platform_security_events_case_time", "case_id", "occurred_at", "id"),
         ForeignKeyConstraint(
             ["actor_operator_episode_id", "actor_operator_generation", "actor_user_id"],
             [
@@ -798,7 +954,11 @@ class SecurityProtocolState(SQLModel, table=True):
         CheckConstraint("singleton_id = 1", name="ck_security_protocol_state_singleton"),
         CheckConstraint("protocol_version = 1", name="ck_security_protocol_state_protocol_version"),
         CheckConstraint(
-            "schema_capability = 'account_security_v1'",
+            "identity_key_version > 0",
+            name="ck_security_protocol_state_positive_identity_key_version",
+        ),
+        CheckConstraint(
+            "schema_capability IN ('account_security_v1', 'account_security_v2')",
             name="ck_security_protocol_state_schema_capability",
         ),
         CheckConstraint(
@@ -808,7 +968,11 @@ class SecurityProtocolState(SQLModel, table=True):
 
     singleton_id: int = Field(sa_column=Column(SmallInteger, primary_key=True, default=1))
     protocol_version: int = Field(default=1, nullable=False)
-    schema_capability: str = Field(default="account_security_v1", max_length=32, nullable=False)
+    schema_capability: str = Field(default="account_security_v2", max_length=32, nullable=False)
+    identity_key_version: int = Field(
+        default=1,
+        sa_column=Column(SmallInteger, nullable=False, server_default=text("1")),
+    )
     state: str = Field(default="prepared", max_length=16, nullable=False)
     updated_at: datetime = Field(default_factory=utc_now, nullable=False)
 

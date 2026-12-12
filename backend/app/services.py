@@ -3,7 +3,7 @@ from contextlib import contextmanager
 from datetime import UTC, date, datetime
 from uuid import UUID
 
-from sqlalchemy import func, true
+from sqlalchemy import func, text, true
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlmodel import Session, select
 
@@ -65,6 +65,10 @@ from backend.app.storage import (
 
 
 class DuplicateEmailError(Exception):
+    pass
+
+
+class AccountSecurityUnavailableError(Exception):
     pass
 
 
@@ -461,13 +465,76 @@ def _require_no_assigned_tasks(session: Session, project_id: UUID, user_id: UUID
 
 
 def register_user(session: Session, email: str, password_hash: str) -> User:
-    user = User(email=email.lower(), password_hash=password_hash)
+    from backend.app.account_security import (
+        AccountSecurityUnavailable,
+        get_or_create_email_identity,
+        issue_account_token,
+    )
+    from backend.app.models import AccountRecoveryTokenPurpose, EmailVerificationState
+
+    settings = get_settings()
+    apply_request_deadlines(
+        session,
+        lock_ms=settings.evidence_db_lock_timeout_ms,
+        statement_ms=settings.evidence_db_statement_timeout_ms,
+    )
+    capability = session.execute(
+        text("SELECT schema_capability FROM security_protocol_state WHERE singleton_id = 1")
+    ).scalar_one_or_none()
+    if capability not in {"account_security_v1", "account_security_v2"}:
+        raise AccountSecurityUnavailableError
+    normalized_email = email.strip().lower()
+    if capability == "account_security_v2":
+        # Serialize canonical-address creation with email changes before a user
+        # row or unique-email index entry can be created.
+        get_or_create_email_identity(session, normalized_email)
+    if session.exec(select(User.id).where(func.lower(User.email) == normalized_email)).first():
+        session.rollback()
+        raise DuplicateEmailError
+    if capability == "account_security_v2":
+        # No production delivery adapter is approved/configured in this subphase.
+        # Fail before creating an account rather than creating an unclaimable account.
+        if get_settings().app_environment != "test":
+            raise AccountSecurityUnavailableError
+        user = User(
+            email=normalized_email,
+            password_hash=password_hash,
+            email_verification_state=EmailVerificationState.PENDING_CLAIM,
+        )
+    else:
+        user = User(
+            email=normalized_email,
+            password_hash=password_hash,
+            email_verification_state=EmailVerificationState.LEGACY_UNVERIFIED,
+        )
     session.add(user)
     try:
+        if capability == "account_security_v2":
+            session.flush()
+            issue_account_token(
+                session,
+                user=user,
+                email=user.email,
+                purpose=AccountRecoveryTokenPurpose.NEW_ACCOUNT_CLAIM,
+            )
         session.commit()
-    except IntegrityError:
+    except IntegrityError as exc:
         session.rollback()
-        raise DuplicateEmailError from None
+        original = getattr(exc, "orig", None)
+        diagnostic = getattr(original, "diag", None)
+        if (
+            getattr(original, "sqlstate", None) == "23505"
+            and getattr(diagnostic, "constraint_name", None) == "ix_users_email"
+        ):
+            raise DuplicateEmailError from None
+        if capability == "account_security_v2":
+            raise AccountSecurityUnavailableError from None
+        raise
+    except Exception as exc:
+        session.rollback()
+        if isinstance(exc, AccountSecurityUnavailable):
+            raise AccountSecurityUnavailableError from None
+        raise
     session.refresh(user)
     return user
 

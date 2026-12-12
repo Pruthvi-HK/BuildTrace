@@ -1,6 +1,8 @@
 import asyncio
 import contextvars
+import ipaddress
 import sys
+import time
 from datetime import date
 from typing import Annotated
 from urllib.parse import quote
@@ -11,10 +13,21 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response,
 from fastapi.responses import StreamingResponse
 from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy.exc import DBAPIError
+from sqlmodel import Session as DatabaseSession
 from sqlmodel import select
 from starlette.datastructures import UploadFile
 from starlette.formparsers import MultiPartException, MultiPartParser
 
+from backend.app.account_security import (
+    AccountAddressConflict,
+    AccountSecurityRejected,
+    AccountSecurityUnavailable,
+    confirm_email_change,
+    redeem_recovery_or_claim,
+    request_account_token,
+    request_email_change,
+)
+from backend.app.account_tokens import AccountRecoveryTokenPurpose
 from backend.app.authorization import require_account_eligible
 from backend.app.config import get_settings
 from backend.app.dependencies import CurrentUser, SessionDep, get_current_user, oauth2_scheme
@@ -25,7 +38,16 @@ from backend.app.evidence_db import (
 )
 from backend.app.evidence_storage_admin import get_database_storage_identity
 from backend.app.models import EvidenceScanStatus, Membership, TaskPriority, TaskStatus, User
+from backend.app.rate_limits import (
+    RateLimitUnavailable,
+    admit_source_request,
+    reserve_redemption_attempt,
+    settle_redemption_attempt,
+)
 from backend.app.schemas import (
+    EmailChangeConfirmation,
+    EmailChangeRequest,
+    EmailIdentifierRequest,
     EvidenceReviewCreate,
     EvidenceReviewCreatedRead,
     EvidenceReviewHistoryRead,
@@ -52,6 +74,7 @@ from backend.app.schemas import (
     TaskRead,
     TaskSortField,
     TaskUpdate,
+    TokenPasswordRedemption,
     TokenResponse,
     UserCreate,
     UserRead,
@@ -110,6 +133,15 @@ from backend.app.storage import (
 )
 
 router = APIRouter(prefix="/api/v1")
+
+PUBLIC_ACCOUNT_SECURITY_MIN_RESPONSE_SECONDS = 0.2
+
+
+def _pad_public_account_security_response(started_at: float) -> None:
+    """Apply a small bounded floor in the sync route's worker thread."""
+    remaining = PUBLIC_ACCOUNT_SECURITY_MIN_RESPONSE_SECONDS - (time.monotonic() - started_at)
+    if remaining > 0:
+        time.sleep(remaining)
 
 
 def get_evidence_user(
@@ -272,12 +304,228 @@ def _membership_read(membership: Membership) -> MembershipRead:
 
 
 @router.post("/auth/register", response_model=UserRead, status_code=status.HTTP_201_CREATED)
-def register(data: UserCreate, session: SessionDep) -> User:
+def register(data: UserCreate, session: SessionDep, request: Request) -> User:
     try:
+        from backend.app.account_security import schema_capability
+        from backend.app.config import get_settings
+        from backend.app.services import AccountSecurityUnavailableError
+
+        if schema_capability(session) == "account_security_v2":
+            if not admit_source_request(session, _account_security_source(request)):
+                raise HTTPException(status_code=429, detail={"code": "request_rate_limited"})
+            settings = get_settings()
+            if settings.app_environment != "test":
+                raise HTTPException(
+                    status_code=503,
+                    detail={"code": "account_security_unavailable"},
+                )
         return register_user(session, str(data.email), hash_password(data.password))
     except DuplicateEmailError:
         raise HTTPException(
             status_code=409, detail="An account with this email already exists"
+        ) from None
+    except AccountSecurityUnavailableError:
+        raise HTTPException(
+            status_code=503, detail={"code": "account_security_unavailable"}
+        ) from None
+
+
+def _account_security_source(request: Request) -> str:
+    host = request.client.host if request.client is not None else None
+    try:
+        return ipaddress.ip_address(host).compressed if host else "unknown"
+    except ValueError:
+        return "unknown"
+
+
+def _require_account_security_v2(session: DatabaseSession) -> None:
+    from backend.app.account_security import require_v2
+
+    try:
+        require_v2(session)
+    except AccountSecurityUnavailable:
+        raise HTTPException(
+            status_code=503, detail={"code": "account_security_unavailable"}
+        ) from None
+
+
+@router.post("/auth/recovery-requests", status_code=status.HTTP_202_ACCEPTED)
+def recovery_request(
+    data: EmailIdentifierRequest, session: SessionDep, request: Request
+) -> dict[str, bool]:
+    started_at = time.monotonic()
+    _require_account_security_v2(session)
+    try:
+        if not admit_source_request(session, _account_security_source(request)):
+            return {"accepted": True}
+        request_account_token(
+            session, str(data.email), AccountRecoveryTokenPurpose.PASSWORD_RECOVERY
+        )
+        return {"accepted": True}
+    except RateLimitUnavailable:
+        raise HTTPException(
+            status_code=503, detail={"code": "account_security_unavailable"}
+        ) from None
+    except AccountSecurityUnavailable:
+        session.rollback()
+        raise HTTPException(
+            status_code=503, detail={"code": "account_security_unavailable"}
+        ) from None
+    finally:
+        _pad_public_account_security_response(started_at)
+
+
+@router.post("/auth/email-claim-requests", status_code=status.HTTP_202_ACCEPTED)
+def email_claim_request(
+    data: EmailIdentifierRequest, session: SessionDep, request: Request
+) -> dict[str, bool]:
+    started_at = time.monotonic()
+    _require_account_security_v2(session)
+    try:
+        if not admit_source_request(session, _account_security_source(request)):
+            return {"accepted": True}
+        request_account_token(
+            session, str(data.email), AccountRecoveryTokenPurpose.NEW_ACCOUNT_CLAIM
+        )
+        return {"accepted": True}
+    except RateLimitUnavailable:
+        raise HTTPException(
+            status_code=503, detail={"code": "account_security_unavailable"}
+        ) from None
+    except AccountSecurityUnavailable:
+        session.rollback()
+        raise HTTPException(
+            status_code=503, detail={"code": "account_security_unavailable"}
+        ) from None
+    finally:
+        _pad_public_account_security_response(started_at)
+
+
+def _redeem_password_token(
+    *,
+    session: DatabaseSession,
+    request: Request,
+    payload: TokenPasswordRedemption,
+    purpose: AccountRecoveryTokenPurpose,
+) -> Response:
+    _require_account_security_v2(session)
+    try:
+        if not admit_source_request(session, _account_security_source(request)):
+            raise HTTPException(status_code=429, detail={"code": "request_rate_limited"})
+        reservation = reserve_redemption_attempt(session, _account_security_source(request))
+        if reservation is None:
+            raise HTTPException(status_code=429, detail={"code": "redemption_rate_limited"})
+        try:
+            redeem_recovery_or_claim(
+                session, raw_token=payload.token, new_password=payload.new_password, purpose=purpose
+            )
+        except AccountSecurityRejected:
+            session.rollback()
+            settle_redemption_attempt(session, reservation, failed=True)
+            raise HTTPException(status_code=400, detail={"code": "account_token_invalid"}) from None
+        except Exception:
+            session.rollback()
+            settle_redemption_attempt(session, reservation, failed=False)
+            raise
+        settle_redemption_attempt(session, reservation, failed=False)
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
+    except RateLimitUnavailable:
+        session.rollback()
+        raise HTTPException(
+            status_code=503, detail={"code": "account_security_unavailable"}
+        ) from None
+    except AccountSecurityUnavailable:
+        session.rollback()
+        raise HTTPException(
+            status_code=503, detail={"code": "account_security_unavailable"}
+        ) from None
+
+
+@router.post("/auth/recovery-redemptions", status_code=status.HTTP_204_NO_CONTENT)
+def recovery_redemption(
+    payload: TokenPasswordRedemption, session: SessionDep, request: Request
+) -> Response:
+    return _redeem_password_token(
+        session=session,
+        request=request,
+        payload=payload,
+        purpose=AccountRecoveryTokenPurpose.PASSWORD_RECOVERY,
+    )
+
+
+@router.post("/auth/email-claims", status_code=status.HTTP_204_NO_CONTENT)
+def email_claim(
+    payload: TokenPasswordRedemption, session: SessionDep, request: Request
+) -> Response:
+    return _redeem_password_token(
+        session=session,
+        request=request,
+        payload=payload,
+        purpose=AccountRecoveryTokenPurpose.NEW_ACCOUNT_CLAIM,
+    )
+
+
+@router.post("/auth/email-change-requests", status_code=status.HTTP_202_ACCEPTED)
+def email_change_request(
+    payload: EmailChangeRequest, session: SessionDep, user: CurrentUser, request: Request
+) -> dict[str, bool]:
+    _require_account_security_v2(session)
+    try:
+        if not admit_source_request(session, _account_security_source(request)):
+            raise HTTPException(status_code=429, detail={"code": "request_rate_limited"})
+        request_email_change(
+            session,
+            user,
+            new_email=str(payload.new_email),
+            current_password=payload.current_password,
+        )
+        return {"accepted": True}
+    except AccountAddressConflict:
+        raise HTTPException(status_code=409, detail={"code": "email_unavailable"}) from None
+    except AccountSecurityRejected:
+        raise HTTPException(
+            status_code=401, detail={"code": "account_authorization_invalid"}
+        ) from None
+    except (AccountSecurityUnavailable, RateLimitUnavailable):
+        session.rollback()
+        raise HTTPException(
+            status_code=503, detail={"code": "account_security_unavailable"}
+        ) from None
+
+
+@router.post("/auth/email-change-confirmations", status_code=status.HTTP_204_NO_CONTENT)
+def email_change_confirmation(
+    payload: EmailChangeConfirmation, session: SessionDep, user: CurrentUser, request: Request
+) -> Response:
+    _require_account_security_v2(session)
+    try:
+        if not admit_source_request(session, _account_security_source(request)):
+            raise HTTPException(status_code=429, detail={"code": "request_rate_limited"})
+        reservation = reserve_redemption_attempt(session, _account_security_source(request))
+        if reservation is None:
+            raise HTTPException(status_code=429, detail={"code": "redemption_rate_limited"})
+        try:
+            confirm_email_change(
+                session, user, raw_token=payload.token, new_email=str(payload.new_email)
+            )
+        except AccountAddressConflict:
+            session.rollback()
+            settle_redemption_attempt(session, reservation, failed=True)
+            raise HTTPException(status_code=409, detail={"code": "email_unavailable"}) from None
+        except AccountSecurityRejected:
+            session.rollback()
+            settle_redemption_attempt(session, reservation, failed=True)
+            raise HTTPException(status_code=400, detail={"code": "account_token_invalid"}) from None
+        except Exception:
+            session.rollback()
+            settle_redemption_attempt(session, reservation, failed=False)
+            raise
+        settle_redemption_attempt(session, reservation, failed=False)
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
+    except (AccountSecurityUnavailable, RateLimitUnavailable):
+        session.rollback()
+        raise HTTPException(
+            status_code=503, detail={"code": "account_security_unavailable"}
         ) from None
 
 
@@ -897,7 +1145,7 @@ def download_evidence_file(
         display_name = sanitize_filename(original_filename)
         ascii_name = display_name.encode("ascii", "replace").decode("ascii").replace('"', "_")
         disposition = (
-            f"attachment; filename=\"{ascii_name}\"; "
+            f'attachment; filename="{ascii_name}"; '
             f"filename*=UTF-8''{quote(display_name, safe='')}"
         )
         opened_stream = file_stream

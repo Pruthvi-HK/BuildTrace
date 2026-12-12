@@ -5,8 +5,11 @@ from fastapi.testclient import TestClient
 from sqlmodel import Session, select
 
 from backend.app.dependencies import get_session
+from backend.app.email_delivery import decrypt_delivery
 from backend.app.main import app
 from backend.app.models import (
+    AccountRecoveryToken,
+    AccountRecoveryTokenPurpose,
     EvidenceReview,
     EvidenceStorageIdentity,
     EvidenceSubmission,
@@ -14,6 +17,7 @@ from backend.app.models import (
     Milestone,
     MilestoneStatus,
     ProjectRole,
+    SecurityEmailOutbox,
     Task,
     TaskStatus,
 )
@@ -55,6 +59,22 @@ def test_end_to_end_submission_review_resubmission_and_archive(
         response = client.post("/api/v1/auth/register", json={"email": email, "password": password})
         assert response.status_code == 201, response.text
         registered[role] = response.json()
+        account_id = response.json()["id"]
+        pending = session.exec(
+            select(AccountRecoveryToken).where(
+                AccountRecoveryToken.user_id == account_id,
+                AccountRecoveryToken.purpose == AccountRecoveryTokenPurpose.NEW_ACCOUNT_CLAIM,
+            )
+        ).one()
+        outbox = session.exec(
+            select(SecurityEmailOutbox).where(SecurityEmailOutbox.token_id == pending.id)
+        ).one()
+        claim_token = decrypt_delivery(session, outbox, pending).token
+        claimed = client.post(
+            "/api/v1/auth/email-claims",
+            json={"token": claim_token, "new_password": password},
+        )
+        assert claimed.status_code == 204, claimed.text
         login = client.post("/api/v1/auth/login", data={"username": email, "password": password})
         assert login.status_code == 200, login.text
         tokens[role] = {"Authorization": f"Bearer {login.json()['access_token']}"}

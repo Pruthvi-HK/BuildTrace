@@ -1,3 +1,4 @@
+import hashlib
 import os
 import secrets
 
@@ -59,6 +60,22 @@ def pytest_sessionstart(session: pytest.Session) -> None:
     os.environ["BUILDTRACE_TEST_DATABASE_URL"] = test_database_url
     os.environ["DATABASE_URL"] = test_database_url
     os.environ.setdefault("JWT_SECRET", secrets.token_urlsafe(32))
+    os.environ.setdefault("APP_ENVIRONMENT", "test")
+    os.environ.setdefault(
+        "ACCOUNT_IDENTITY_HMAC_KEY",
+        hashlib.sha256(b"buildtrace pytest identity key only").hexdigest(),
+    )
+    os.environ.setdefault(
+        "ACCOUNT_RATE_LIMIT_HMAC_KEY",
+        hashlib.sha256(b"buildtrace pytest rate key only").hexdigest(),
+    )
+    os.environ.setdefault(
+        "ACCOUNT_OUTBOX_AEAD_KEY",
+        hashlib.sha256(b"buildtrace pytest outbox key only").hexdigest(),
+    )
+    os.environ.setdefault("ACCOUNT_IDENTITY_HMAC_KEY_VERSION", "1")
+    os.environ.setdefault("ACCOUNT_RATE_LIMIT_HMAC_KEY_VERSION", "1")
+    os.environ.setdefault("ACCOUNT_OUTBOX_AEAD_KEY_VERSION", "1")
 
 
 @pytest.fixture(scope="session")
@@ -112,7 +129,8 @@ def _truncate_test_data(test_engine):
             connection.execute(
                 text(
                     "TRUNCATE TABLE projects, users, memberships, "
-                    "email_identity_generations CASCADE"
+                    "email_identity_generations, security_rate_limit_buckets, "
+                    "security_key_registry CASCADE"
                 )
             )
             connection.execute(

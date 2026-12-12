@@ -1,8 +1,10 @@
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 from sqlmodel import Session, select
 
@@ -19,16 +21,43 @@ def validate_security_compatibility() -> str:
     """Fail closed unless the database protocol row is supported by this binary."""
     with Session(engine) as session:
         row = session.exec(
-            select(SecurityProtocolState).where(SecurityProtocolState.singleton_id == 1)
+            select(
+                SecurityProtocolState.singleton_id,
+                SecurityProtocolState.protocol_version,
+                SecurityProtocolState.schema_capability,
+                SecurityProtocolState.state,
+            ).where(SecurityProtocolState.singleton_id == 1)
         ).first()
+        if row is None:
+            raise RuntimeError("Database security protocol is unavailable or unsupported")
+        if isinstance(row, tuple):
+            singleton_id, protocol_version, schema_capability, state = row
+        else:
+            singleton_id = row.singleton_id
+            protocol_version = row.protocol_version
+            schema_capability = row.schema_capability
+            state = row.state
         if (
-            row is None
-            or row.protocol_version != 1
-            or row.schema_capability != "account_security_v1"
-            or row.state not in {"prepared", "active"}
+            singleton_id != 1
+            or protocol_version != 1
+            or schema_capability not in {"account_security_v1", "account_security_v2"}
+            or state not in {"prepared", "active"}
         ):
             raise RuntimeError("Database security protocol is unavailable or unsupported")
-        state = row.state
+        if schema_capability == "account_security_v2":
+            try:
+                key_version = session.execute(
+                    text(
+                        "SELECT identity_key_version FROM security_protocol_state "
+                        "WHERE singleton_id = 1"
+                    )
+                ).scalar_one()
+            except Exception:
+                raise RuntimeError(
+                    "Database security protocol is unavailable or unsupported"
+                ) from None
+            if key_version <= 0:
+                raise RuntimeError("Database security protocol is unavailable or unsupported")
         session.rollback()
         return state
 
@@ -53,6 +82,42 @@ app.include_router(router)
 @app.exception_handler(ServiceError)
 async def service_error_handler(_request: Request, error: ServiceError) -> JSONResponse:
     return JSONResponse(status_code=error.status_code, content={"detail": error.detail})
+
+
+_SECRET_BEARING_AUTH_PATHS = {
+    "/api/v1/auth/register",
+    "/api/v1/auth/login",
+    "/api/v1/auth/recovery-redemptions",
+    "/api/v1/auth/email-claims",
+    "/api/v1/auth/email-change-requests",
+    "/api/v1/auth/email-change-confirmations",
+}
+
+
+@app.exception_handler(RequestValidationError)
+async def request_validation_error_handler(
+    request: Request, error: RequestValidationError
+) -> JSONResponse:
+    if request.url.path not in _SECRET_BEARING_AUTH_PATHS:
+        # Preserve FastAPI's useful validation contract for unrelated APIs.
+        from fastapi.exception_handlers import request_validation_exception_handler
+
+        return await request_validation_exception_handler(request, error)
+
+    # Pydantic errors can include `input`, context and custom text derived from
+    # submitted values. Secret-bearing auth bodies therefore return only safe
+    # locations and error types, including when JSON parsing itself fails.
+    safe_errors = []
+    for item in error.errors():
+        location = [part for part in item.get("loc", ()) if isinstance(part, (str, int))]
+        safe_errors.append(
+            {
+                "loc": location,
+                "type": str(item.get("type", "invalid_request")),
+                "msg": "Invalid request value",
+            }
+        )
+    return JSONResponse(status_code=422, content={"detail": safe_errors})
 
 
 @app.exception_handler(AccountAuthorizationFailure)

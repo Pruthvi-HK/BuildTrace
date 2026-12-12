@@ -76,15 +76,21 @@ def _governance(session: Session) -> PlatformSecurityGovernance:
 
 def _compatibility(session: Session) -> None:
     state = session.exec(
-        select(SecurityProtocolState)
+        select(
+            SecurityProtocolState.singleton_id,
+            SecurityProtocolState.protocol_version,
+            SecurityProtocolState.schema_capability,
+            SecurityProtocolState.state,
+        )
         .where(SecurityProtocolState.singleton_id == 1)
         .execution_options(populate_existing=True)
     ).first()
     if (
         state is None
-        or state.protocol_version != 1
-        or state.schema_capability != "account_security_v1"
-        or state.state != "prepared"
+        or state[0] != 1
+        or state[1] != 1
+        or state[2] not in {"account_security_v1", "account_security_v2"}
+        or state[3] != "prepared"
     ):
         raise SecurityAdministrationError("security_protocol_unavailable")
 
@@ -237,8 +243,7 @@ def _record_request_with_case_id(
         if target_identity is None:
             raise SecurityAdministrationError("target_identity_unavailable")
         if target_identity.human_subject_id == identity.human_subject_id or any(
-            row.human_subject_id == target_identity.human_subject_id
-            for row in active_operator_rows
+            row.human_subject_id == target_identity.human_subject_id for row in active_operator_rows
         ):
             raise SecurityAdministrationError("operator_identity_already_active")
     if operation == "revoke_operator" and (
@@ -745,11 +750,7 @@ def _execute_approved_case(session, case, targets, accounts, now, current_operat
         ):
             raise SecurityAdministrationError("target_state_changed")
         operational_count = len(
-            {
-                row.human_subject_id
-                for row in active_rows
-                if _eligible(accounts[row.user_id])
-            }
+            {row.human_subject_id for row in active_rows if _eligible(accounts[row.user_id])}
         )
         if operational_count <= 2:
             raise SecurityAdministrationError("minimum_operators_required")

@@ -63,6 +63,8 @@ def _valid_value(kind):
         "operation": "provision_operator",
         "decision": "approve",
         "case_state": "completed",
+        "token_purpose": "password_recovery",
+        "delivery_failure": "payload_invalid",
     }[kind]
 
 
@@ -153,9 +155,12 @@ def test_audit_writer_rejects_incomplete_metadata_before_persistence(session):
             correlation_id=uuid4(),
             metadata={"auth_version": 2},
         )
-    assert session.exec(
-        select(AccountSecurityEvent).where(AccountSecurityEvent.subject_user_id == user_id)
-    ).all() == []
+    assert (
+        session.exec(
+            select(AccountSecurityEvent).where(AccountSecurityEvent.subject_user_id == user_id)
+        ).all()
+        == []
+    )
 
 
 @pytest.mark.parametrize("missing", ["operation_type", "decision", "case_state", "all"])

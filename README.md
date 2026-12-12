@@ -1,4 +1,4 @@
-﻿# BuildTrace
+# BuildTrace
 
 BuildTrace is a project workspace for student teams, project leaders, and faculty mentors. This repository is being built in the stages defined in [`spec.md`](spec.md).
 
@@ -110,6 +110,12 @@ Run backend tests and lint with `uv run pytest tests -q` and `uv run ruff check 
 - `POST /api/v1/auth/register`
 - `POST /api/v1/auth/login` (OAuth2 password form)
 - `GET /api/v1/auth/me`
+- `POST /api/v1/auth/recovery-requests`
+- `POST /api/v1/auth/recovery-redemptions`
+- `POST /api/v1/auth/email-claim-requests`
+- `POST /api/v1/auth/email-claims`
+- `POST /api/v1/auth/email-change-requests`
+- `POST /api/v1/auth/email-change-confirmations`
 - `POST /api/v1/projects`
 - `GET /api/v1/projects`
 - `GET /api/v1/projects/{project_id}`
@@ -123,3 +129,7 @@ Run backend tests and lint with `uv run pytest tests -q` and `uv run ruff check 
 - `POST /api/v1/projects/{project_id}/leadership-transfer`
 
 The backend exposes Stage 1–5 APIs, including evidence review, history, and pending-queue endpoints. Frontend workflows remain unimplemented.
+
+## Stage 5A status
+
+Subphases 2.1-2.4 are accepted; Phase 2.4 targeted independent security re-review passed and administrative closure is authorized. Its final backend run collected 471 tests: 466 passed, 0 failed, and the same 5 existing platform-specific skips. Recovery, concurrency and migration modules passed 79 tests; two independent recovery concurrency/migration repeats passed 39 tests each. Ruff, Python compilation, `git diff --check` and guarded Alembic check passed; no new skips, test-only failpoint triggers or isolated recovery schemas remained. The dedicated test database is at `0011_account_recovery`, capability `account_security_v2`, protocol `prepared`. Phase 2.4 adds prepared-compatible registration, fresh-password pending and eligible legacy claims, password recovery, authenticated email change with current-password reauthentication, three purpose-bound tokens with at least 256-bit entropy and 15-minute expiry, digest-only token-table storage, auth-version and identity-generation binding, PostgreSQL rate limiting, key-separated AES-256-GCM encrypted delivery outbox, fenced bounded delivery attempts, mandatory transactional audit, secret-safe validation errors and bounded public-request timing mitigation. Production email delivery and production operator commands remain disabled; no approved production host authenticator, production email keys or provider configuration exists. Delivery is at-least-once, not exactly-once. Under schema 0010, transitional registration/login remain supported and new 2.4 routes fail closed; under 0011, v2 registration fails closed when secure delivery is unavailable. Existing duplicate-registration HTTP 409 behavior remains and can reveal address registration. Generic recovery and claim responses plus bounded timing reduce enumeration signals but do not prove complete timing non-enumeration; database contention and infrastructure latency remain residual signals. Migration upgrade-versus-registration contention was tested in both orders. Existing downgrade tests cover token-writer-first and downgrade-lock-first; they do not directly establish downgrade-versus-v2-registration safety. Old-worker draining and fencing remain mandatory, and no safety claim is made for live unfenced workers. The earlier migration harness hang, review-snapshot failure and two intermittent Stage 4 failures remain unexplained; subsequent tests passed but do not establish their original causes. The development database remains recorded at `0008_evidence_reviews`, without fresh verification; the earlier unguarded database-read target remains unknown. GitHub CI for the new commit remains pending verification. Subphase 2.5 has not started; this is not a production-readiness claim.

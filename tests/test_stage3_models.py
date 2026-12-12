@@ -28,9 +28,7 @@ def make_project(session: Session, email: str) -> tuple[User, Project]:
     session.add(leader)
     session.commit()
     session.refresh(leader)
-    project, _ = create_project_with_leader(
-        session, leader, ProjectCreate(name="Stage 3 project")
-    )
+    project, _ = create_project_with_leader(session, leader, ProjectCreate(name="Stage 3 project"))
     return leader, project
 
 
@@ -295,9 +293,10 @@ def test_task_activity_is_append_only(session):
         )
         session.commit()
     session.rollback()
-    assert session.exec(
-        select(TaskActivity).where(TaskActivity.id == activity.id)
-    ).one().event_type == TaskActivityType.CREATED
+    assert (
+        session.exec(select(TaskActivity).where(TaskActivity.id == activity.id)).one().event_type
+        == TaskActivityType.CREATED
+    )
 
 
 def test_task_activity_restricts_deleting_actor_user(session):
@@ -339,7 +338,7 @@ def test_connected_alembic_metadata_and_upgrade_revision(test_engine):
     config = Config("alembic.ini")
     with test_engine.connect() as connection:
         revision = connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
-        assert revision == "0010_security_operators"
+        assert revision == "0011_account_recovery"
         config.attributes["connection"] = connection
         command.check(config)
 
@@ -360,18 +359,17 @@ def test_migration_upgrade_and_downgrade_in_isolated_test_schema(test_engine):
             revision = connection.execute(
                 text("SELECT version_num FROM alembic_version")
             ).scalar_one()
-            assert revision == "0010_security_operators"
+            assert revision == "0011_account_recovery"
             assert connection.execute(text("SELECT to_regclass('task_activities')")).scalar_one()
 
             # Exercise the trigger installed by this fresh migration, not only
             # the already-migrated shared test schema.
-            user_id, project_id, membership_id, task_id, activity_id = [
-                uuid4() for _ in range(5)
-            ]
+            user_id, project_id, membership_id, task_id, activity_id = [uuid4() for _ in range(5)]
             connection.execute(
                 text(
-                    "INSERT INTO users (id, email, password_hash, is_active, created_at) "
-                    "VALUES (:id, :email, 'hash', true, now())"
+                    "INSERT INTO users (id, email, password_hash, is_active, created_at, "
+                    "email_verification_state) VALUES (:id, :email, 'hash', true, now(), "
+                    "'legacy_unverified')"
                 ),
                 {"id": user_id, "email": f"fresh-{user_id}@example.edu"},
             )
@@ -416,10 +414,13 @@ def test_migration_upgrade_and_downgrade_in_isolated_test_schema(test_engine):
                     connection.execute(text(statement), {"id": activity_id})
                     connection.commit()
                 connection.rollback()
-            assert connection.execute(
-                text("SELECT count(*) FROM task_activities WHERE id = :id"),
-                {"id": activity_id},
-            ).scalar_one() == 1
+            assert (
+                connection.execute(
+                    text("SELECT count(*) FROM task_activities WHERE id = :id"),
+                    {"id": activity_id},
+                ).scalar_one()
+                == 1
+            )
 
             command.downgrade(config, "0001_foundation")
             connection.commit()
@@ -429,9 +430,10 @@ def test_migration_upgrade_and_downgrade_in_isolated_test_schema(test_engine):
 
             command.upgrade(config, "head")
             connection.commit()
-            assert connection.execute(
-                text("SELECT version_num FROM alembic_version")
-            ).scalar_one() == "0010_security_operators"
+            assert (
+                connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
+                == "0011_account_recovery"
+            )
 
             command.downgrade(config, "base")
             connection.commit()
