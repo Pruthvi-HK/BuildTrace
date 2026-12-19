@@ -175,3 +175,7 @@ Owner acceptance is granted for all five implementation batches and independent 
 ### SCAN-02 bounded collection follow-up
 
 Under explicit owner authorization, exit-status collection now polls at a positive 1 ms interval capped to remaining time on the existing monotonic deadline. It rejects missing or late status and checks the deadline after every wait. No scanner timeout changed. Deterministic SCAN-02 tests and the full storage plus evidence API modules passed: 93 passed, 5 existing platform skips, exit 0. Ruff, Python compilation and diff checks passed. The earlier full Windows regression (711 collected, 706 passed, 5 skips) predates this narrow polling change. Linux runtime is unavailable locally; GitHub Linux CI remains pending. The historical CI child's exact exit state is unknown.
+
+### Backend CI execution budget
+
+The latest Linux backend CI run exceeded 90% progress and ended with exit code 124 at the 240-second wrapper limit. No assertion failure was reported, and the earlier SCAN-02 scanner capacity failure did not recur, but the incomplete run cannot distinguish a slow suite tail from a stall. The 240-second limit originated as a bounded safeguard after an earlier Linux crash-handoff hang; that defect was corrected, while the limit remained. CI now uses a 600-second GNU timeout, TERM then 10-second KILL escalation, a 12-minute backend step and 20-minute job limit. Verbose test progress, top-20 durations and a 60-second faulthandler threshold improve diagnosis. Linux full regression remains pending.

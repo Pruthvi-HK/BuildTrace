@@ -7,6 +7,7 @@ on:
 jobs:
   backend:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     services:
       postgres:
         image: postgres:18
@@ -35,11 +36,11 @@ jobs:
       - run: uv sync --locked --python 3.12
       - run: uv run ruff check .
       - name: Backend tests
-        timeout-minutes: 5
+        timeout-minutes: 12
         run: |
           set -euo pipefail
-          timeout --signal=TERM --kill-after=10s 240s \
-            uv run pytest tests -q
+          timeout --signal=TERM --kill-after=10s 600s \
+            uv run pytest tests -vv --durations=20 -o faulthandler_timeout=60
 
   frontend:
     runs-on: ubuntu-latest
