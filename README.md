@@ -171,3 +171,7 @@ Final backend regression: 708 collected, 703 passed, 0 failed, and 5 existing pl
 ### Final owner acceptance — Stage 5A Phase 2.6
 
 Owner acceptance is granted for all five implementation batches and independent CR-3. Final independent regression: 709 collected, 704 passed, zero failed, and five existing platform-specific skips (692.03 seconds; exit code 0). Phase 2.6 is accepted for prepared-mode development; it is not production activated or deployed. Commit/push execution and GitHub CI verification are pending. Phase 2.7 is next after push and confirmed-green CI. Production delivery, trusted administrative authentication, scanner configuration, activation readiness, and old-worker drainage/fencing remain outstanding or disabled. The persistent protocol remains prepared.
+
+### SCAN-02 bounded collection follow-up
+
+Under explicit owner authorization, exit-status collection now polls at a positive 1 ms interval capped to remaining time on the existing monotonic deadline. It rejects missing or late status and checks the deadline after every wait. No scanner timeout changed. Deterministic SCAN-02 tests and the full storage plus evidence API modules passed: 93 passed, 5 existing platform skips, exit 0. Ruff, Python compilation and diff checks passed. The earlier full Windows regression (711 collected, 706 passed, 5 skips) predates this narrow polling change. Linux runtime is unavailable locally; GitHub Linux CI remains pending. The historical CI child's exact exit state is unknown.

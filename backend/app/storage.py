@@ -27,6 +27,7 @@ from uuid import UUID, uuid4
 from backend.app.models import EvidenceScanStatus
 
 _CHUNK_SIZE = 64 * 1024
+_SCANNER_EXIT_STATUS_POLL_INTERVAL_NS = 1_000_000
 _MEDIA_TYPES = {
     ".pdf": "application/pdf",
     ".png": "image/png",
@@ -271,6 +272,36 @@ def _process_completed_before_deadline(
     return process.sentinel in ready and observed_ns < deadline_ns
 
 
+def _collect_process_exitcode_before_deadline(
+    process: multiprocessing.Process,
+    deadline_ns: int,
+    *,
+    monotonic_ns=None,
+    wait_for=None,
+    poll_interval_ns: int = _SCANNER_EXIT_STATUS_POLL_INTERVAL_NS,
+) -> tuple[bool, int | None]:
+    """Collect a ready child's status without extending its scan deadline.
+
+    On POSIX, a process sentinel can become readable just before ``waitpid``
+    reports the child as reapable. Check the nonblocking join after short,
+    deadline-capped waits, and accept status only before the original deadline.
+    """
+    monotonic_ns = monotonic_ns or time.monotonic_ns
+    wait_for = wait_for or time.sleep
+    while True:
+        process.join(0)
+        exitcode = process.exitcode
+        observed_ns = monotonic_ns()
+        if exitcode is not None:
+            return observed_ns < deadline_ns, exitcode
+        remaining_ns = deadline_ns - observed_ns
+        if remaining_ns <= 0:
+            return False, None
+        wait_for(min(poll_interval_ns, remaining_ns) / 1_000_000_000)
+        if monotonic_ns() >= deadline_ns:
+            return False, None
+
+
 def scan_with_deadline(
     scanner: EvidenceScanner, path: Path, timeout_seconds: float
 ) -> EvidenceScanStatus:
@@ -325,10 +356,17 @@ def scan_with_deadline(
                 "Evidence scan timed out",
                 termination_confirmed=confirmed,
             )
-        # The sentinel is ready, so this only collects the already-finished
-        # child; the authoritative deadline decision was made above.
-        process.join(0)
-        if process.exitcode != 0 or not receive_pipe.poll():
+        # POSIX sentinel readiness can precede waitpid status availability.
+        # Collect without blocking and within the same authoritative deadline.
+        collected, exitcode = _collect_process_exitcode_before_deadline(
+            process, deadline_ns
+        )
+        if not collected:
+            confirmed = stop_process()
+            raise ScannerUnavailable(
+                "Evidence scan timed out", termination_confirmed=confirmed
+            )
+        if exitcode != 0 or not receive_pipe.poll():
             raise ScannerUnavailable("Evidence scanner failed")
         value = receive_pipe.recv()
         try:

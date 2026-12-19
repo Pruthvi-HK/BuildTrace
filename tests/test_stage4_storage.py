@@ -1336,6 +1336,111 @@ def test_scanner_wait_rejects_empty_wait_result():
     )
 
 
+def test_scanner_collects_posix_exit_status_within_original_deadline():
+    class DelayedExitStatus:
+        def __init__(self, available_on_join):
+            self.available_on_join = available_on_join
+            self.joins = 0
+            self.exitcode = None
+
+        def join(self, timeout):
+            assert timeout == 0
+            self.joins += 1
+            if self.joins >= self.available_on_join:
+                self.exitcode = 0
+
+    now_ns = 100
+    waits = []
+
+    def bounded_wait(seconds):
+        nonlocal now_ns
+        remaining_ns = 5_000_000 - now_ns
+        assert 0 < seconds <= remaining_ns / 1_000_000_000
+        waits.append(seconds)
+        now_ns += round(seconds * 1_000_000_000)
+
+    process = DelayedExitStatus(available_on_join=2)
+    collected, exitcode = storage_module._collect_process_exitcode_before_deadline(
+        process,
+        5_000_000,
+        monotonic_ns=lambda: now_ns,
+        wait_for=bounded_wait,
+    )
+    assert (collected, exitcode) == (True, 0)
+    assert process.joins == 2
+    assert waits == [0.001]
+
+
+def test_scanner_collects_immediate_exit_status_without_waiting():
+    class ImmediateExitStatus:
+        def join(self, timeout):
+            assert timeout == 0
+
+        exitcode = 0
+
+    def unexpected_wait(_seconds):
+        pytest.fail("immediately available exit status must not wait")
+
+    collected, exitcode = storage_module._collect_process_exitcode_before_deadline(
+        ImmediateExitStatus(),
+        1_000,
+        monotonic_ns=lambda: 100,
+        wait_for=unexpected_wait,
+    )
+    assert (collected, exitcode) == (True, 0)
+
+
+def test_scanner_rejects_exit_status_collected_at_deadline():
+    class DelayedExitStatus:
+        def join(self, timeout):
+            assert timeout == 0
+
+        exitcode = 0
+
+    collected, exitcode = storage_module._collect_process_exitcode_before_deadline(
+        DelayedExitStatus(), 1_000, monotonic_ns=lambda: 1_000
+    )
+    assert not collected
+    assert exitcode == 0
+
+
+def test_scanner_exit_status_polling_is_bounded_and_rejects_late_status():
+    class UncollectedExitStatus:
+        def __init__(self):
+            self.joins = 0
+            self.exitcode = None
+
+        def join(self, timeout):
+            assert timeout == 0
+            self.joins += 1
+
+    deadline_ns = 2_500_000
+    now_ns = 100
+    waits = []
+    process = UncollectedExitStatus()
+
+    def bounded_wait(seconds):
+        nonlocal now_ns
+        remaining_ns = deadline_ns - now_ns
+        assert 0 < seconds <= remaining_ns / 1_000_000_000
+        waits.append(seconds)
+        now_ns += round(seconds * 1_000_000_000)
+        if now_ns >= deadline_ns:
+            process.exitcode = 0
+
+    collected, exitcode = storage_module._collect_process_exitcode_before_deadline(
+        process,
+        deadline_ns,
+        monotonic_ns=lambda: now_ns,
+        wait_for=bounded_wait,
+    )
+    assert not collected
+    assert exitcode is None
+    assert process.exitcode == 0
+    assert waits == [0.001, 0.001, 0.0004999]
+    assert process.joins == len(waits)
+
+
 def test_scanner_rejects_invalid_result_and_unsuccessful_child_exit(monkeypatch):
     with pytest.raises(ScannerUnavailable, match="invalid result"):
         scan_with_deadline(
