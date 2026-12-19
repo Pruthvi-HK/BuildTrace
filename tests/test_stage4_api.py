@@ -1208,7 +1208,43 @@ def test_production_accepts_attachment_only_after_configured_scanner_approves(
     settings = _settings(tmp_path / "private")
     settings.app_environment = "production"
     settings.evidence_scanner_mode = "configured"
+    # Use the production default here: Windows spawn startup is included in
+    # scan_with_deadline's budget. Tight scanner-deadline behavior is exercised
+    # by the dedicated timeout tests.
+    settings.evidence_scanner_timeout_seconds = 30.0
     monkeypatch.setattr(routes, "get_settings", lambda: settings)
+
+    # Preserve sanitized causes behind the route's generic 503 if a full-suite
+    # scanner failure recurs. This keeps the success assertion unchanged.
+    diagnostics = []
+    scan = routes.scan_with_deadline
+    submit = routes.create_evidence_submission
+
+    def observe_scan(*args, **kwargs):
+        try:
+            return scan(*args, **kwargs)
+        except Exception as exc:
+            cause = exc.__cause__
+            diagnostic = (
+                "scan",
+                type(exc).__name__,
+                type(cause).__name__ if cause else None,
+                getattr(cause, "errno", None),
+                getattr(exc, "termination_confirmed", None),
+                str(exc),
+            )
+            diagnostics.append(diagnostic)
+            raise
+
+    def observe_submit(*args, **kwargs):
+        try:
+            return submit(*args, **kwargs)
+        except Exception as exc:
+            diagnostics.append(("submit", type(exc).__name__))
+            raise
+
+    monkeypatch.setattr(routes, "scan_with_deadline", observe_scan)
+    monkeypatch.setattr(routes, "create_evidence_submission", observe_submit)
 
     monkeypatch.setattr(app.state, "evidence_scanner", ApprovedScanner(), raising=False)
     response = _client(session).post(
@@ -1216,7 +1252,7 @@ def test_production_accepts_attachment_only_after_configured_scanner_approves(
         headers=_auth(student),
         files=_multipart("approved by scanner", b"private"),
     )
-    assert response.status_code == 201, response.text
+    assert response.status_code == 201, f"{response.text}; diagnostics={diagnostics!r}"
     assert response.json()["files"][0]["scan_status"] == "clean"
 
 

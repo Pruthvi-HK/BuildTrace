@@ -481,21 +481,26 @@ def register_user(session: Session, email: str, password_hash: str) -> User:
     capability = session.execute(
         text("SELECT schema_capability FROM security_protocol_state WHERE singleton_id = 1")
     ).scalar_one_or_none()
-    if capability not in {"account_security_v1", "account_security_v2", "account_security_v3"}:
+    if capability not in {
+        "account_security_v1",
+        "account_security_v2",
+        "account_security_v3",
+        "account_security_v4",
+    }:
         raise AccountSecurityUnavailableError
     normalized_email = email.strip().lower()
     from backend.app.account_lifecycle import is_reserved_synthetic_email
 
     if is_reserved_synthetic_email(normalized_email):
         raise DuplicateEmailError
-    if capability in {"account_security_v2", "account_security_v3"}:
+    if capability in {"account_security_v2", "account_security_v3", "account_security_v4"}:
         # Serialize canonical-address creation with email changes before a user
         # row or unique-email index entry can be created.
         get_or_create_email_identity(session, normalized_email)
     if session.exec(select(User.id).where(func.lower(User.email) == normalized_email)).first():
         session.rollback()
         raise DuplicateEmailError
-    if capability in {"account_security_v2", "account_security_v3"}:
+    if capability in {"account_security_v2", "account_security_v3", "account_security_v4"}:
         # No production delivery adapter is approved/configured in this subphase.
         # Fail before creating an account rather than creating an unclaimable account.
         if get_settings().app_environment != "test":
@@ -513,7 +518,7 @@ def register_user(session: Session, email: str, password_hash: str) -> User:
         )
     session.add(user)
     try:
-        if capability in {"account_security_v2", "account_security_v3"}:
+        if capability in {"account_security_v2", "account_security_v3", "account_security_v4"}:
             session.flush()
             issue_account_token(
                 session,
@@ -531,7 +536,7 @@ def register_user(session: Session, email: str, password_hash: str) -> User:
             and getattr(diagnostic, "constraint_name", None) == "ix_users_email"
         ):
             raise DuplicateEmailError from None
-        if capability in {"account_security_v2", "account_security_v3"}:
+        if capability in {"account_security_v2", "account_security_v3", "account_security_v4"}:
             raise AccountSecurityUnavailableError from None
         raise
     except Exception as exc:
@@ -1289,14 +1294,10 @@ def create_evidence_submission(
     try:
         configure_evidence_transaction(session)
         project = _lock_project(session, project_id, task_id=task_id)
-        account = session.exec(
-            select(User)
-            .where(User.id == actor_id)
-            .execution_options(populate_existing=True)
-            .with_for_update(read=True)
-        ).first()
-        if account is None:
-            raise NotFoundError("Project not found")
+        # The actor id may come from a direct service caller without a JWT
+        # principal bound to the Session. Revalidate the authoritative account
+        # state here so a held account cannot submit evidence through that path.
+        _account_authz(session, actor_id)
         membership = _lock_active_member(session, project_id, actor_id)
         task = session.exec(
             select(Task).where(Task.id == task_id, Task.project_id == project_id).with_for_update()
@@ -1746,6 +1747,16 @@ def archive_project(session: Session, actor_id: UUID, project_id: UUID) -> Proje
         _require_active_leader(session, project_id, actor_id)
         _require_writable(project)
         project.archived_at = datetime.now(UTC)
+        from backend.app.project_emergency import invalidate_designation_for_membership_change
+
+        leader = _require_active_leader(session, project_id, actor_id)
+        invalidate_designation_for_membership_change(
+            session,
+            project_id=project_id,
+            membership_id=leader.id,
+            actor_user_id=actor_id,
+            reason="project_archived",
+        )
     session.refresh(project)
     return project
 
@@ -1790,6 +1801,15 @@ def add_project_member(
                 )
             if current.user_membership_epoch == user.membership_epoch:
                 raise ConflictError("User is already an active project member")
+            from backend.app.project_emergency import invalidate_designation_for_membership_change
+
+            invalidate_designation_for_membership_change(
+                session,
+                project_id=project_id,
+                membership_id=current.id,
+                actor_user_id=actor_id,
+                reason="membership_episode_replaced",
+            )
             current.left_at = datetime.now(UTC)
             session.flush()
         membership = Membership(
@@ -1823,6 +1843,15 @@ def change_member_role(
             raise ConflictError("Member already has this project role")
         if current.role == ProjectRole.STUDENT and role == ProjectRole.FACULTY_MENTOR:
             _require_no_assigned_tasks(session, project_id, user_id)
+        from backend.app.project_emergency import invalidate_designation_for_membership_change
+
+        invalidate_designation_for_membership_change(
+            session,
+            project_id=project_id,
+            membership_id=current.id,
+            actor_user_id=actor_id,
+            reason="membership_role_changed",
+        )
         changed_at = datetime.now(UTC)
         current.left_at = changed_at
         session.flush()
@@ -1849,6 +1878,15 @@ def remove_project_member(
         if current.role == ProjectRole.LEADER:
             raise ConflictError("Leadership must be transferred before the Leader can leave")
         _require_no_assigned_tasks(session, project_id, user_id)
+        from backend.app.project_emergency import invalidate_designation_for_membership_change
+
+        invalidate_designation_for_membership_change(
+            session,
+            project_id=project_id,
+            membership_id=current.id,
+            actor_user_id=actor_id,
+            reason="membership_ended",
+        )
         current.left_at = datetime.now(UTC)
 
 
@@ -1870,6 +1908,23 @@ def transfer_project_leadership(
             raise ConflictError("Faculty Mentors cannot become project Leaders")
         if successor.role != ProjectRole.STUDENT:
             raise ConflictError("Leadership can only be transferred to an active Student")
+
+        from backend.app.project_emergency import invalidate_designation_for_membership_change
+
+        invalidate_designation_for_membership_change(
+            session,
+            project_id=project_id,
+            membership_id=current_leader.id,
+            actor_user_id=actor_id,
+            reason="designating_leader_episode_replaced",
+        )
+        invalidate_designation_for_membership_change(
+            session,
+            project_id=project_id,
+            membership_id=successor.id,
+            actor_user_id=actor_id,
+            reason="nominee_membership_episode_replaced",
+        )
 
         changed_at = datetime.now(UTC)
         current_leader.left_at = changed_at

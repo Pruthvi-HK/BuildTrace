@@ -384,7 +384,7 @@ def test_evidence_review_migration_upgrade_and_downgrade(test_engine):
             connection.commit()
             assert (
                 connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
-                == "0012_account_lifecycle"
+                == "0013_emergency_security"
             )
             assert connection.execute(text("SELECT to_regclass('evidence_reviews')")).scalar_one()
             command.downgrade(config, "0007_identity_truncate_guard")
@@ -565,7 +565,7 @@ def test_migration_concurrency_setup_failure_cleans_all_acquired_resources(test_
         normal_revision = checkout.exec_driver_sql(
             "SELECT version_num FROM public.alembic_version"
         ).scalar_one()
-        assert normal_revision == "0012_account_lifecycle"
+        assert normal_revision == "0013_emergency_security"
 
 
 def test_evidence_review_downgrade_refuses_existing_history(test_engine):
@@ -879,5 +879,5 @@ def test_review_downgrade_locks_project_before_review_table(test_engine):
             verify_normal_schema.execute(
                 text("SELECT version_num FROM public.alembic_version")
             ).scalar_one()
-            == "0012_account_lifecycle"
+            == "0013_emergency_security"
         )

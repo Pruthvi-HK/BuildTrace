@@ -11,6 +11,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session as DatabaseSession
 from sqlmodel import select
 
+from backend.app import account_lifecycle as lifecycle_module
 from backend.app.account_lifecycle import (
     AccountSecurityRejected,
     LifecycleConflict,
@@ -258,12 +259,15 @@ def test_deactivation_is_blocked_by_structural_leader_even_with_stale_epoch(sess
     session.expire_all()
     unchanged = session.get(User, user.id)
     assert unchanged.is_active and unchanged.auth_version == 1 and unchanged.membership_epoch == 1
-    assert session.exec(
-        select(AccountSecurityEvent).where(
-            AccountSecurityEvent.subject_user_id == user.id,
-            AccountSecurityEvent.event_type == "account.deactivated",
-        )
-    ).first() is None
+    assert (
+        session.exec(
+            select(AccountSecurityEvent).where(
+                AccountSecurityEvent.subject_user_id == user.id,
+                AccountSecurityEvent.event_type == "account.deactivated",
+            )
+        ).first()
+        is None
+    )
 
 
 def test_completed_task_in_nonarchived_project_blocks_deactivation(session):
@@ -339,9 +343,14 @@ def test_reactivation_uses_bound_token_fresh_password_and_does_not_revive_member
     assert verify_password("reactivated-password-789", active.password_hash)
     assert not verify_password("old-password-123", active.password_hash)
     assert session.get(Membership, membership.id).left_at is not None
-    assert session.exec(
-        select(AccountLifecycleOperation).where(AccountLifecycleOperation.id == operation_id)
-    ).one().state == "pending"
+    assert (
+        session.exec(
+            select(AccountLifecycleOperation).where(AccountLifecycleOperation.id == operation_id)
+        )
+        .one()
+        .state
+        == "pending"
+    )
 
 
 def test_old_deactivation_cleanup_preserves_new_reactivation_token(session):
@@ -367,6 +376,34 @@ def test_old_deactivation_cleanup_preserves_new_reactivation_token(session):
     assert operation.state == "completed"
 
 
+def test_lifecycle_operation_timestamps_use_authoritative_database_clock(session, monkeypatch):
+    user = _verified_user(session)
+    with monkeypatch.context() as skewed_app_clock:
+        skewed_app_clock.setattr(
+            lifecycle_module,
+            "utc_now",
+            lambda: datetime.now(UTC) + timedelta(seconds=25),
+        )
+        operation_id = deactivate_account(
+            session, _principal(user), current_password="old-password-123"
+        )
+
+    session.expire_all()
+    operation = session.get(AccountLifecycleOperation, operation_id)
+    assert operation is not None
+    assert operation.created_at <= operation.updated_at
+    assert operation.available_at >= operation.created_at
+
+    assert request_reactivation(session, user.email)
+    assert cleanup_one(session)
+    session.expire_all()
+    operation = session.get(AccountLifecycleOperation, operation_id)
+    assert operation is not None and operation.state == "completed"
+    assert operation.completed_at is not None
+    assert operation.completed_at >= operation.created_at
+    assert operation.updated_at >= operation.created_at
+
+
 def test_cleanup_drains_large_historical_token_backlog_without_reprocessing_prefix(
     session, test_engine
 ):
@@ -384,9 +421,7 @@ def test_cleanup_drains_large_historical_token_backlog_without_reprocessing_pref
         )
     ).one()
     unrelated_delivery = session.exec(
-        select(SecurityEmailOutbox).where(
-            SecurityEmailOutbox.token_id == unrelated_token.id
-        )
+        select(SecurityEmailOutbox).where(SecurityEmailOutbox.token_id == unrelated_token.id)
     ).one()
     tokens, outboxes = _seed_historical_recovery_backlog(
         session, user, count=425, processed_prefix=25
@@ -518,9 +553,7 @@ def test_anonymization_is_irreversible_and_preserves_uuid(session):
     identity_id = old_identity.id
     previous_generation = old_identity.generation
     session.commit()
-    operation_id = anonymize_account(
-        session, _principal(user), current_password="old-password-123"
-    )
+    operation_id = anonymize_account(session, _principal(user), current_password="old-password-123")
     session.expire_all()
     anonymized = session.get(User, user.id)
     assert anonymized.id == user.id
@@ -581,15 +614,23 @@ def test_lifecycle_audit_insert_failure_rolls_back_mutation(
         assert persisted.is_active and persisted.auth_version == 1
         assert persisted.membership_epoch == 1
         assert persisted.email_verification_state == EmailVerificationState.VERIFIED
-        assert session.exec(
-            select(AccountLifecycleOperation).where(AccountLifecycleOperation.user_id == user.id)
-        ).first() is None
-        assert session.exec(
-            select(AccountSecurityEvent).where(
-                AccountSecurityEvent.subject_user_id == user.id,
-                AccountSecurityEvent.event_type == event_type,
-            )
-        ).first() is None
+        assert (
+            session.exec(
+                select(AccountLifecycleOperation).where(
+                    AccountLifecycleOperation.user_id == user.id
+                )
+            ).first()
+            is None
+        )
+        assert (
+            session.exec(
+                select(AccountSecurityEvent).where(
+                    AccountSecurityEvent.subject_user_id == user.id,
+                    AccountSecurityEvent.event_type == event_type,
+                )
+            ).first()
+            is None
+        )
     finally:
         session.rollback()
         _remove_audit_failure(test_engine)
@@ -602,9 +643,7 @@ def test_reactivation_audit_insert_failure_rolls_back_and_token_remains_usable(
     from backend.app.email_delivery import decrypt_delivery
 
     user = _verified_user(session)
-    assert request_account_token(
-        session, user.email, AccountRecoveryTokenPurpose.PASSWORD_RECOVERY
-    )
+    assert request_account_token(session, user.email, AccountRecoveryTokenPurpose.PASSWORD_RECOVERY)
     obsolete_token = session.exec(
         select(AccountRecoveryToken).where(
             AccountRecoveryToken.user_id == user.id,
@@ -612,9 +651,7 @@ def test_reactivation_audit_insert_failure_rolls_back_and_token_remains_usable(
         )
     ).one()
     obsolete_delivery = session.exec(
-        select(SecurityEmailOutbox).where(
-            SecurityEmailOutbox.token_id == obsolete_token.id
-        )
+        select(SecurityEmailOutbox).where(SecurityEmailOutbox.token_id == obsolete_token.id)
     ).one()
     operation_id = deactivate_account(
         session, _principal(user), current_password="old-password-123"
@@ -653,20 +690,21 @@ def test_reactivation_audit_insert_failure_rolls_back_and_token_remains_usable(
             assert persisted_obsolete.revoked_at is None
             assert verify.get(SecurityEmailOutbox, obsolete_delivery.id).ciphertext is not None
             assert verify.get(AccountLifecycleOperation, operation_id).state == "pending"
-            assert verify.exec(
-                select(AccountSecurityEvent).where(
-                    AccountSecurityEvent.subject_user_id == user.id,
-                    AccountSecurityEvent.event_type == "account.reactivated",
-                )
-            ).first() is None
+            assert (
+                verify.exec(
+                    select(AccountSecurityEvent).where(
+                        AccountSecurityEvent.subject_user_id == user.id,
+                        AccountSecurityEvent.event_type == "account.reactivated",
+                    )
+                ).first()
+                is None
+            )
     finally:
         session.rollback()
         _remove_audit_failure(test_engine)
 
     with DatabaseSession(test_engine) as retry:
-        redeem_reactivation(
-            retry, raw_token=raw_token, new_password="reactivated-password-456"
-        )
+        redeem_reactivation(retry, raw_token=raw_token, new_password="reactivated-password-456")
     with DatabaseSession(test_engine) as verify:
         active = verify.get(User, user.id)
         assert active.is_active and active.deactivated_at is None
@@ -679,12 +717,17 @@ def test_reactivation_audit_insert_failure_rolls_back_and_token_remains_usable(
         cleared_obsolete_delivery = verify.get(SecurityEmailOutbox, obsolete_delivery.id)
         assert cleared_obsolete_delivery.state == "terminal"
         assert cleared_obsolete_delivery.ciphertext is None
-        assert len(verify.exec(
-            select(AccountSecurityEvent).where(
-                AccountSecurityEvent.subject_user_id == user.id,
-                AccountSecurityEvent.event_type == "account.reactivated",
+        assert (
+            len(
+                verify.exec(
+                    select(AccountSecurityEvent).where(
+                        AccountSecurityEvent.subject_user_id == user.id,
+                        AccountSecurityEvent.event_type == "account.reactivated",
+                    )
+                ).all()
             )
-        ).all()) == 1
+            == 1
+        )
 
 
 def test_lifecycle_route_reauthentication_uses_persistent_source_abuse_control(
@@ -809,9 +852,7 @@ def test_lifecycle_route_counter_store_failure_fails_closed_before_mutation(
     finally:
         with test_engine.begin() as connection:
             connection.execute(
-                text(
-                    f"DROP TRIGGER IF EXISTS {trigger_name} ON security_rate_limit_buckets"
-                )
+                text(f"DROP TRIGGER IF EXISTS {trigger_name} ON security_rate_limit_buckets")
             )
             connection.execute(text(f"DROP FUNCTION IF EXISTS {function_name}()"))
         app.dependency_overrides.clear()
@@ -834,9 +875,7 @@ def test_deactivation_serializes_with_first_project_creation(
     original_authz_locks = authorization.lock_accounts
 
     def observed_lifecycle_lock(request, principal):
-        lifecycle_pid.append(
-            request.execute(text("SELECT pg_backend_pid()")).scalar_one()
-        )
+        lifecycle_pid.append(request.execute(text("SELECT pg_backend_pid()")).scalar_one())
         row = original_lifecycle_lock(request, principal)
         if winner == "deactivation":
             ready.set()
@@ -847,6 +886,7 @@ def test_deactivation_serializes_with_first_project_creation(
     if winner == "deactivation":
         pass
     else:
+
         def paused_authz_locks(request, account_ids):
             rows = original_authz_locks(request, account_ids)
             if user.id in account_ids:
@@ -867,9 +907,7 @@ def test_deactivation_serializes_with_first_project_creation(
     def create_project():
         with DatabaseSession(test_engine) as request:
             request.info["authenticated_principal"] = _principal(user)
-            project_pid.append(
-                request.execute(text("SELECT pg_backend_pid()")).scalar_one()
-            )
+            project_pid.append(request.execute(text("SELECT pg_backend_pid()")).scalar_one())
             return services.create_project_with_leader(
                 request, _principal(user), ProjectCreate(name="Lifecycle race")
             )
@@ -922,15 +960,21 @@ def test_deactivation_serializes_with_first_project_creation(
             if winner == "deactivation":
                 assert authoritative is not None and not authoritative.is_active
                 assert authoritative.auth_version == 2
-                assert verify.exec(
-                    select(Project).where(Project.created_by_user_id == user.id)
-                ).first() is None
+                assert (
+                    verify.exec(
+                        select(Project).where(Project.created_by_user_id == user.id)
+                    ).first()
+                    is None
+                )
             else:
                 assert authoritative is not None and authoritative.is_active
                 assert authoritative.auth_version == 1
-                assert verify.exec(
-                    select(Project).where(Project.created_by_user_id == user.id)
-                ).first() is not None
+                assert (
+                    verify.exec(
+                        select(Project).where(Project.created_by_user_id == user.id)
+                    ).first()
+                    is not None
+                )
     finally:
         release.set()
         executor.shutdown(wait=True, cancel_futures=True)
@@ -1000,9 +1044,7 @@ def test_expired_cleanup_lease_reclaims_with_new_fence_and_rejects_stale_worker(
 
 
 @pytest.mark.parametrize("winner", ["deactivation", "task_assignment"])
-def test_deactivation_serializes_with_task_assignment(
-    session, test_engine, monkeypatch, winner
-):
+def test_deactivation_serializes_with_task_assignment(session, test_engine, monkeypatch, winner):
     from backend.app import account_lifecycle, services
     from backend.app.schemas import TaskCreate
     from backend.app.services import NotFoundError
@@ -1048,9 +1090,7 @@ def test_deactivation_serializes_with_task_assignment(
 
     def observe_assignment_locks(request, account_ids):
         if target.id in account_ids:
-            assignment_pid.append(
-                request.execute(text("SELECT pg_backend_pid()")).scalar_one()
-            )
+            assignment_pid.append(request.execute(text("SELECT pg_backend_pid()")).scalar_one())
         rows = original_service_locks(request, account_ids)
         if target.id in account_ids:
             if winner == "task_assignment":

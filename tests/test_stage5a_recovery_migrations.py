@@ -173,7 +173,7 @@ def test_0010_registration_first_serializes_before_upgrade_and_preserves_account
                 )
                 assert (
                     verify.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
-                    == "0012_account_lifecycle"
+                    == "0013_emergency_security"
                 )
                 assert verify.execute(
                     text("SELECT count(*) FROM account_recovery_tokens WHERE user_id=:id"),
@@ -254,7 +254,7 @@ def test_upgrade_first_serializes_before_v2_registration_and_commits_complete_cl
                 assert persisted.email_verification_state == EmailVerificationState.PENDING_CLAIM
                 assert (
                     verify.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
-                    == "0012_account_lifecycle"
+                    == "0013_emergency_security"
                 )
                 token = verify.exec(
                     select(AccountRecoveryToken).where(
@@ -364,7 +364,9 @@ def test_writer_first_token_insert_blocks_downgrade_and_preserves_state(test_eng
         requested = Event()
 
         def observe_lock_request(_conn, _cursor, statement, _params, _context, _many):
-            if statement.startswith("LOCK TABLE users IN ACCESS EXCLUSIVE MODE"):
+            if statement.startswith(
+                "LOCK TABLE platform_security_governance, projects, users,"
+            ) or statement.startswith("LOCK TABLE users,"):
                 requested.set()
 
         def downgrade():
@@ -403,7 +405,7 @@ def test_writer_first_token_insert_blocks_downgrade_and_preserves_state(test_eng
             future.result(timeout=8)
             # The 0012 downgrade and the refused 0011 downgrade are one
             # transactional Alembic operation; the refusal restores 0012.
-            assert _revision(migration) == "0012_account_lifecycle"
+            assert _revision(migration) == "0013_emergency_security"
             assert (
                 migration.execute(
                     text("SELECT issued_auth_version FROM account_recovery_tokens WHERE id=:id"),

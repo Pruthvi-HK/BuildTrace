@@ -13,6 +13,7 @@ from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
 from sqlalchemy import func, text
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import DBAPIError
 from sqlmodel import Session, select
 
@@ -34,6 +35,7 @@ from backend.app.models import (
     User,
 )
 from backend.app.security_audit import PlatformAuditType, append_platform_security_event
+from backend.app.transaction_preflight import preflight_session
 
 _MAX_BIGINT = 2**63 - 1
 _CASE_LIFETIME = timedelta(minutes=15)
@@ -89,12 +91,78 @@ def _compatibility(session: Session) -> None:
         state is None
         or state[0] != 1
         or state[1] != 1
-        or state[2] not in {
-            "account_security_v1", "account_security_v2", "account_security_v3"
+        or state[2]
+        not in {
+            "account_security_v1",
+            "account_security_v2",
+            "account_security_v3",
+            "account_security_v4",
         }
         or state[3] != "prepared"
     ):
         raise SecurityAdministrationError("security_protocol_unavailable")
+
+
+def _persist_security_case(session: Session, case: PlatformSecurityCase) -> None:
+    """Insert only columns supported by the active additive schema capability."""
+    capability = session.execute(
+        text("SELECT schema_capability FROM security_protocol_state WHERE singleton_id = 1")
+    ).scalar_one_or_none()
+    if capability not in {
+        "account_security_v1",
+        "account_security_v2",
+        "account_security_v3",
+        "account_security_v4",
+    }:
+        raise SecurityAdministrationError("security_schema_unavailable")
+    values = {
+        "id": case.id,
+        "operation_type": case.operation_type,
+        "state": case.state,
+        "requester_user_id": case.requester_user_id,
+        "requester_human_subject_id": case.requester_human_subject_id,
+        "requester_provider_id": case.requester_provider_id,
+        "requester_verification_event_id": case.requester_verification_event_id,
+        "requester_assurance": case.requester_assurance,
+        "requester_payload_digest": case.requester_payload_digest,
+        "requester_operator_episode_id": case.requester_operator_episode_id,
+        "requester_operator_generation": case.requester_operator_generation,
+        "idempotency_key": case.idempotency_key,
+        "created_at": case.created_at,
+        "expires_at": case.expires_at,
+        "resolved_at": case.resolved_at,
+        "metadata": case.safe_metadata,
+    }
+    custodian_id = case.__dict__.get("requester_custodian_id")
+    custodian_generation = case.__dict__.get("requester_custodian_generation")
+    if capability == "account_security_v4":
+        values["requester_custodian_id"] = custodian_id
+        values["requester_custodian_generation"] = custodian_generation
+    elif custodian_id is not None or custodian_generation is not None:
+        raise SecurityAdministrationError("emergency_custodian_authority_unavailable")
+    session.execute(insert(PlatformSecurityCase.__table__).values(**values))
+    session.flush()
+
+
+def _persist_case_target(session: Session, values: dict[str, object]) -> None:
+    """Insert targets without assuming v4-only columns exist on older schemas."""
+    capability = session.execute(
+        text("SELECT schema_capability FROM security_protocol_state WHERE singleton_id = 1")
+    ).scalar_one_or_none()
+    if capability not in {
+        "account_security_v1",
+        "account_security_v2",
+        "account_security_v3",
+        "account_security_v4",
+    }:
+        raise SecurityAdministrationError("security_schema_unavailable")
+    target_values = dict(values)
+    if capability == "account_security_v4":
+        target_values.setdefault("target_identity_generation", None)
+    else:
+        target_values.pop("target_identity_generation", None)
+    session.execute(insert(PlatformSecurityCaseTarget.__table__).values(**target_values))
+    session.flush()
 
 
 def _accounts(session: Session, user_ids: set[UUID]) -> dict[UUID, User]:
@@ -150,10 +218,13 @@ def request_operator_provision(
     now = now or datetime.now(UTC)
     # Challenge binds the target, operation, case id, and idempotency nonce.
     case_id = uuid4()
-    target = session.get(User, target_user_id)
-    if target is None:
+    with preflight_session(session) as preview:
+        expected_auth_version = preview.exec(
+            select(User.auth_version).where(User.id == target_user_id)
+        ).one_or_none()
+    if expected_auth_version is None:
         raise SecurityAdministrationError("account_unavailable")
-    specs = [{"user_id": str(target_user_id), "expected_auth_version": target.auth_version}]
+    specs = [{"user_id": str(target_user_id), "expected_auth_version": expected_auth_version}]
     digest = _digest("provision_operator", specs)
     identity = authenticate_host_operator(challenge_case_id=case_id, payload_digest=digest)
     target_identity = authenticate_target_account(
@@ -302,23 +373,25 @@ def _record_request_with_case_id(
         expires_at=now + _CASE_LIFETIME,
         safe_metadata={"target_count": 1},
     )
-    session.add(case)
-    session.flush()
+    _persist_security_case(session, case)
     target_identity = target_identities[0]
-    session.add(
-        PlatformSecurityCaseTarget(
-            case_id=case_id,
-            target_user_id=target_id,
-            expected_auth_version=requester_account[target_id].auth_version,
-            target_human_subject_id=target_identity.human_subject_id if target_identity else None,
-            target_provider_id=target_identity.provider_id if target_identity else None,
-            target_verification_event_id=target_identity.verification_event_id
+    _persist_case_target(
+        session,
+        {
+            "case_id": case_id,
+            "target_user_id": target_id,
+            "expected_auth_version": requester_account[target_id].auth_version,
+            "target_human_subject_id": target_identity.human_subject_id
             if target_identity
             else None,
-            target_assurance=target_identity.assurance if target_identity else None,
-            expected_operator_episode_id=current.id if current else None,
-            expected_operator_generation=current.generation if current else None,
-        )
+            "target_provider_id": target_identity.provider_id if target_identity else None,
+            "target_verification_event_id": target_identity.verification_event_id
+            if target_identity
+            else None,
+            "target_assurance": target_identity.assurance if target_identity else None,
+            "expected_operator_episode_id": current.id if current else None,
+            "expected_operator_generation": current.generation if current else None,
+        },
     )
     audit_event = (
         PlatformAuditType.OPERATOR_PROVISION_REQUESTED
@@ -372,11 +445,15 @@ def create_bootstrap_case(
     if len(target_ids) != 2:
         raise SecurityAdministrationError("bootstrap_targets_must_be_distinct")
     specs = []
+    with preflight_session(session) as preview:
+        versions = {
+            uid: preview.exec(select(User.auth_version).where(User.id == uid)).one_or_none()
+            for uid in target_ids
+        }
     for uid in target_ids:
-        target = session.get(User, uid)
-        if target is None:
+        if versions[uid] is None:
             raise SecurityAdministrationError("account_unavailable")
-        specs.append({"user_id": str(uid), "expected_auth_version": target.auth_version})
+        specs.append({"user_id": str(uid), "expected_auth_version": versions[uid]})
     digest = _digest("bootstrap", specs)
     # Initial custodian is authenticated through host boundary; each target is
     # independently verified against the same case and exact payload.
@@ -440,20 +517,20 @@ def _bootstrap_request(session, case_id, identity, specs, target_identities, ide
         expires_at=now + _CASE_LIFETIME,
         safe_metadata={"target_count": 2},
     )
-    session.add(case)
-    session.flush()
+    _persist_security_case(session, case)
     for spec, proof in zip(specs, target_identities, strict=True):
         target_id = UUID(spec["user_id"])
-        session.add(
-            PlatformSecurityCaseTarget(
-                case_id=case_id,
-                target_user_id=target_id,
-                expected_auth_version=accounts[target_id].auth_version,
-                target_human_subject_id=proof.human_subject_id,
-                target_provider_id=proof.provider_id,
-                target_verification_event_id=proof.verification_event_id,
-                target_assurance=proof.assurance,
-            )
+        _persist_case_target(
+            session,
+            {
+                "case_id": case_id,
+                "target_user_id": target_id,
+                "expected_auth_version": accounts[target_id].auth_version,
+                "target_human_subject_id": proof.human_subject_id,
+                "target_provider_id": proof.provider_id,
+                "target_verification_event_id": proof.verification_event_id,
+                "target_assurance": proof.assurance,
+            },
         )
     append_platform_security_event(
         session,
@@ -487,23 +564,29 @@ def request_operator_revocation(
     case_id = uuid4()
     # Target generation is included in the challenge after a safe read; it is
     # revalidated under governance/account/operator locks before persistence.
-    current = session.exec(
-        select(PlatformSecurityOperator).where(
-            PlatformSecurityOperator.user_id == target_user_id,
-            PlatformSecurityOperator.revoked_at.is_(None),
-        )
-    ).first()
+    with preflight_session(session) as preview:
+        current = preview.exec(
+            select(
+                PlatformSecurityOperator.id,
+                PlatformSecurityOperator.generation,
+            ).where(
+                PlatformSecurityOperator.user_id == target_user_id,
+                PlatformSecurityOperator.revoked_at.is_(None),
+            )
+        ).first()
+        expected_auth_version = preview.exec(
+            select(User.auth_version).where(User.id == target_user_id)
+        ).one_or_none()
     if current is None:
         raise SecurityAdministrationError("target_operator_unavailable")
-    target_account = session.get(User, target_user_id)
-    if target_account is None:
+    if expected_auth_version is None:
         raise SecurityAdministrationError("account_unavailable")
     specs = [
         {
             "user_id": str(target_user_id),
-            "operator_episode_id": str(current.id),
-            "generation": current.generation,
-            "expected_auth_version": target_account.auth_version,
+            "operator_episode_id": str(current[0]),
+            "generation": current[1],
+            "expected_auth_version": expected_auth_version,
         }
     ]
     digest = _digest("revoke_operator", specs)
@@ -523,33 +606,62 @@ def request_operator_revocation(
 def approve_and_execute_case(
     session: Session, *, case_id: UUID, decision: str, now: datetime | None = None
 ) -> PlatformSecurityCase:
-    now = now or datetime.now(UTC)
-    snapshot = session.get(PlatformSecurityCase, case_id)
+    with preflight_session(session) as preview:
+        snapshot = preview.exec(
+            select(
+                PlatformSecurityCase.requester_payload_digest,
+                PlatformSecurityCase.operation_type,
+                PlatformSecurityCase.requester_user_id,
+                PlatformSecurityCase.requester_operator_episode_id,
+                PlatformSecurityCase.requester_operator_generation,
+            ).where(PlatformSecurityCase.id == case_id)
+        ).first()
     if snapshot is None:
         raise SecurityAdministrationError("case_unavailable")
     identity = authenticate_host_operator(
         challenge_case_id=case_id,
-        payload_digest=snapshot.requester_payload_digest,
-        bootstrap_custodian=snapshot.operation_type == "bootstrap",
+        payload_digest=snapshot[0],
+        bootstrap_custodian=snapshot[1] == "bootstrap",
     )
     if decision not in {"approve", "reject"}:
         raise SecurityAdministrationError("invalid_decision")
     _set_deadlines(session)
     _governance(session)
+    capability = session.execute(
+        text("SELECT schema_capability FROM security_protocol_state WHERE singleton_id = 1")
+    ).scalar_one_or_none()
+    if capability not in {
+        "account_security_v1",
+        "account_security_v2",
+        "account_security_v3",
+        "account_security_v4",
+    }:
+        raise SecurityAdministrationError("security_schema_unavailable")
+    target_columns = [
+        PlatformSecurityCaseTarget.case_id,
+        PlatformSecurityCaseTarget.target_user_id,
+        PlatformSecurityCaseTarget.expected_auth_version,
+        PlatformSecurityCaseTarget.target_human_subject_id,
+        PlatformSecurityCaseTarget.target_provider_id,
+        PlatformSecurityCaseTarget.target_verification_event_id,
+        PlatformSecurityCaseTarget.target_assurance,
+        PlatformSecurityCaseTarget.expected_operator_episode_id,
+        PlatformSecurityCaseTarget.expected_operator_generation,
+    ]
     target_rows = session.exec(
-        select(PlatformSecurityCaseTarget)
+        select(*target_columns)
         .where(PlatformSecurityCaseTarget.case_id == case_id)
         .order_by(PlatformSecurityCaseTarget.target_user_id)
     ).all()
     if not target_rows:
         raise SecurityAdministrationError("case_unavailable")
     account_ids = {
-        snapshot.requester_user_id,
+        snapshot[2],
         identity.user_id,
         *(target.target_user_id for target in target_rows),
     }
     current_operator_user_ids: set[UUID] = set()
-    if snapshot.operation_type in {"provision_operator", "revoke_operator"}:
+    if snapshot[1] in {"provision_operator", "revoke_operator"}:
         # Provision execution must revalidate human uniqueness against the
         # complete active operator set while governance serialization is held.
         current_operator_user_ids = set(
@@ -564,7 +676,7 @@ def approve_and_execute_case(
     requester_operator = None
     approver_operator = None
     operator_user_ids = {
-        snapshot.requester_user_id,
+        snapshot[2],
         identity.user_id,
         *(target.target_user_id for target in target_rows),
     }
@@ -579,16 +691,16 @@ def approve_and_execute_case(
     )
     current_operator_rows = session.exec(
         operator_statement.with_for_update(
-            read=snapshot.operation_type != "revoke_operator"
+            read=snapshot[1] != "revoke_operator"
         ).execution_options(populate_existing=True)
     ).all()
-    if snapshot.operation_type != "bootstrap":
+    if snapshot[1] != "bootstrap":
         requester_operator = next(
             (
                 row
                 for row in current_operator_rows
-                if row.id == snapshot.requester_operator_episode_id
-                and row.generation == snapshot.requester_operator_generation
+                if row.id == snapshot[3]
+                and row.generation == snapshot[4]
             ),
             None,
         )
@@ -604,7 +716,7 @@ def approve_and_execute_case(
             ),
             None,
         )
-        if requester_operator is None or requester_operator.user_id != snapshot.requester_user_id:
+        if requester_operator is None or requester_operator.user_id != snapshot[2]:
             raise SecurityAdministrationError("requester_operator_stale")
         if approver_operator is None:
             raise SecurityAdministrationError("operator_not_authorized")
@@ -616,13 +728,24 @@ def approve_and_execute_case(
     ).first()
     if case is None or case.state != "pending":
         raise SecurityAdministrationError("case_not_pending")
-    if case.expires_at <= now:
+    if (
+        case.operation_type != snapshot[1]
+        or case.requester_user_id != snapshot[2]
+        or case.requester_operator_episode_id != snapshot[3]
+        or case.requester_operator_generation != snapshot[4]
+        or case.requester_payload_digest != snapshot[0]
+    ):
+        raise SecurityAdministrationError("case_changed")
+    # now() is fixed at transaction start in PostgreSQL. This clock read occurs
+    # only after governance, account/operator and case locks have been acquired.
+    decision_time = session.execute(text("SELECT clock_timestamp()")).scalar_one()
+    if case.expires_at <= decision_time:
         case.state = "expired"
-        case.resolved_at = now
+        case.resolved_at = decision_time
         session.add(case)
         _append_terminal_event(session, case, PlatformAuditType.CASE_EXPIRED, "expired")
         return case
-    if case.requester_payload_digest != snapshot.requester_payload_digest:
+    if case.requester_payload_digest != snapshot[0]:
         raise SecurityAdministrationError("case_changed")
     if (
         identity.user_id == case.requester_user_id
@@ -667,23 +790,54 @@ def approve_and_execute_case(
         provider_id=identity.provider_id,
         operator_episode_id=approver_operator.id if approver_operator else None,
         operator_generation=approver_operator.generation if approver_operator else None,
+        custodian_id=None,
+        custodian_generation=None,
         verification_event_id=identity.verification_event_id,
         assurance=identity.assurance,
         decision=decision,
         payload_digest=case.requester_payload_digest,
         authenticated_at=identity.authenticated_at,
-        created_at=now,
+        created_at=decision_time,
     )
-    session.add(approval)
+    capability = session.execute(
+        text("SELECT schema_capability FROM security_protocol_state WHERE singleton_id = 1")
+    ).scalar_one_or_none()
+    approval_values = {
+        "id": approval.id,
+        "case_id": approval.case_id,
+        "approver_user_id": approval.approver_user_id,
+        "approver_human_subject_id": approval.approver_human_subject_id,
+        "provider_id": approval.provider_id,
+        "operator_episode_id": approval.operator_episode_id,
+        "operator_generation": approval.operator_generation,
+        "verification_event_id": approval.verification_event_id,
+        "assurance": approval.assurance,
+        "decision": approval.decision,
+        "payload_digest": approval.payload_digest,
+        "authenticated_at": approval.authenticated_at,
+        "created_at": approval.created_at,
+    }
+    if capability == "account_security_v4":
+        approval_values["custodian_id"] = approval.custodian_id
+        approval_values["custodian_generation"] = approval.custodian_generation
+    elif capability not in {
+        "account_security_v1",
+        "account_security_v2",
+        "account_security_v3",
+    }:
+        raise SecurityAdministrationError("security_schema_unavailable")
+    session.execute(insert(PlatformSecurityApproval.__table__).values(**approval_values))
     session.flush()
     case.state = "completed" if decision == "approve" else "rejected"
-    case.resolved_at = now
+    case.resolved_at = decision_time
     session.add(case)
     _append_case_resolution_event(
-        session, case, identity, approver_operator, approval, decision, now
+        session, case, identity, approver_operator, approval, decision, decision_time
     )
     if decision == "approve":
-        _execute_approved_case(session, case, target_rows, accounts, now, current_operator_rows)
+        _execute_approved_case(
+            session, case, target_rows, accounts, decision_time, current_operator_rows
+        )
     return case
 
 
@@ -716,7 +870,28 @@ def _execute_approved_case(session, case, targets, accounts, now, current_operat
                 granted_at=now,
                 grant_case_id=case.id,
             )
-            session.add(episode)
+            capability = session.execute(
+                text("SELECT schema_capability FROM security_protocol_state WHERE singleton_id = 1")
+            ).scalar_one_or_none()
+            operator_values = {
+                "id": episode.id,
+                "user_id": episode.user_id,
+                "generation": episode.generation,
+                "provider_id": episode.provider_id,
+                "human_subject_id": episode.human_subject_id,
+                "granted_at": episode.granted_at,
+                "grant_case_id": episode.grant_case_id,
+            }
+            if capability == "account_security_v4":
+                operator_values["suspended_at"] = None
+                operator_values["suspension_case_id"] = None
+            elif capability not in {
+                "account_security_v1",
+                "account_security_v2",
+                "account_security_v3",
+            }:
+                raise SecurityAdministrationError("security_schema_unavailable")
+            session.execute(insert(PlatformSecurityOperator.__table__).values(**operator_values))
             session.flush()
         if case.operation_type == "bootstrap":
             governance = session.get(PlatformSecurityGovernance, 1)
@@ -775,6 +950,7 @@ def _append_completion(session, event_type, case, subject_id, episode, now):
     approval = session.exec(
         select(PlatformSecurityApproval).where(PlatformSecurityApproval.case_id == case.id)
     ).one()
+    custodian_id, custodian_generation = _approval_custodian_binding(session, approval)
     append_platform_security_event(
         session,
         event_type=event_type,
@@ -802,6 +978,8 @@ def _append_completion(session, event_type, case, subject_id, episode, now):
         approver_user_id=approval.approver_user_id,
         approver_operator_episode_id=approval.operator_episode_id,
         approver_operator_generation=approval.operator_generation,
+        approver_custodian_id=custodian_id,
+        approver_custodian_generation=custodian_generation,
         approver_human_subject_id=approval.approver_human_subject_id,
         approver_provider_id=approval.provider_id,
         approver_verification_event_id=approval.verification_event_id,
@@ -816,6 +994,7 @@ def _append_completion(session, event_type, case, subject_id, episode, now):
 def _append_case_resolution_event(
     session, case, identity, approver_operator, approval, decision, now
 ):
+    custodian_id, custodian_generation = _approval_custodian_binding(session, approval)
     append_platform_security_event(
         session,
         event_type=PlatformAuditType.CASE_APPROVAL_RECORDED,
@@ -833,6 +1012,8 @@ def _append_case_resolution_event(
         approver_user_id=approval.approver_user_id,
         approver_operator_episode_id=approval.operator_episode_id,
         approver_operator_generation=approval.operator_generation,
+        approver_custodian_id=custodian_id,
+        approver_custodian_generation=custodian_generation,
         approver_human_subject_id=approval.approver_human_subject_id,
         approver_provider_id=approval.provider_id,
         approver_verification_event_id=approval.verification_event_id,
@@ -842,6 +1023,15 @@ def _append_case_resolution_event(
             "case_state": case.state,
         },
     )
+
+
+def _approval_custodian_binding(session, approval):
+    capability = session.execute(
+        text("SELECT schema_capability FROM security_protocol_state WHERE singleton_id = 1")
+    ).scalar_one_or_none()
+    if capability != "account_security_v4":
+        return None, None
+    return approval.custodian_id, approval.custodian_generation
 
 
 def _append_terminal_event(session, case, event_type, state):
@@ -870,11 +1060,16 @@ def _append_terminal_event(session, case, event_type, state):
 
 
 def get_case_status(session: Session, *, case_id: UUID) -> PlatformSecurityCase:
-    snapshot = session.get(PlatformSecurityCase, case_id)
+    with preflight_session(session) as preview:
+        snapshot = preview.exec(
+            select(PlatformSecurityCase.requester_payload_digest).where(
+                PlatformSecurityCase.id == case_id
+            )
+        ).one_or_none()
     if snapshot is None:
         raise SecurityAdministrationError("case_unavailable")
     identity = authenticate_host_operator(
-        challenge_case_id=case_id, payload_digest=snapshot.requester_payload_digest
+        challenge_case_id=case_id, payload_digest=snapshot
     )
     _set_deadlines(session)
     _governance(session)
@@ -888,7 +1083,7 @@ def get_case_status(session: Session, *, case_id: UUID) -> PlatformSecurityCase:
         .with_for_update(read=True)
         .execution_options(populate_existing=True)
     ).first()
-    if case is None:
+    if case is None or case.requester_payload_digest != snapshot:
         raise SecurityAdministrationError("case_unavailable")
     return case
 
@@ -896,12 +1091,18 @@ def get_case_status(session: Session, *, case_id: UUID) -> PlatformSecurityCase:
 def cancel_case(
     session: Session, *, case_id: UUID, now: datetime | None = None
 ) -> PlatformSecurityCase:
-    now = now or datetime.now(UTC)
-    case = session.get(PlatformSecurityCase, case_id)
-    if case is None:
+    with preflight_session(session) as preview:
+        snapshot = preview.exec(
+            select(
+                PlatformSecurityCase.requester_payload_digest,
+                PlatformSecurityCase.requester_user_id,
+            ).where(PlatformSecurityCase.id == case_id)
+        ).first()
+    if snapshot is None:
         raise SecurityAdministrationError("case_unavailable")
+    digest, requester_user_id = snapshot
     identity = authenticate_host_operator(
-        challenge_case_id=case_id, payload_digest=case.requester_payload_digest
+        challenge_case_id=case_id, payload_digest=digest
     )
     _set_deadlines(session)
     _governance(session)
@@ -915,10 +1116,16 @@ def cancel_case(
         .with_for_update()
         .execution_options(populate_existing=True)
     ).first()
-    if locked is None or locked.requester_user_id != identity.user_id or locked.state != "pending":
+    if (
+        locked is None
+        or locked.requester_payload_digest != digest
+        or locked.requester_user_id != requester_user_id
+        or locked.requester_user_id != identity.user_id
+        or locked.state != "pending"
+    ):
         raise SecurityAdministrationError("case_not_cancellable")
     locked.state = "cancelled"
-    locked.resolved_at = now
+    locked.resolved_at = session.execute(text("SELECT clock_timestamp()")).scalar_one()
     session.add(locked)
     # Existing case event catalog maps cancellation to a safe state-only event.
     # It is attributed to the authenticated requester, without inventing approval.

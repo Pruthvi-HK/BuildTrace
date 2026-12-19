@@ -16,6 +16,7 @@ from backend.app.account_security import (
     confirm_email_change,
     email_identity_digest,
     get_or_create_email_identity,
+    issue_account_token,
     redeem_recovery_or_claim,
     request_account_token,
     request_email_change,
@@ -59,6 +60,37 @@ def _client_session(test_engine):
 
     app.dependency_overrides[get_session] = request_session
     return request_session
+
+
+def test_ordinary_token_issuance_rejects_emergency_restoration_purpose(session):
+    user = User(
+        email=f"ordinary-token-purpose-{uuid4()}@example.edu",
+        password_hash=hash_password("ordinary-token-purpose-test-password"),
+        email_verification_state=EmailVerificationState.VERIFIED,
+        email_verified_at=datetime.now(UTC),
+    )
+    session.add(user)
+    session.commit()
+
+    assert not request_account_token(
+        session, user.email, AccountRecoveryTokenPurpose.ACCOUNT_EMERGENCY_RESTORATION
+    )
+    assert session.exec(
+        select(AccountRecoveryToken).where(AccountRecoveryToken.user_id == user.id)
+    ).all() == []
+    assert session.exec(
+        select(SecurityEmailOutbox).join(
+            AccountRecoveryToken, AccountRecoveryToken.id == SecurityEmailOutbox.token_id
+        ).where(AccountRecoveryToken.user_id == user.id)
+    ).all() == []
+    with pytest.raises(AccountSecurityUnavailable):
+        issue_account_token(
+            session,
+            user=user,
+            email=user.email,
+            purpose=AccountRecoveryTokenPurpose.ACCOUNT_EMERGENCY_RESTORATION,
+        )
+    session.rollback()
 
 
 def _install_audit_failure_trigger(test_engine, event_type: str) -> None:

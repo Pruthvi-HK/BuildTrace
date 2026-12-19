@@ -1,4 +1,5 @@
-from uuid import uuid4
+from datetime import UTC, datetime
+from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
@@ -136,6 +137,228 @@ def test_stale_epoch_is_hidden_across_protected_resource_families(session):
     assert membership.user_membership_epoch == 1
 
 
+def test_successor_api_authorization_and_failure_responses(session):
+    leader, student, project, *_ = _project_with_student(session)
+    other = _user(session, "other-nominee")
+    nonmember = _user(session, "nonmember")
+    add_project_member(session, leader.id, project.id, other.id, ProjectRole.STUDENT)
+    client = _client(session)
+    base = f"/api/v1/projects/{project.id}/emergency-successor"
+
+    assert client.get(base).status_code == 401
+    assert client.get(base, headers=_headers(nonmember)).status_code == 404
+    assert (
+        client.get(
+            f"/api/v1/projects/{uuid4()}/emergency-successor",
+            headers=_headers(student),
+        ).status_code
+        == 404
+    )
+    assert client.put(base, headers=_headers(leader), json={}).status_code == 422
+    assert (
+        client.put(
+            base,
+            headers=_headers(student),
+            json={"successor_user_id": str(other.id)},
+        ).status_code
+        == 403
+    )
+    created = client.put(
+        base,
+        headers=_headers(leader),
+        json={"successor_user_id": str(student.id)},
+    )
+    assert created.status_code == 201
+    designation_id = created.json()["id"]
+    assert client.get(base, headers=_headers(student)).json()["state"] == "pending"
+    assert (
+        client.post(
+            f"{base}/{designation_id}/accept", headers=_headers(other)
+        ).status_code
+        == 403
+    )
+    accepted = client.post(f"{base}/{designation_id}/accept", headers=_headers(student))
+    assert accepted.status_code == 200
+    assert accepted.json()["state"] == "accepted"
+    from sqlalchemy import event
+
+    database_errors = []
+
+    def capture_database_error(context):
+        error = context.original_exception
+        diagnostics = getattr(error, "diag", None)
+        database_errors.append(
+            (
+                type(error).__name__,
+                getattr(diagnostics, "constraint_name", None),
+                getattr(diagnostics, "message_primary", str(error)),
+                getattr(diagnostics, "message_detail", None),
+            )
+        )
+
+    event.listen(session.bind, "handle_error", capture_database_error)
+    try:
+        withdrawal_response = client.post(
+            f"{base}/{designation_id}/withdraw", headers=_headers(student)
+        )
+    finally:
+        event.remove(session.bind, "handle_error", capture_database_error)
+    assert withdrawal_response.status_code == 200, (
+        withdrawal_response.text,
+        database_errors[0][1] if database_errors else None,
+    )
+    assert withdrawal_response.json()["state"] == "withdrawn"
+
+    declined_designation = client.put(
+        base,
+        headers=_headers(leader),
+        json={"successor_user_id": str(other.id)},
+    )
+    assert declined_designation.status_code == 201
+    declined_id = declined_designation.json()["id"]
+    declined = client.post(
+        f"{base}/{declined_id}/decline", headers=_headers(other)
+    )
+    assert declined.status_code == 200 and declined.json()["state"] == "declined"
+
+    removable = client.put(
+        base,
+        headers=_headers(leader),
+        json={"successor_user_id": str(student.id)},
+    )
+    assert removable.status_code == 201
+    assert client.delete(base, headers=_headers(student)).status_code == 403
+    assert client.delete(base, headers=_headers(leader)).status_code == 204
+
+    assert client.post(
+        f"{base}/{designation_id}/decline", headers=_headers(other)
+    ).status_code == 403
+
+    stale_leader_headers = _headers(leader)
+    leader.auth_version += 1
+    session.add(leader)
+    session.commit()
+    assert client.put(
+        base,
+        headers=stale_leader_headers,
+        json={"successor_user_id": str(other.id)},
+    ).status_code == 401
+
+    archived_leader, archived_student, archived_project, *_ = _project_with_student(session)
+    archived_project.archived_at = datetime.now(UTC)
+    session.add(archived_project)
+    session.commit()
+    archived_path = f"/api/v1/projects/{archived_project.id}/emergency-successor"
+    assert client.put(
+        archived_path,
+        headers=_headers(archived_leader),
+        json={"successor_user_id": str(archived_student.id)},
+    ).status_code == 409
+    assert client.post(
+        f"{base}/{uuid4()}/accept", headers=_headers(student)
+    ).status_code == 404
+
+    session.expire_all()
+    from backend.app.models import ProjectEmergencySuccessorDesignation, ProjectSecurityEvent
+
+    persisted = session.get(ProjectEmergencySuccessorDesignation, UUID(designation_id))
+    assert persisted is not None and persisted.state == "withdrawn"
+    assert session.exec(
+        select(ProjectSecurityEvent).where(
+            ProjectSecurityEvent.designation_id == persisted.id,
+            ProjectSecurityEvent.event_type == "successor_withdrawn",
+        )
+    ).one()
+
+
+def test_successor_consent_is_terminal_after_role_change_and_leader_replacement(session):
+    from backend.app.models import ProjectEmergencySuccessorDesignation, ProjectSecurityEvent
+    from backend.app.project_emergency import accept_project_successor, designate_project_successor
+    from backend.app.services import (
+        add_project_member,
+        change_member_role,
+        create_project_with_leader,
+        transfer_project_leadership,
+    )
+
+    leader, first_nominee, second_nominee = (
+        _user(session, "succession-leader"),
+        _user(session, "succession-first"),
+        _user(session, "succession-second"),
+    )
+    project, _ = create_project_with_leader(
+        session, leader, ProjectCreate(name="Permanent consent invalidation")
+    )
+    first_episode = add_project_member(
+        session, leader.id, project.id, first_nominee.id, ProjectRole.STUDENT
+    )
+    add_project_member(session, leader.id, project.id, second_nominee.id, ProjectRole.STUDENT)
+
+    first_designation = designate_project_successor(
+        session,
+        project_id=project.id,
+        actor_user_id=leader.id,
+        nominee_user_id=first_nominee.id,
+    )
+    session.commit()
+    accept_project_successor(
+        session,
+        project_id=project.id,
+        actor_user_id=first_nominee.id,
+        designation_id=first_designation.id,
+    )
+    session.commit()
+    updated_episode = change_member_role(
+        session,
+        leader.id,
+        project.id,
+        first_nominee.id,
+        ProjectRole.FACULTY_MENTOR,
+    )
+    assert updated_episode.id != first_episode.id
+    session.expire_all()
+    assert (
+        session.get(ProjectEmergencySuccessorDesignation, first_designation.id).state
+        == "invalidated"
+    )
+
+    second_designation = designate_project_successor(
+        session,
+        project_id=project.id,
+        actor_user_id=leader.id,
+        nominee_user_id=second_nominee.id,
+    )
+    session.commit()
+    accept_project_successor(
+        session,
+        project_id=project.id,
+        actor_user_id=second_nominee.id,
+        designation_id=second_designation.id,
+    )
+    session.commit()
+    transfer_project_leadership(session, leader.id, project.id, second_nominee.id)
+    session.expire_all()
+    assert (
+        session.get(ProjectEmergencySuccessorDesignation, second_designation.id).state
+        == "invalidated"
+    )
+    current_leaders = session.exec(
+        select(Membership).where(
+            Membership.project_id == project.id,
+            Membership.role == ProjectRole.LEADER,
+            Membership.left_at.is_(None),
+        )
+    ).all()
+    assert len(current_leaders) == 1 and current_leaders[0].user_id == second_nominee.id
+    invalidations = session.exec(
+        select(ProjectSecurityEvent).where(
+            ProjectSecurityEvent.event_type == "successor_invalidated",
+            ProjectSecurityEvent.project_id == project.id,
+        )
+    ).all()
+    assert len(invalidations) == 2
+
+
 def test_stale_nonleader_episode_is_replaced_and_captures_current_epoch(session):
     leader, student, project, old_membership, *_ = _project_with_student(session)
     student.membership_epoch = 7
@@ -200,7 +423,7 @@ def test_authentication_version_and_account_state_are_rechecked(session):
     assert client.get("/api/v1/auth/me", headers=token).status_code == 401
 
     user.auth_version += 1
-    user.security_held_at = user.created_at
+    user.is_active = False
     session.add(user)
     session.commit()
     assert client.get("/api/v1/auth/me", headers=_headers(user)).status_code == 401

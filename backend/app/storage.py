@@ -18,6 +18,7 @@ import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from functools import lru_cache
+from multiprocessing.connection import wait as wait_for_processes
 from pathlib import Path
 from threading import BoundedSemaphore, Lock
 from typing import BinaryIO, Protocol
@@ -252,6 +253,24 @@ def _unlock_os_lease(fd: int) -> None:
         os.close(fd)
 
 
+def _process_completed_before_deadline(
+    process: multiprocessing.Process,
+    deadline_ns: int,
+    *,
+    wait_for=None,
+    monotonic_ns=None,
+) -> bool:
+    """Return true only when the process sentinel is observed before deadline."""
+    wait_for = wait_for or wait_for_processes
+    monotonic_ns = monotonic_ns or time.monotonic_ns
+    remaining_ns = deadline_ns - monotonic_ns()
+    if remaining_ns <= 0:
+        return False
+    ready = wait_for([process.sentinel], timeout=remaining_ns / 1_000_000_000)
+    observed_ns = monotonic_ns()
+    return process.sentinel in ready and observed_ns < deadline_ns
+
+
 def scan_with_deadline(
     scanner: EvidenceScanner, path: Path, timeout_seconds: float
 ) -> EvidenceScanStatus:
@@ -299,13 +318,16 @@ def scan_with_deadline(
         process.start()
         send_pipe.close()
         send_pipe = None
-        process.join(timeout_seconds)
-        if process.is_alive():
+        deadline_ns = time.monotonic_ns() + int(timeout_seconds * 1_000_000_000)
+        if not _process_completed_before_deadline(process, deadline_ns):
             confirmed = stop_process()
             raise ScannerUnavailable(
                 "Evidence scan timed out",
                 termination_confirmed=confirmed,
             )
+        # The sentinel is ready, so this only collects the already-finished
+        # child; the authoritative deadline decision was made above.
+        process.join(0)
         if process.exitcode != 0 or not receive_pipe.poll():
             raise ScannerUnavailable("Evidence scanner failed")
         value = receive_pipe.recv()

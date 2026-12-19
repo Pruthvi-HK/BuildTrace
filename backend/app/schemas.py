@@ -207,6 +207,25 @@ class LeadershipTransferRead(SQLModel):
     outgoing_leader: MembershipRead
 
 
+class EmergencySuccessorDesignationRequest(SQLModel):
+    successor_user_id: UUID
+
+
+class EmergencySuccessorDesignationRead(SQLModel):
+    id: UUID
+    project_id: UUID
+    designating_leader_user_id: UUID
+    designating_leader_membership_id: UUID
+    nominee_user_id: UUID
+    nominee_membership_id: UUID
+    nominee_membership_epoch: int
+    state: str
+    created_at: datetime
+    expires_at: datetime
+    accepted_at: datetime | None
+    resolved_at: datetime | None
+
+
 class MilestoneCreate(SQLModel):
     name: str = Field(min_length=1, max_length=160)
     description: str = Field(default="", max_length=5000)

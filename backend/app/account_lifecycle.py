@@ -53,6 +53,11 @@ def is_reserved_synthetic_email(email: str) -> bool:
     return canonical_email(email).endswith(f"@{SYNTHETIC_EMAIL_DOMAIN}")
 
 
+def _database_now(session: Session) -> datetime:
+    """Use PostgreSQL wall-clock time for lifecycle operation chronology."""
+    return session.execute(text("SELECT clock_timestamp()")).scalar_one()
+
+
 def _eligible_authenticated_state(user: User, *, allow_legacy: bool = True) -> bool:
     states = {EmailVerificationState.VERIFIED}
     if allow_legacy:
@@ -102,7 +107,8 @@ def _has_active_operator_episode(session: Session, user_id: UUID) -> bool:
     # read without introducing an account -> governance edge.
     return (
         session.exec(
-            select(PlatformSecurityOperator.id).where(
+            select(PlatformSecurityOperator.id)
+            .where(
                 PlatformSecurityOperator.user_id == user_id,
                 PlatformSecurityOperator.revoked_at.is_(None),
             )
@@ -264,9 +270,7 @@ def _revoke_pre_generation_credentials(
             delivery.lease_expires_at = None
 
 
-def _require_no_lifecycle_conflict(
-    session: Session, user: User, *, require_verified: bool
-) -> None:
+def _require_no_lifecycle_conflict(session: Session, user: User, *, require_verified: bool) -> None:
     if not _eligible_authenticated_state(user):
         raise AccountSecurityRejected
     if (
@@ -315,7 +319,7 @@ def deactivate_account(
             raise AccountSecurityRejected
         if user.auth_version >= 2**63 - 1 or user.membership_epoch >= 2**63 - 1:
             raise AccountSecurityUnavailable("Account security is temporarily unavailable")
-        now = utc_now()
+        now = _database_now(session)
         source_auth, source_epoch = user.auth_version, user.membership_epoch
         user.is_active = False
         user.deactivated_at = now
@@ -379,7 +383,7 @@ def anonymize_account(
         if identity is None:
             raise AccountSecurityUnavailable("Account security is temporarily unavailable")
         source_auth, source_epoch = user.auth_version, user.membership_epoch
-        now = utc_now()
+        now = _database_now(session)
         identity.generation += 1
         identity.updated_at = now
         user.email = synthetic
@@ -495,18 +499,25 @@ def lease_cleanup_operation(
 ) -> tuple[UUID, UUID] | None:
     """Lease one cleanup operation in a short committed transaction."""
     require_v3(session)
-    instant = now or utc_now()
+    instant = now or _database_now(session)
     _set_security_deadlines(session)
     row = session.exec(
         select(AccountLifecycleOperation)
         .where(
-            (AccountLifecycleOperation.state.in_(("pending", "retry"))
-             & (AccountLifecycleOperation.available_at <= instant))
-            | ((AccountLifecycleOperation.state == "leased")
-               & (AccountLifecycleOperation.lease_expires_at <= instant)),
+            (
+                AccountLifecycleOperation.state.in_(("pending", "retry"))
+                & (AccountLifecycleOperation.available_at <= instant)
+            )
+            | (
+                (AccountLifecycleOperation.state == "leased")
+                & (AccountLifecycleOperation.lease_expires_at <= instant)
+            ),
         )
-        .order_by(AccountLifecycleOperation.available_at, AccountLifecycleOperation.created_at,
-                  AccountLifecycleOperation.id)
+        .order_by(
+            AccountLifecycleOperation.available_at,
+            AccountLifecycleOperation.created_at,
+            AccountLifecycleOperation.id,
+        )
         .limit(1)
         .with_for_update(skip_locked=True)
     ).first()
@@ -536,12 +547,13 @@ def process_cleanup_operation(session: Session, operation_id: UUID, fence: UUID)
     """Process obsolete token/outbox records and one project per transaction."""
     require_v3(session)
     reference = session.exec(
-        select(AccountLifecycleOperation.user_id,
-               AccountLifecycleOperation.target_auth_version,
-               AccountLifecycleOperation.target_membership_epoch,
-               AccountLifecycleOperation.attempt_count,
-               AccountLifecycleOperation.operation_type)
-        .where(AccountLifecycleOperation.id == operation_id)
+        select(
+            AccountLifecycleOperation.user_id,
+            AccountLifecycleOperation.target_auth_version,
+            AccountLifecycleOperation.target_membership_epoch,
+            AccountLifecycleOperation.attempt_count,
+            AccountLifecycleOperation.operation_type,
+        ).where(AccountLifecycleOperation.id == operation_id)
     ).first()
     session.rollback()
     if reference is None:
@@ -551,8 +563,10 @@ def process_cleanup_operation(session: Session, operation_id: UUID, fence: UUID)
     while True:
         _set_security_deadlines(session)
         user = session.exec(
-            select(User).where(User.id == user_id)
-            .execution_options(populate_existing=True).with_for_update()
+            select(User)
+            .where(User.id == user_id)
+            .execution_options(populate_existing=True)
+            .with_for_update()
         ).first()
         if user is None:
             session.rollback()
@@ -647,8 +661,11 @@ def process_cleanup_operation(session: Session, operation_id: UUID, fence: UUID)
         # Successful bounded slices commit progress without consuming retry attempts.
         session.commit()
 
+    # Emergency holds and restorations preserve every membership episode and
+    # the membership epoch. They only fence credentials; project cleanup is
+    # reserved for permanent lifecycle transitions that advance the epoch.
     last_project_id: UUID | None = None
-    while True:
+    while operation_type in {"deactivation", "anonymization"}:
         _set_security_deadlines(session)
         membership_query = (
             select(Membership.project_id)
@@ -686,16 +703,22 @@ def process_cleanup_operation(session: Session, operation_id: UUID, fence: UUID)
         lock_ids = {user_id, *leader_ids}
         with session.no_autoflush:
             locked_accounts = session.exec(
-                select(User).where(User.id.in_(sorted(lock_ids, key=str)))
-                .order_by(User.id).with_for_update()
+                select(User)
+                .where(User.id.in_(sorted(lock_ids, key=str)))
+                .order_by(User.id)
+                .with_for_update()
             ).all()
         if len(locked_accounts) != len(lock_ids):
             session.rollback()
             return _retry_cleanup(session, operation_id, fence, "cleanup_invariant", attempts)
         memberships_to_close = session.exec(
             select(Membership)
-            .where(Membership.project_id == project_id, Membership.user_id == user_id,
-                   Membership.left_at.is_(None), Membership.user_membership_epoch < target_epoch)
+            .where(
+                Membership.project_id == project_id,
+                Membership.user_id == user_id,
+                Membership.left_at.is_(None),
+                Membership.user_membership_epoch < target_epoch,
+            )
             .order_by(Membership.id)
             .execution_options(populate_existing=True)
             .with_for_update()

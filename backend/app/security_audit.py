@@ -5,6 +5,9 @@ from datetime import UTC, datetime
 from enum import StrEnum
 from uuid import UUID
 
+from sqlalchemy import text
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.orm import defer
 from sqlmodel import Session, select
 
 from backend.app.admin_auth import VerifiedAdministrativeIdentity
@@ -47,7 +50,18 @@ class PlatformAuditType(StrEnum):
     CASE_EXPIRED = "operator.case.expired"
     ACCOUNT_HOLD_APPLIED = "platform.account_hold.applied"
     ACCOUNT_HOLD_RESTORED = "platform.account_hold.restored"
+    ACCOUNT_RESTORATION_REQUESTED = "platform.account_restoration.requested"
+    ACCOUNT_RESTORATION_IDENTITY_VERIFIED = "platform.account_restoration.identity_verified"
+    ACCOUNT_RESTORATION_CLEARANCE_GRANTED = "platform.account_restoration.clearance_granted"
+    ACCOUNT_RESTORATION_CHALLENGE_ISSUED = "platform.account_restoration.challenge_issued"
+    ACCOUNT_RESTORATION_COMPLETED = "platform.account_restoration.completed"
+    CUSTODIAN_BOOTSTRAP_COMPLETED = "platform.custodian.bootstrap_completed"
+    CUSTODIAN_GRANTED = "platform.custodian.granted"
+    CUSTODIAN_REVOKED = "platform.custodian.revoked"
     PROJECT_LEADERSHIP_TRANSFERRED = "platform.project_leadership.transferred"
+    EMERGENCY_TRANSFER_REQUESTED = "platform.project_leadership.emergency_requested"
+    EMERGENCY_TRANSFER_APPROVED = "platform.project_leadership.emergency_approved"
+    EMERGENCY_TRANSFER_COMPLETED = "platform.project_leadership.emergency_completed"
 
 
 _ACCOUNT_FIELDS: dict[str, dict[str, str]] = {
@@ -163,10 +177,77 @@ _PLATFORM_FIELDS: dict[str, dict[str, str]] = {
         "target_user_id": "uuid",
         "auth_version": "positive_int",
     },
+    PlatformAuditType.ACCOUNT_RESTORATION_REQUESTED: {
+        "operation_type": "operation",
+        "target_user_id": "uuid",
+        "hold_id": "uuid",
+        "expected_auth_version": "positive_int",
+    },
+    PlatformAuditType.ACCOUNT_RESTORATION_IDENTITY_VERIFIED: {
+        "operation_type": "operation",
+        "target_user_id": "uuid",
+        "identity_generation": "positive_int",
+        "provider_id": "uuid",
+        "verification_event_id": "uuid",
+    },
+    PlatformAuditType.ACCOUNT_RESTORATION_CLEARANCE_GRANTED: {
+        "operation_type": "operation",
+        "target_user_id": "uuid",
+        "provider_id": "uuid",
+        "clearance_event_id": "uuid",
+    },
+    PlatformAuditType.ACCOUNT_RESTORATION_CHALLENGE_ISSUED: {
+        "operation_type": "operation",
+        "target_user_id": "uuid",
+        "purpose": "token_purpose",
+        "identity_generation": "positive_int",
+    },
+    PlatformAuditType.ACCOUNT_RESTORATION_COMPLETED: {
+        "operation_type": "operation",
+        "target_user_id": "uuid",
+        "hold_id": "uuid",
+        "auth_version": "positive_int",
+        "membership_epoch": "positive_int",
+    },
+    PlatformAuditType.CUSTODIAN_BOOTSTRAP_COMPLETED: {
+        "operation_type": "operation",
+        "recipient_count": "positive_int",
+    },
+    PlatformAuditType.CUSTODIAN_GRANTED: {
+        "operation_type": "operation",
+        "target_user_id": "uuid",
+        "generation": "positive_int",
+    },
+    PlatformAuditType.CUSTODIAN_REVOKED: {
+        "operation_type": "operation",
+        "target_user_id": "uuid",
+        "generation": "positive_int",
+    },
     PlatformAuditType.PROJECT_LEADERSHIP_TRANSFERRED: {
         "operation_type": "operation",
         "project_id": "uuid",
         "target_user_id": "uuid",
+    },
+    PlatformAuditType.EMERGENCY_TRANSFER_REQUESTED: {
+        "operation_type": "operation",
+        "project_id": "uuid",
+        "target_user_id": "uuid",
+        "designation_id": "uuid",
+    },
+    PlatformAuditType.EMERGENCY_TRANSFER_APPROVED: {
+        "operation_type": "operation",
+        "project_id": "uuid",
+        "target_user_id": "uuid",
+        "designation_id": "uuid",
+        "decision": "decision",
+    },
+    PlatformAuditType.EMERGENCY_TRANSFER_COMPLETED: {
+        "operation_type": "operation",
+        "project_id": "uuid",
+        "target_user_id": "uuid",
+        "designation_id": "uuid",
+        "outgoing_membership_id": "uuid",
+        "nominee_membership_id": "uuid",
     },
 }
 _PLATFORM_REQUIRED_FIELDS: dict[str, frozenset[str]] = {
@@ -198,8 +279,54 @@ _PLATFORM_REQUIRED_FIELDS: dict[str, frozenset[str]] = {
     PlatformAuditType.ACCOUNT_HOLD_RESTORED: frozenset(
         {"operation_type", "target_user_id", "auth_version"}
     ),
+    PlatformAuditType.ACCOUNT_RESTORATION_REQUESTED: frozenset(
+        {"operation_type", "target_user_id", "hold_id", "expected_auth_version"}
+    ),
+    PlatformAuditType.ACCOUNT_RESTORATION_IDENTITY_VERIFIED: frozenset(
+        {
+            "operation_type",
+            "target_user_id",
+            "identity_generation",
+            "provider_id",
+            "verification_event_id",
+        }
+    ),
+    PlatformAuditType.ACCOUNT_RESTORATION_CLEARANCE_GRANTED: frozenset(
+        {"operation_type", "target_user_id", "provider_id", "clearance_event_id"}
+    ),
+    PlatformAuditType.ACCOUNT_RESTORATION_CHALLENGE_ISSUED: frozenset(
+        {"operation_type", "target_user_id", "purpose", "identity_generation"}
+    ),
+    PlatformAuditType.ACCOUNT_RESTORATION_COMPLETED: frozenset(
+        {"operation_type", "target_user_id", "hold_id", "auth_version", "membership_epoch"}
+    ),
+    PlatformAuditType.CUSTODIAN_BOOTSTRAP_COMPLETED: frozenset(
+        {"operation_type", "recipient_count"}
+    ),
+    PlatformAuditType.CUSTODIAN_GRANTED: frozenset(
+        {"operation_type", "target_user_id", "generation"}
+    ),
+    PlatformAuditType.CUSTODIAN_REVOKED: frozenset(
+        {"operation_type", "target_user_id", "generation"}
+    ),
     PlatformAuditType.PROJECT_LEADERSHIP_TRANSFERRED: frozenset(
         {"operation_type", "project_id", "target_user_id"}
+    ),
+    PlatformAuditType.EMERGENCY_TRANSFER_REQUESTED: frozenset(
+        {"operation_type", "project_id", "target_user_id", "designation_id"}
+    ),
+    PlatformAuditType.EMERGENCY_TRANSFER_APPROVED: frozenset(
+        {"operation_type", "project_id", "target_user_id", "designation_id", "decision"}
+    ),
+    PlatformAuditType.EMERGENCY_TRANSFER_COMPLETED: frozenset(
+        {
+            "operation_type",
+            "project_id",
+            "target_user_id",
+            "designation_id",
+            "outgoing_membership_id",
+            "nominee_membership_id",
+        }
     ),
 }
 _PLATFORM_OPTIONAL_FIELDS: dict[str, frozenset[str]] = {
@@ -217,10 +344,14 @@ _OPERATIONS = {
     "provision_operator",
     "revoke_operator",
     "account_hold",
+    "account_restoration",
+    "custodian_bootstrap",
     "account_restore",
     "project_leadership_transfer",
+    "emergency_transfer",
+    "custodian_change",
 }
-_CASE_STATES = {"pending", "completed", "rejected", "cancelled", "expired"}
+_CASE_STATES = {"pending", "approved", "completed", "rejected", "cancelled", "expired"}
 
 
 def _validate_metadata(
@@ -251,9 +382,13 @@ def _validate_metadata(
         elif (
             kind == "token_purpose"
             and isinstance(value, str)
-            and value in {
-                "password_recovery", "new_account_claim", "email_change_verification",
+            and value
+            in {
+                "password_recovery",
+                "new_account_claim",
+                "email_change_verification",
                 "account_reactivation",
+                "account_emergency_restoration",
             }
         ):
             result[key] = value
@@ -328,10 +463,14 @@ def append_platform_security_event(
     approver_user_id: UUID | None,
     approver_operator_episode_id: UUID | None,
     approver_operator_generation: int | None,
+    approver_custodian_id: UUID | None = None,
+    approver_custodian_generation: int | None = None,
     approver_human_subject_id: UUID | None,
     approver_provider_id: UUID | None,
     approver_verification_event_id: UUID | None,
     metadata: Mapping[str, object],
+    actor_custodian_id: UUID | None = None,
+    actor_custodian_generation: int | None = None,
 ) -> PlatformSecurityEvent:
     fields = _PLATFORM_FIELDS.get(event_type)
     required = _PLATFORM_REQUIRED_FIELDS.get(event_type)
@@ -344,12 +483,16 @@ def append_platform_security_event(
         actor_user_id=actor_user_id,
         actor_operator_episode_id=actor_operator_episode_id,
         actor_operator_generation=actor_operator_generation,
+        actor_custodian_id=actor_custodian_id,
+        actor_custodian_generation=actor_custodian_generation,
         actor_human_subject_id=actor_human_subject_id,
         actor_provider_id=actor_provider_id,
         actor_verification_event_id=actor_verification_event_id,
         approver_user_id=approver_user_id,
         approver_operator_episode_id=approver_operator_episode_id,
         approver_operator_generation=approver_operator_generation,
+        approver_custodian_id=approver_custodian_id,
+        approver_custodian_generation=approver_custodian_generation,
         approver_human_subject_id=approver_human_subject_id,
         approver_provider_id=approver_provider_id,
         approver_verification_event_id=approver_verification_event_id,
@@ -361,7 +504,56 @@ def append_platform_security_event(
         case_id=case_id,
         event_metadata=_validate_metadata(event_type.value, metadata, fields, required, optional),
     )
-    session.add(event)
+    capability = session.execute(
+        text("SELECT schema_capability FROM security_protocol_state WHERE singleton_id = 1")
+    ).scalar_one_or_none()
+    if capability not in {
+        "account_security_v1",
+        "account_security_v2",
+        "account_security_v3",
+        "account_security_v4",
+    }:
+        raise RuntimeError("Platform security audit is unavailable")
+    values = {
+        "id": event.id,
+        "actor_kind": event.actor_kind,
+        "actor_attribution_version": event.actor_attribution_version,
+        "actor_user_id": event.actor_user_id,
+        "subject_user_id": event.subject_user_id,
+        "project_id": event.project_id,
+        "actor_operator_episode_id": event.actor_operator_episode_id,
+        "actor_operator_generation": event.actor_operator_generation,
+        "actor_human_subject_id": event.actor_human_subject_id,
+        "actor_provider_id": event.actor_provider_id,
+        "actor_verification_event_id": event.actor_verification_event_id,
+        "approver_user_id": event.approver_user_id,
+        "approver_operator_episode_id": event.approver_operator_episode_id,
+        "approver_operator_generation": event.approver_operator_generation,
+        "approver_human_subject_id": event.approver_human_subject_id,
+        "approver_provider_id": event.approver_provider_id,
+        "approver_verification_event_id": event.approver_verification_event_id,
+        "event_type": event.event_type,
+        "occurred_at": event.occurred_at,
+        "correlation_id": event.correlation_id,
+        "case_id": event.case_id,
+        "metadata": event.event_metadata,
+    }
+    if capability == "account_security_v4":
+        values["actor_custodian_id"] = event.actor_custodian_id
+        values["actor_custodian_generation"] = event.actor_custodian_generation
+        values["approver_custodian_id"] = event.approver_custodian_id
+        values["approver_custodian_generation"] = event.approver_custodian_generation
+    elif any(
+        value is not None
+        for value in (
+            event.approver_custodian_id,
+            event.approver_custodian_generation,
+            event.actor_custodian_id,
+            event.actor_custodian_generation,
+        )
+    ):
+        raise RuntimeError("Emergency approver authority is unavailable")
+    session.execute(insert(PlatformSecurityEvent.__table__).values(**values))
     session.flush()
     return event
 
@@ -468,6 +660,14 @@ def read_platform_security_events(
     ):
         raise PermissionError("Platform security audit is unavailable")
     query = select(PlatformSecurityEvent)
+    capability = session.execute(
+        text("SELECT schema_capability FROM security_protocol_state WHERE singleton_id = 1")
+    ).scalar_one_or_none()
+    if capability != "account_security_v4":
+        query = query.options(
+            defer(PlatformSecurityEvent.approver_custodian_id),
+            defer(PlatformSecurityEvent.approver_custodian_generation),
+        )
     if before:
         query = query.where(
             (PlatformSecurityEvent.occurred_at < before[0])

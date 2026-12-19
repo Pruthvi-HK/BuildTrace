@@ -39,6 +39,10 @@ from backend.app.account_tokens import AccountRecoveryTokenPurpose
 from backend.app.authorization import require_account_eligible
 from backend.app.config import get_settings
 from backend.app.dependencies import CurrentUser, SessionDep, get_current_user, oauth2_scheme
+from backend.app.emergency_security import (
+    EmergencySecurityError,
+    redeem_emergency_restoration,
+)
 from backend.app.evidence_db import (
     EvidenceDatabaseTimeout,
     configure_evidence_transaction,
@@ -46,6 +50,14 @@ from backend.app.evidence_db import (
 )
 from backend.app.evidence_storage_admin import get_database_storage_identity
 from backend.app.models import EvidenceScanStatus, Membership, TaskPriority, TaskStatus, User
+from backend.app.project_emergency import (
+    accept_project_successor,
+    decline_project_successor,
+    designate_project_successor,
+    get_project_successor_designation,
+    remove_project_successor,
+    withdraw_project_successor_consent,
+)
 from backend.app.rate_limits import (
     RateLimitUnavailable,
     admit_source_request,
@@ -56,6 +68,8 @@ from backend.app.schemas import (
     EmailChangeConfirmation,
     EmailChangeRequest,
     EmailIdentifierRequest,
+    EmergencySuccessorDesignationRead,
+    EmergencySuccessorDesignationRequest,
     EvidenceReviewCreate,
     EvidenceReviewCreatedRead,
     EvidenceReviewHistoryRead,
@@ -649,6 +663,41 @@ def email_claim(
     )
 
 
+@router.post("/auth/emergency-restoration-redemptions", status_code=status.HTTP_204_NO_CONTENT)
+def emergency_restoration_redemption(
+    payload: TokenPasswordRedemption, session: SessionDep, request: Request
+) -> Response:
+    """Redeem a held-account restoration challenge with a fresh user password."""
+    try:
+        if not admit_source_request(session, _account_security_source(request)):
+            raise HTTPException(status_code=429, detail={"code": "request_rate_limited"})
+        reservation = reserve_redemption_attempt(session, _account_security_source(request))
+        if reservation is None:
+            raise HTTPException(status_code=429, detail={"code": "redemption_rate_limited"})
+        # Password hashing is deliberately completed before the governance and
+        # account locks acquired by the restoration service.
+        password_hash_snapshot = hash_password(payload.new_password)
+        try:
+            redeem_emergency_restoration(
+                session, raw_token=payload.token, new_password_hash=password_hash_snapshot
+            )
+        except EmergencySecurityError:
+            session.rollback()
+            settle_redemption_attempt(session, reservation, failed=True)
+            raise HTTPException(status_code=400, detail={"code": "account_token_invalid"}) from None
+        except Exception:
+            session.rollback()
+            settle_redemption_attempt(session, reservation, failed=False)
+            raise
+        settle_redemption_attempt(session, reservation, failed=False)
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
+    except RateLimitUnavailable:
+        session.rollback()
+        raise HTTPException(
+            status_code=503, detail={"code": "account_security_unavailable"}
+        ) from None
+
+
 @router.post("/auth/email-change-requests", status_code=status.HTTP_202_ACCEPTED)
 def email_change_request(
     payload: EmailChangeRequest, session: SessionDep, user: CurrentUser, request: Request
@@ -884,6 +933,127 @@ def transfer_project_leadership_route(
     return LeadershipTransferRead(
         current_leader=_membership_read(current_leader),
         outgoing_leader=_membership_read(outgoing_leader),
+    )
+
+
+def _successor_read(row):
+    if row is None:
+        return None
+    return EmergencySuccessorDesignationRead(
+        id=row.id,
+        project_id=row.project_id,
+        designating_leader_user_id=row.designating_leader_user_id,
+        designating_leader_membership_id=row.designating_leader_membership_id,
+        nominee_user_id=row.nominee_user_id,
+        nominee_membership_id=row.nominee_membership_id,
+        nominee_membership_epoch=row.nominee_membership_epoch,
+        state=row.state,
+        created_at=row.created_at,
+        expires_at=row.expires_at,
+        accepted_at=row.accepted_at,
+        resolved_at=row.resolved_at,
+    )
+
+
+@router.get(
+    "/projects/{project_id}/emergency-successor",
+    response_model=EmergencySuccessorDesignationRead | None,
+)
+def get_project_successor_route(
+    project_id: UUID, user: CurrentUser, session: SessionDep
+) -> EmergencySuccessorDesignationRead | None:
+    return _successor_read(
+        get_project_successor_designation(session, project_id=project_id, actor_user_id=user.id)
+    )
+
+
+@router.put(
+    "/projects/{project_id}/emergency-successor",
+    response_model=EmergencySuccessorDesignationRead,
+    status_code=status.HTTP_201_CREATED,
+)
+def designate_project_successor_route(
+    project_id: UUID,
+    data: EmergencySuccessorDesignationRequest,
+    user: CurrentUser,
+    session: SessionDep,
+) -> EmergencySuccessorDesignationRead:
+    return _successor_read(
+        designate_project_successor(
+            session,
+            project_id=project_id,
+            actor_user_id=user.id,
+            nominee_user_id=data.successor_user_id,
+        )
+    )
+
+
+@router.delete("/projects/{project_id}/emergency-successor", status_code=status.HTTP_204_NO_CONTENT)
+def remove_project_successor_route(
+    project_id: UUID, user: CurrentUser, session: SessionDep
+) -> Response:
+    row = get_project_successor_designation(
+        session, project_id=project_id, actor_user_id=user.id
+    )
+    if row is None:
+        raise HTTPException(status_code=404, detail="Successor designation not found")
+    remove_project_successor(
+        session,
+        project_id=project_id,
+        actor_user_id=user.id,
+        designation_id=row.id,
+    )
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post(
+    "/projects/{project_id}/emergency-successor/{designation_id}/accept",
+    response_model=EmergencySuccessorDesignationRead,
+)
+def accept_project_successor_route(
+    project_id: UUID, designation_id: UUID, user: CurrentUser, session: SessionDep
+) -> EmergencySuccessorDesignationRead:
+    return _successor_read(
+        accept_project_successor(
+            session,
+            project_id=project_id,
+            actor_user_id=user.id,
+            designation_id=designation_id,
+        )
+    )
+
+
+@router.post(
+    "/projects/{project_id}/emergency-successor/{designation_id}/decline",
+    response_model=EmergencySuccessorDesignationRead,
+)
+def decline_project_successor_route(
+    project_id: UUID, designation_id: UUID, user: CurrentUser, session: SessionDep
+) -> EmergencySuccessorDesignationRead:
+    return _successor_read(
+        decline_project_successor(
+            session,
+            project_id=project_id,
+            actor_user_id=user.id,
+            designation_id=designation_id,
+        )
+    )
+
+
+@router.post(
+    "/projects/{project_id}/emergency-successor/{designation_id}/withdraw",
+    response_model=EmergencySuccessorDesignationRead,
+)
+def withdraw_project_successor_route(
+    project_id: UUID, designation_id: UUID, user: CurrentUser, session: SessionDep
+) -> EmergencySuccessorDesignationRead:
+    return _successor_read(
+        withdraw_project_successor_consent(
+            session,
+            project_id=project_id,
+            actor_user_id=user.id,
+            designation_id=designation_id,
+        )
     )
 
 

@@ -99,7 +99,7 @@ def _seed_verified_user(session):
 def test_0011_upgrade_adds_v3_cleanup_schema_and_keeps_protocol_prepared(test_engine):
     with _isolated_schema(test_engine) as (connection, _schema):
         _upgrade(connection, "0011_account_recovery")
-        _upgrade(connection)
+        _upgrade(connection, "0012_account_lifecycle")
         assert _revision(connection) == "0012_account_lifecycle"
         assert connection.execute(
             text(
@@ -160,7 +160,7 @@ def test_downgrade_refuses_completed_lifecycle_history_and_preserves_it(test_eng
         with pytest.raises(RuntimeError, match="meaningful account lifecycle state"):
             _downgrade(connection)
         connection.rollback()
-        assert _revision(connection) == "0012_account_lifecycle"
+        assert _revision(connection) == "0013_emergency_security"
         assert connection.execute(
             text("SELECT count(*) FROM account_lifecycle_operations WHERE user_id=:id"),
             {"id": user_id},
@@ -215,8 +215,10 @@ def test_deactivation_writer_first_serializes_before_downgrade_and_refuses(test_
             with Session(schema_engine) as session:
                 user = _seed_verified_user(session)
                 user_id.append(user.id)
-                writer_pid.append(session.execute(text("SELECT pg_backend_pid()")).scalar_one())
                 session.commit()
+                writer_pid.append(
+                    session.execute(text("SELECT pg_backend_pid()")).scalar_one()
+                )
 
                 def pause_before_operation(_conn, _cursor, statement, _params, _context, _many):
                     if statement.startswith("INSERT INTO account_lifecycle_operations"):
@@ -242,7 +244,9 @@ def test_deactivation_writer_first_serializes_before_downgrade_and_refuses(test_
                 connection.commit()
 
                 def observe(_conn, _cursor, statement, _params, _context, _many):
-                    if statement.startswith("LOCK TABLE users IN ACCESS EXCLUSIVE MODE"):
+                    if statement.startswith(
+                        "LOCK TABLE platform_security_governance, projects, users,"
+                    ) or statement.startswith("LOCK TABLE users,"):
                         downgrade_requested.set()
 
                 event.listen(connection, "before_cursor_execute", observe)
@@ -259,7 +263,7 @@ def test_deactivation_writer_first_serializes_before_downgrade_and_refuses(test_
             assert ready.wait(8), "deactivation did not reach its durable operation write"
             migration_future = executor.submit(downgrade)
             assert downgrade_requested.wait(5), "downgrade did not request users lock"
-            _wait_blocked(schema_engine, writer_pid[0], "users", schema)
+            _wait_blocked(schema_engine, writer_pid[0], "projects", schema)
             release.set()
             writer_future.result(timeout=12)
             migration_future.result(timeout=15)
@@ -270,7 +274,7 @@ def test_deactivation_writer_first_serializes_before_downgrade_and_refuses(test_
                 assert user is not None and not user.is_active and user.auth_version == 2
                 assert (
                     verify.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
-                    == "0012_account_lifecycle"
+                    == "0013_emergency_security"
                 )
                 assert verify.execute(
                     text("SELECT count(*) FROM account_lifecycle_operations WHERE user_id=:id"),

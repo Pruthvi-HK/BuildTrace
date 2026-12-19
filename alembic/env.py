@@ -5,10 +5,14 @@ from sqlalchemy import engine_from_config, pool
 
 from alembic import context
 from backend.app.config import get_settings
+from backend.app.migration_database import migration_database_url
 from backend.app.models import SQLModel
 
 config = context.config
-database_url = os.environ.get("DATABASE_URL") or get_settings().database_url
+if "BUILDTRACE_TEST_DATABASE_URL" in os.environ:
+    database_url = migration_database_url(os.environ)
+else:
+    database_url = os.environ.get("DATABASE_URL") or get_settings().database_url
 config.set_main_option("sqlalchemy.url", database_url.replace("%", "%%"))
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)

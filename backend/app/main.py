@@ -40,13 +40,21 @@ def validate_security_compatibility() -> str:
         if (
             singleton_id != 1
             or protocol_version != 1
-            or schema_capability not in {
-                "account_security_v1", "account_security_v2", "account_security_v3"
+            or schema_capability
+            not in {
+                "account_security_v1",
+                "account_security_v2",
+                "account_security_v3",
+                "account_security_v4",
             }
             or state not in {"prepared", "active"}
         ):
             raise RuntimeError("Database security protocol is unavailable or unsupported")
-        if schema_capability in {"account_security_v2", "account_security_v3"}:
+        if schema_capability in {
+            "account_security_v2",
+            "account_security_v3",
+            "account_security_v4",
+        }:
             try:
                 key_version = session.execute(
                     text(

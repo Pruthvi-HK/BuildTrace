@@ -17,7 +17,20 @@ from sqlalchemy import (
     text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import UUID as PGUUID
+from sqlalchemy.orm import deferred
 from sqlmodel import Field, SQLModel
+
+_PLATFORM_SECURITY_EVENT_APPROVER_CUSTODIAN_ID_COLUMN = Column(PGUUID(as_uuid=True), nullable=True)
+_PLATFORM_SECURITY_EVENT_APPROVER_CUSTODIAN_GENERATION_COLUMN = Column(BigInteger, nullable=True)
+_PLATFORM_SECURITY_EVENT_ACTOR_CUSTODIAN_ID_COLUMN = Column(PGUUID(as_uuid=True), nullable=True)
+_PLATFORM_SECURITY_EVENT_ACTOR_CUSTODIAN_GENERATION_COLUMN = Column(BigInteger, nullable=True)
+_PLATFORM_SECURITY_OPERATOR_SUSPENDED_AT_COLUMN = Column(DateTime(timezone=True), nullable=True)
+_PLATFORM_SECURITY_OPERATOR_SUSPENSION_CASE_ID_COLUMN = Column(PGUUID(as_uuid=True), nullable=True)
+_PLATFORM_SECURITY_CASE_REQUESTER_CUSTODIAN_ID_COLUMN = Column(PGUUID(as_uuid=True), nullable=True)
+_PLATFORM_SECURITY_CASE_REQUESTER_CUSTODIAN_GENERATION_COLUMN = Column(BigInteger, nullable=True)
+_PLATFORM_SECURITY_APPROVAL_CUSTODIAN_ID_COLUMN = Column(PGUUID(as_uuid=True), nullable=True)
+_PLATFORM_SECURITY_APPROVAL_CUSTODIAN_GENERATION_COLUMN = Column(BigInteger, nullable=True)
 
 
 def utc_now() -> datetime:
@@ -79,6 +92,7 @@ class AccountRecoveryTokenPurpose(StrEnum):
     NEW_ACCOUNT_CLAIM = "new_account_claim"
     EMAIL_CHANGE_VERIFICATION = "email_change_verification"
     ACCOUNT_REACTIVATION = "account_reactivation"
+    ACCOUNT_EMERGENCY_RESTORATION = "account_emergency_restoration"
 
 
 # Python 3.12 str.strip()/str.isspace() whitespace code points (Unicode 15.0).
@@ -141,6 +155,10 @@ class User(SQLModel, table=True):
         CheckConstraint(
             "deactivated_at IS NULL OR is_active = false",
             name="ck_users_deactivation_timestamp_consistent",
+        ),
+        CheckConstraint(
+            "NOT (anonymized_at IS NOT NULL AND security_held_at IS NOT NULL)",
+            name="ck_users_anonymized_not_security_held",
         ),
     )
 
@@ -215,6 +233,15 @@ class Membership(SQLModel, table=True):
             unique=True,
             postgresql_where=text("left_at IS NULL AND role = 'leader'"),
         ),
+        UniqueConstraint("project_id", "id", name="uq_memberships_project_id_id"),
+        UniqueConstraint("project_id", "id", "user_id", name="uq_memberships_project_id_id_user"),
+        UniqueConstraint(
+            "project_id",
+            "id",
+            "user_id",
+            "user_membership_epoch",
+            name="uq_memberships_project_id_id_user_epoch",
+        ),
     )
 
     id: UUID = Field(default_factory=uuid4, primary_key=True)
@@ -265,7 +292,8 @@ class AccountRecoveryToken(SQLModel, table=True):
     __table_args__ = (
         CheckConstraint(
             "purpose IN ('password_recovery', 'new_account_claim', "
-            "'email_change_verification', 'account_reactivation')",
+            "'email_change_verification', 'account_reactivation', "
+            "'account_emergency_restoration')",
             name="ck_account_recovery_tokens_valid_purpose",
         ),
         CheckConstraint(
@@ -291,6 +319,14 @@ class AccountRecoveryToken(SQLModel, table=True):
             name="ck_account_recovery_tokens_terminal_state_consistent",
         ),
         UniqueConstraint("token_digest", name="uq_account_recovery_tokens_digest"),
+        UniqueConstraint(
+            "id",
+            "user_id",
+            "purpose",
+            "email_identity_id",
+            "issued_auth_version",
+            name="uq_account_recovery_tokens_emergency_binding",
+        ),
         Index("ix_account_recovery_tokens_email_identity", "email_identity_id"),
         Index(
             "ix_account_recovery_tokens_user_purpose_expiry",
@@ -472,7 +508,8 @@ class AccountLifecycleOperation(SQLModel, table=True):
     __tablename__ = "account_lifecycle_operations"
     __table_args__ = (
         CheckConstraint(
-            "operation_type IN ('deactivation', 'anonymization')",
+            "operation_type IN ('deactivation', 'anonymization', 'emergency_hold', "
+            "'emergency_restoration')",
             name="ck_account_lifecycle_operations_type",
         ),
         CheckConstraint(
@@ -484,8 +521,10 @@ class AccountLifecycleOperation(SQLModel, table=True):
             name="ck_account_lifecycle_operations_auth_generation",
         ),
         CheckConstraint(
-            "source_membership_epoch > 0 "
-            "AND target_membership_epoch = source_membership_epoch + 1",
+            "source_membership_epoch > 0 AND ((operation_type IN ('deactivation', "
+            "'anonymization') AND target_membership_epoch = source_membership_epoch + 1) "
+            "OR (operation_type IN ('emergency_hold', 'emergency_restoration') "
+            "AND target_membership_epoch = source_membership_epoch))",
             name="ck_account_lifecycle_operations_membership_generation",
         ),
         CheckConstraint(
@@ -516,12 +555,18 @@ class AccountLifecycleOperation(SQLModel, table=True):
             name="ck_account_lifecycle_operations_failure_code",
         ),
         UniqueConstraint(
-            "user_id", "operation_type", "target_auth_version", "target_membership_epoch",
+            "user_id",
+            "operation_type",
+            "target_auth_version",
+            "target_membership_epoch",
             name="uq_account_lifecycle_operations_generation",
         ),
         Index(
             "ix_account_lifecycle_operations_due",
-            "state", "available_at", "created_at", "id",
+            "state",
+            "available_at",
+            "created_at",
+            "id",
         ),
     )
 
@@ -581,7 +626,8 @@ class PlatformSecurityEvent(SQLModel, table=True):
             name="ck_platform_security_events_versioned_case_required",
         ),
         CheckConstraint(
-            "actor_kind IN ('operator', 'bootstrap_custodian', 'system')",
+            "actor_kind IN ('operator', 'bootstrap_custodian', 'bootstrap_authority', "
+            "'custodian', 'system')",
             name="ck_platform_security_events_valid_actor_kind",
         ),
         CheckConstraint(
@@ -589,20 +635,34 @@ class PlatformSecurityEvent(SQLModel, table=True):
             "((actor_kind = 'operator' AND actor_user_id IS NOT NULL) OR "
             "(actor_kind = 'system' AND actor_user_id IS NULL)) "
             "AND actor_operator_episode_id IS NULL AND actor_operator_generation IS NULL "
+            "AND actor_custodian_id IS NULL AND actor_custodian_generation IS NULL "
             "AND actor_human_subject_id IS NULL AND actor_provider_id IS NULL "
             "AND actor_verification_event_id IS NULL) OR "
             "(actor_attribution_version = 1 AND actor_kind = 'operator' "
             "AND actor_user_id IS NOT NULL "
             "AND actor_operator_episode_id IS NOT NULL AND actor_operator_generation IS NOT NULL "
+            "AND actor_custodian_id IS NULL AND actor_custodian_generation IS NULL "
             "AND actor_human_subject_id IS NOT NULL AND actor_provider_id IS NOT NULL "
             "AND actor_verification_event_id IS NOT NULL) OR "
             "(actor_attribution_version = 1 AND actor_kind = 'bootstrap_custodian' "
             "AND actor_user_id IS NOT NULL "
             "AND actor_operator_episode_id IS NULL AND actor_operator_generation IS NULL "
+            "AND actor_custodian_id IS NULL AND actor_custodian_generation IS NULL "
             "AND actor_human_subject_id IS NOT NULL AND actor_provider_id IS NOT NULL "
             "AND actor_verification_event_id IS NOT NULL) OR "
+            "(actor_attribution_version = 1 AND actor_kind = 'bootstrap_authority' "
+            "AND actor_user_id IS NOT NULL AND actor_operator_episode_id IS NULL "
+            "AND actor_operator_generation IS NULL AND actor_custodian_id IS NULL "
+            "AND actor_custodian_generation IS NULL AND actor_human_subject_id IS NOT NULL "
+            "AND actor_provider_id IS NOT NULL AND actor_verification_event_id IS NOT NULL) OR "
+            "(actor_attribution_version = 1 AND actor_kind = 'custodian' "
+            "AND actor_user_id IS NOT NULL AND actor_operator_episode_id IS NULL "
+            "AND actor_operator_generation IS NULL AND actor_custodian_id IS NOT NULL "
+            "AND actor_custodian_generation IS NOT NULL AND actor_human_subject_id IS NOT NULL "
+            "AND actor_provider_id IS NOT NULL AND actor_verification_event_id IS NOT NULL) OR "
             "(actor_attribution_version = 1 AND actor_kind = 'system' AND actor_user_id IS NULL "
             "AND actor_operator_episode_id IS NULL AND actor_operator_generation IS NULL "
+            "AND actor_custodian_id IS NULL AND actor_custodian_generation IS NULL "
             "AND actor_human_subject_id IS NULL AND actor_provider_id IS NULL "
             "AND actor_verification_event_id IS NULL)",
             name="ck_platform_security_events_actor_identity_consistent",
@@ -621,12 +681,18 @@ class PlatformSecurityEvent(SQLModel, table=True):
         CheckConstraint(
             "(approver_user_id IS NULL AND approver_operator_episode_id IS NULL "
             "AND approver_operator_generation IS NULL AND approver_human_subject_id IS NULL "
-            "AND approver_provider_id IS NULL AND approver_verification_event_id IS NULL) OR "
+            "AND approver_provider_id IS NULL AND approver_verification_event_id IS NULL "
+            "AND approver_custodian_id IS NULL AND approver_custodian_generation IS NULL) OR "
             "(approver_user_id IS NOT NULL AND approver_human_subject_id IS NOT NULL "
             "AND approver_provider_id IS NOT NULL AND approver_verification_event_id IS NOT NULL "
-            "AND ((approver_operator_episode_id IS NULL AND approver_operator_generation IS NULL) "
-            "OR (approver_operator_episode_id IS NOT NULL "
-            "AND approver_operator_generation IS NOT NULL)))",
+            "AND ((approver_operator_episode_id IS NULL AND approver_operator_generation IS NULL "
+            "AND approver_custodian_id IS NULL AND approver_custodian_generation IS NULL) OR "
+            "(approver_operator_episode_id IS NOT NULL "
+            "AND approver_operator_generation IS NOT NULL AND approver_custodian_id IS NULL "
+            "AND approver_custodian_generation IS NULL) OR "
+            "(approver_operator_episode_id IS NULL AND approver_operator_generation IS NULL "
+            "AND approver_custodian_id IS NOT NULL "
+            "AND approver_custodian_generation IS NOT NULL)))",
             name="ck_platform_security_events_approver_identity_consistent",
         ),
         Index("ix_platform_security_events_subject_time", "subject_user_id", "occurred_at", "id"),
@@ -646,6 +712,26 @@ class PlatformSecurityEvent(SQLModel, table=True):
                 "platform_security_operators.user_id",
             ],
             name="fk_platform_security_events_actor_operator_episode",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["actor_custodian_id", "actor_custodian_generation", "actor_user_id"],
+            [
+                "emergency_custodians.id",
+                "emergency_custodians.generation",
+                "emergency_custodians.user_id",
+            ],
+            name="fk_platform_security_events_actor_custodian",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["approver_custodian_id", "approver_custodian_generation", "approver_user_id"],
+            [
+                "emergency_custodians.id",
+                "emergency_custodians.generation",
+                "emergency_custodians.user_id",
+            ],
+            name="fk_platform_security_events_approver_custodian",
             ondelete="RESTRICT",
         ),
         ForeignKeyConstraint(
@@ -692,6 +778,20 @@ class PlatformSecurityEvent(SQLModel, table=True):
             ondelete="RESTRICT",
         ),
     )
+    __mapper_args__ = {
+        "properties": {
+            "approver_custodian_id": deferred(
+                _PLATFORM_SECURITY_EVENT_APPROVER_CUSTODIAN_ID_COLUMN
+            ),
+            "approver_custodian_generation": deferred(
+                _PLATFORM_SECURITY_EVENT_APPROVER_CUSTODIAN_GENERATION_COLUMN
+            ),
+            "actor_custodian_id": deferred(_PLATFORM_SECURITY_EVENT_ACTOR_CUSTODIAN_ID_COLUMN),
+            "actor_custodian_generation": deferred(
+                _PLATFORM_SECURITY_EVENT_ACTOR_CUSTODIAN_GENERATION_COLUMN
+            ),
+        }
+    }
 
     id: UUID = Field(default_factory=uuid4, primary_key=True)
     actor_kind: str = Field(max_length=24, nullable=False)
@@ -706,6 +806,12 @@ class PlatformSecurityEvent(SQLModel, table=True):
     actor_operator_generation: int | None = Field(
         default=None, sa_column=Column(BigInteger, nullable=True)
     )
+    actor_custodian_id: UUID | None = Field(
+        default=None, sa_column=_PLATFORM_SECURITY_EVENT_ACTOR_CUSTODIAN_ID_COLUMN
+    )
+    actor_custodian_generation: int | None = Field(
+        default=None, sa_column=_PLATFORM_SECURITY_EVENT_ACTOR_CUSTODIAN_GENERATION_COLUMN
+    )
     actor_human_subject_id: UUID | None = Field(default=None)
     actor_provider_id: UUID | None = Field(default=None)
     actor_verification_event_id: UUID | None = Field(default=None)
@@ -713,6 +819,12 @@ class PlatformSecurityEvent(SQLModel, table=True):
     approver_operator_episode_id: UUID | None = Field(default=None)
     approver_operator_generation: int | None = Field(
         default=None, sa_column=Column(BigInteger, nullable=True)
+    )
+    approver_custodian_id: UUID | None = Field(
+        default=None, sa_column=_PLATFORM_SECURITY_EVENT_APPROVER_CUSTODIAN_ID_COLUMN
+    )
+    approver_custodian_generation: int | None = Field(
+        default=None, sa_column=_PLATFORM_SECURITY_EVENT_APPROVER_CUSTODIAN_GENERATION_COLUMN
     )
     approver_human_subject_id: UUID | None = Field(default=None)
     approver_provider_id: UUID | None = Field(default=None)
@@ -776,6 +888,22 @@ class PlatformSecurityOperator(SQLModel, table=True):
             use_alter=True,
         ),
         CheckConstraint(
+            "(grant_case_id IS NULL) <> (bootstrap_id IS NULL)",
+            name="ck_emergency_custodians_grant_source",
+        ),
+        CheckConstraint(
+            "(bootstrap_id IS NULL AND bootstrap_case_id IS NULL) OR "
+            "(bootstrap_id IS NOT NULL AND bootstrap_case_id IS NOT NULL)",
+            name="ck_emergency_custodians_bootstrap_binding",
+        ),
+        ForeignKeyConstraint(
+            ["suspension_case_id"],
+            ["platform_security_cases.id"],
+            name="fk_platform_security_operators_suspension_case",
+            ondelete="RESTRICT",
+            use_alter=True,
+        ),
+        CheckConstraint(
             "generation > 0", name="ck_platform_security_operators_positive_generation"
         ),
         CheckConstraint(
@@ -787,13 +915,25 @@ class PlatformSecurityOperator(SQLModel, table=True):
             "(revoked_at IS NOT NULL AND revoke_case_id IS NOT NULL)",
             name="ck_platform_security_operators_revocation_consistent",
         ),
+        CheckConstraint(
+            "(suspended_at IS NULL AND suspension_case_id IS NULL) OR "
+            "(suspended_at IS NOT NULL AND suspension_case_id IS NOT NULL "
+            "AND suspended_at >= granted_at)",
+            name="ck_platform_security_operators_suspension_consistent",
+        ),
         Index(
             "uq_platform_security_operators_current_user",
             "user_id",
             unique=True,
-            postgresql_where=text("revoked_at IS NULL"),
+            postgresql_where=text("revoked_at IS NULL AND suspended_at IS NULL"),
         ),
     )
+    __mapper_args__ = {
+        "properties": {
+            "suspended_at": deferred(_PLATFORM_SECURITY_OPERATOR_SUSPENDED_AT_COLUMN),
+            "suspension_case_id": deferred(_PLATFORM_SECURITY_OPERATOR_SUSPENSION_CASE_ID_COLUMN),
+        }
+    }
 
     id: UUID = Field(default_factory=uuid4, primary_key=True)
     user_id: UUID = Field(foreign_key="users.id", ondelete="RESTRICT", nullable=False)
@@ -804,18 +944,30 @@ class PlatformSecurityOperator(SQLModel, table=True):
     grant_case_id: UUID = Field(nullable=False)
     revoked_at: datetime | None = Field(default=None)
     revoke_case_id: UUID | None = Field(default=None)
+    suspended_at: datetime | None = Field(
+        default=None, sa_column=_PLATFORM_SECURITY_OPERATOR_SUSPENDED_AT_COLUMN
+    )
+    suspension_case_id: UUID | None = Field(
+        default=None, sa_column=_PLATFORM_SECURITY_OPERATOR_SUSPENSION_CASE_ID_COLUMN
+    )
 
 
 class PlatformSecurityCase(SQLModel, table=True):
     __tablename__ = "platform_security_cases"
     __table_args__ = (
         CheckConstraint(
-            "operation_type IN ('bootstrap', 'provision_operator', 'revoke_operator')",
+            "operation_type IN ('bootstrap', 'provision_operator', 'revoke_operator', "
+            "'account_hold', 'account_restoration', 'emergency_transfer', 'custodian_change', "
+            "'custodian_bootstrap')",
             name="ck_platform_security_cases_operation_type",
         ),
         CheckConstraint(
-            "state IN ('pending', 'completed', 'rejected', 'cancelled', 'expired')",
+            "state IN ('pending', 'approved', 'completed', 'rejected', 'cancelled', 'expired')",
             name="ck_platform_security_cases_state",
+        ),
+        CheckConstraint(
+            "state <> 'approved' OR operation_type = 'account_restoration'",
+            name="ck_platform_security_cases_approved_restoration_only",
         ),
         CheckConstraint("expires_at > created_at", name="ck_platform_security_cases_expiry"),
         CheckConstraint(
@@ -826,8 +978,18 @@ class PlatformSecurityCase(SQLModel, table=True):
         CheckConstraint(
             "((requester_operator_episode_id IS NULL) = "
             "(requester_operator_generation IS NULL)) AND "
-            "((operation_type = 'bootstrap' AND requester_operator_episode_id IS NULL) OR "
-            "(operation_type <> 'bootstrap' AND requester_operator_episode_id IS NOT NULL))",
+            "((requester_custodian_id IS NULL) = "
+            "(requester_custodian_generation IS NULL)) AND "
+            "NOT (requester_operator_episode_id IS NOT NULL AND "
+            "requester_custodian_id IS NOT NULL) AND "
+            "((operation_type = 'bootstrap' AND requester_operator_episode_id IS NULL "
+            "AND requester_custodian_id IS NULL) OR "
+            "(operation_type = 'custodian_bootstrap' AND requester_operator_episode_id IS NULL "
+            "AND requester_custodian_id IS NULL) OR "
+            "(operation_type <> 'bootstrap' AND "
+            "operation_type <> 'custodian_bootstrap' AND "
+            "((requester_operator_episode_id IS NOT NULL) <> "
+            "(requester_custodian_id IS NOT NULL))))",
             name="ck_platform_security_cases_requester_episode_consistent",
         ),
         CheckConstraint(
@@ -841,8 +1003,12 @@ class PlatformSecurityCase(SQLModel, table=True):
         CheckConstraint(
             "jsonb_typeof(metadata) = 'object' "
             "AND metadata = jsonb_build_object('target_count', metadata->'target_count') "
-            "AND metadata->>'target_count' = CASE WHEN operation_type = 'bootstrap' "
-            "THEN '2' ELSE '1' END",
+            "AND ((operation_type = 'custodian_change' "
+            "AND metadata->>'target_count' IN ('0','1')) OR "
+            "(operation_type <> 'custodian_change' AND metadata->>'target_count' = CASE "
+            "WHEN operation_type = 'bootstrap' THEN '2' "
+            "WHEN operation_type = 'custodian_bootstrap' THEN '3' "
+            "WHEN operation_type = 'account_hold' THEN '0' ELSE '1' END))",
             name="ck_platform_security_cases_safe_metadata_shape",
         ),
         UniqueConstraint(
@@ -858,8 +1024,12 @@ class PlatformSecurityCase(SQLModel, table=True):
             name="uq_platform_security_cases_requester_identity",
         ),
         UniqueConstraint(
+            "id", "requester_payload_digest", name="uq_platform_security_cases_id_payload_digest"
+        ),
+        UniqueConstraint(
             "requester_user_id", "idempotency_key", name="uq_platform_security_cases_idempotency"
         ),
+        UniqueConstraint("id", "operation_type", name="uq_platform_security_cases_id_operation"),
         ForeignKeyConstraint(
             ["requester_operator_episode_id", "requester_operator_generation", "requester_user_id"],
             [
@@ -870,8 +1040,29 @@ class PlatformSecurityCase(SQLModel, table=True):
             name="fk_platform_security_cases_requester_episode",
             ondelete="RESTRICT",
         ),
+        ForeignKeyConstraint(
+            ["requester_custodian_id", "requester_custodian_generation", "requester_user_id"],
+            [
+                "emergency_custodians.id",
+                "emergency_custodians.generation",
+                "emergency_custodians.user_id",
+            ],
+            name="fk_platform_security_cases_requester_custodian",
+            ondelete="RESTRICT",
+            use_alter=True,
+        ),
         Index("ix_platform_security_cases_state_expiry", "state", "expires_at"),
     )
+    __mapper_args__ = {
+        "properties": {
+            "requester_custodian_id": deferred(
+                _PLATFORM_SECURITY_CASE_REQUESTER_CUSTODIAN_ID_COLUMN
+            ),
+            "requester_custodian_generation": deferred(
+                _PLATFORM_SECURITY_CASE_REQUESTER_CUSTODIAN_GENERATION_COLUMN
+            ),
+        }
+    }
 
     id: UUID = Field(default_factory=uuid4, primary_key=True)
     operation_type: str = Field(max_length=32, nullable=False)
@@ -885,6 +1076,12 @@ class PlatformSecurityCase(SQLModel, table=True):
     requester_operator_episode_id: UUID | None = Field(default=None)
     requester_operator_generation: int | None = Field(
         default=None, sa_column=Column(BigInteger, nullable=True)
+    )
+    requester_custodian_id: UUID | None = Field(
+        default=None, sa_column=_PLATFORM_SECURITY_CASE_REQUESTER_CUSTODIAN_ID_COLUMN
+    )
+    requester_custodian_generation: int | None = Field(
+        default=None, sa_column=_PLATFORM_SECURITY_CASE_REQUESTER_CUSTODIAN_GENERATION_COLUMN
     )
     idempotency_key: UUID = Field(nullable=False)
     created_at: datetime = Field(default_factory=utc_now, nullable=False)
@@ -930,6 +1127,23 @@ class PlatformSecurityCaseTarget(SQLModel, table=True):
             "target_verification_event_id",
             name="uq_platform_security_case_targets_verification_event",
         ),
+        UniqueConstraint(
+            "case_id",
+            "target_user_id",
+            "target_human_subject_id",
+            "target_provider_id",
+            "target_verification_event_id",
+            "expected_auth_version",
+            "target_identity_generation",
+            name="uq_platform_security_case_target_verified_identity",
+        ),
+        UniqueConstraint(
+            "case_id",
+            "target_user_id",
+            "target_provider_id",
+            "target_human_subject_id",
+            name="uq_platform_security_case_target_identity",
+        ),
         ForeignKeyConstraint(["case_id"], ["platform_security_cases.id"], ondelete="RESTRICT"),
         ForeignKeyConstraint(["target_user_id"], ["users.id"], ondelete="RESTRICT"),
         ForeignKeyConstraint(
@@ -952,6 +1166,9 @@ class PlatformSecurityCaseTarget(SQLModel, table=True):
     target_provider_id: UUID | None = Field(default=None)
     target_verification_event_id: UUID | None = Field(default=None)
     target_assurance: str | None = Field(default=None, max_length=16)
+    target_identity_generation: int | None = Field(
+        default=None, sa_column=Column(BigInteger, nullable=True)
+    )
     expected_operator_episode_id: UUID | None = Field(default=None)
     expected_operator_generation: int | None = Field(
         default=None, sa_column=Column(BigInteger, nullable=True)
@@ -977,8 +1194,17 @@ class PlatformSecurityApproval(SQLModel, table=True):
             name="ck_platform_security_approvals_operator_episode_consistent",
         ),
         CheckConstraint(
+            "(custodian_id IS NULL) = (custodian_generation IS NULL) AND "
+            "NOT (operator_episode_id IS NOT NULL AND custodian_id IS NOT NULL)",
+            name="ck_platform_security_approvals_authority_consistent",
+        ),
+        CheckConstraint(
             "operator_generation IS NULL OR operator_generation > 0",
             name="ck_platform_security_approvals_positive_generation",
+        ),
+        CheckConstraint(
+            "custodian_generation IS NULL OR custodian_generation > 0",
+            name="ck_platform_security_approvals_positive_custodian_generation",
         ),
         ForeignKeyConstraint(["case_id"], ["platform_security_cases.id"], ondelete="RESTRICT"),
         ForeignKeyConstraint(["approver_user_id"], ["users.id"], ondelete="RESTRICT"),
@@ -990,6 +1216,16 @@ class PlatformSecurityApproval(SQLModel, table=True):
                 "platform_security_operators.user_id",
             ],
             name="fk_platform_security_approvals_operator_episode",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["custodian_id", "custodian_generation", "approver_user_id"],
+            [
+                "emergency_custodians.id",
+                "emergency_custodians.generation",
+                "emergency_custodians.user_id",
+            ],
+            name="fk_platform_security_approvals_custodian",
             ondelete="RESTRICT",
         ),
         UniqueConstraint(
@@ -1007,8 +1243,17 @@ class PlatformSecurityApproval(SQLModel, table=True):
             "verification_event_id",
             name="uq_platform_security_approvals_case_identity",
         ),
+        UniqueConstraint("id", "case_id", name="uq_platform_security_approvals_id_case"),
         Index("ix_platform_security_approvals_case_created", "case_id", "created_at"),
     )
+    __mapper_args__ = {
+        "properties": {
+            "custodian_id": deferred(_PLATFORM_SECURITY_APPROVAL_CUSTODIAN_ID_COLUMN),
+            "custodian_generation": deferred(
+                _PLATFORM_SECURITY_APPROVAL_CUSTODIAN_GENERATION_COLUMN
+            ),
+        }
+    }
 
     id: UUID = Field(default_factory=uuid4, primary_key=True)
     case_id: UUID = Field(nullable=False)
@@ -1019,12 +1264,750 @@ class PlatformSecurityApproval(SQLModel, table=True):
     operator_generation: int | None = Field(
         default=None, sa_column=Column(BigInteger, nullable=True)
     )
+    custodian_id: UUID | None = Field(
+        default=None, sa_column=_PLATFORM_SECURITY_APPROVAL_CUSTODIAN_ID_COLUMN
+    )
+    custodian_generation: int | None = Field(
+        default=None, sa_column=_PLATFORM_SECURITY_APPROVAL_CUSTODIAN_GENERATION_COLUMN
+    )
     verification_event_id: UUID = Field(nullable=False)
     assurance: str = Field(max_length=16, nullable=False)
     decision: str = Field(max_length=8, nullable=False)
     payload_digest: bytes = Field(sa_column=Column(LargeBinary, nullable=False))
     authenticated_at: datetime = Field(nullable=False)
     created_at: datetime = Field(default_factory=utc_now, nullable=False)
+
+
+class EmergencyCustodian(SQLModel, table=True):
+    __tablename__ = "emergency_custodians"
+    __table_args__ = (
+        CheckConstraint("generation > 0", name="ck_emergency_custodians_generation"),
+        CheckConstraint(
+            "state IN ('active', 'suspended', 'revoked')",
+            name="ck_emergency_custodians_state",
+        ),
+        CheckConstraint(
+            "(state = 'revoked') = (revoked_at IS NOT NULL)",
+            name="ck_emergency_custodians_revocation_state",
+        ),
+        CheckConstraint(
+            "state <> 'suspended' OR suspension_case_id IS NOT NULL",
+            name="ck_emergency_custodians_suspension_case",
+        ),
+        UniqueConstraint("user_id", "generation", name="uq_emergency_custodians_user_generation"),
+        UniqueConstraint(
+            "id", "generation", "user_id", name="uq_emergency_custodians_episode_identity"
+        ),
+        UniqueConstraint(
+            "provider_id",
+            "human_subject_id",
+            "generation",
+            name="uq_emergency_custodians_human_generation",
+        ),
+        Index(
+            "uq_emergency_custodians_current_user",
+            "user_id",
+            unique=True,
+            postgresql_where=text("state = 'active'"),
+        ),
+        Index(
+            "uq_emergency_custodians_current_human",
+            "human_subject_id",
+            unique=True,
+            postgresql_where=text("state = 'active'"),
+        ),
+        ForeignKeyConstraint(
+            ["grant_case_id"], ["platform_security_cases.id"], ondelete="RESTRICT"
+        ),
+        ForeignKeyConstraint(
+            ["revoke_case_id"], ["platform_security_cases.id"], ondelete="RESTRICT"
+        ),
+        ForeignKeyConstraint(
+            ["bootstrap_id"],
+            ["emergency_custodian_bootstrap.singleton_id"],
+            ondelete="RESTRICT",
+            use_alter=True,
+        ),
+        ForeignKeyConstraint(
+            ["bootstrap_case_id", "user_id", "provider_id", "human_subject_id"],
+            [
+                "emergency_custodian_bootstrap_recipients.case_id",
+                "emergency_custodian_bootstrap_recipients.target_user_id",
+                "emergency_custodian_bootstrap_recipients.target_provider_id",
+                "emergency_custodian_bootstrap_recipients.target_human_subject_id",
+            ],
+            name="fk_emergency_custodian_exact_bootstrap_recipient",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["grant_case_id", "user_id", "provider_id", "human_subject_id"],
+            [
+                "platform_security_case_targets.case_id",
+                "platform_security_case_targets.target_user_id",
+                "platform_security_case_targets.target_provider_id",
+                "platform_security_case_targets.target_human_subject_id",
+            ],
+            name="fk_emergency_custodian_exact_grant_target",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["suspension_case_id"], ["platform_security_cases.id"], ondelete="RESTRICT"
+        ),
+    )
+
+    id: UUID = Field(default_factory=uuid4, primary_key=True)
+    user_id: UUID = Field(foreign_key="users.id", ondelete="RESTRICT", nullable=False)
+    provider_id: UUID = Field(nullable=False)
+    human_subject_id: UUID = Field(nullable=False)
+    generation: int = Field(sa_column=Column(BigInteger, nullable=False))
+    state: str = Field(default="active", max_length=16, nullable=False)
+    grant_case_id: UUID | None = Field(default=None)
+    bootstrap_id: int | None = Field(default=None, sa_column=Column(SmallInteger, nullable=True))
+    bootstrap_case_id: UUID | None = Field(default=None)
+    suspension_case_id: UUID | None = Field(default=None)
+    revoke_case_id: UUID | None = Field(default=None)
+    created_at: datetime = Field(default_factory=utc_now, nullable=False)
+    revoked_at: datetime | None = Field(default=None)
+
+
+class EmergencyCustodianBootstrap(SQLModel, table=True):
+    __tablename__ = "emergency_custodian_bootstrap"
+    __table_args__ = (
+        CheckConstraint("singleton_id = 1", name="ck_emergency_bootstrap_singleton"),
+        CheckConstraint(
+            "operation_type = 'custodian_bootstrap'", name="ck_emergency_bootstrap_operation"
+        ),
+        CheckConstraint(
+            "octet_length(target_set_digest) = 32", name="ck_emergency_bootstrap_target_digest"
+        ),
+        CheckConstraint(
+            "first_user_id <> second_user_id", name="ck_emergency_bootstrap_distinct_users"
+        ),
+        CheckConstraint(
+            "first_human_subject_id <> second_human_subject_id",
+            name="ck_emergency_bootstrap_distinct_humans",
+        ),
+        CheckConstraint(
+            "(first_provider_id, first_verification_event_id) <> "
+            "(second_provider_id, second_verification_event_id)",
+            name="ck_emergency_bootstrap_distinct_events",
+        ),
+        CheckConstraint(
+            "first_assurance IN ('strong_mfa', 'hardware_mfa') AND "
+            "second_assurance IN ('strong_mfa', 'hardware_mfa')",
+            name="ck_emergency_bootstrap_assurance",
+        ),
+        CheckConstraint(
+            "octet_length(first_assertion_digest) = 32 AND "
+            "octet_length(second_assertion_digest) = 32",
+            name="ck_emergency_bootstrap_digest",
+        ),
+        UniqueConstraint(
+            "first_provider_id",
+            "first_verification_event_id",
+            name="uq_emergency_bootstrap_first_event",
+        ),
+        UniqueConstraint(
+            "second_provider_id",
+            "second_verification_event_id",
+            name="uq_emergency_bootstrap_second_event",
+        ),
+        UniqueConstraint("approval_id", name="uq_emergency_bootstrap_approval"),
+        ForeignKeyConstraint(["first_user_id"], ["users.id"], ondelete="RESTRICT"),
+        ForeignKeyConstraint(["second_user_id"], ["users.id"], ondelete="RESTRICT"),
+        ForeignKeyConstraint(
+            ["case_id", "operation_type"],
+            ["platform_security_cases.id", "platform_security_cases.operation_type"],
+            name="fk_emergency_bootstrap_exact_case_type",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["case_id", "target_set_digest"],
+            ["platform_security_cases.id", "platform_security_cases.requester_payload_digest"],
+            name="fk_emergency_bootstrap_exact_case_digest",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["approval_id", "case_id"],
+            ["platform_security_approvals.id", "platform_security_approvals.case_id"],
+            name="fk_emergency_bootstrap_exact_approval",
+            ondelete="RESTRICT",
+        ),
+    )
+
+    singleton_id: int = Field(default=1, sa_column=Column(SmallInteger, primary_key=True))
+    case_id: UUID = Field(nullable=False)
+    operation_type: str = Field(default="custodian_bootstrap", max_length=32, nullable=False)
+    target_set_digest: bytes = Field(sa_column=Column(LargeBinary, nullable=False))
+    approval_id: UUID = Field(nullable=False)
+    first_user_id: UUID = Field(nullable=False)
+    first_provider_id: UUID = Field(nullable=False)
+    first_human_subject_id: UUID = Field(nullable=False)
+    first_verification_event_id: UUID = Field(nullable=False)
+    first_assurance: str = Field(max_length=16, nullable=False)
+    first_assertion_digest: bytes = Field(sa_column=Column(LargeBinary, nullable=False))
+    second_user_id: UUID = Field(nullable=False)
+    second_provider_id: UUID = Field(nullable=False)
+    second_human_subject_id: UUID = Field(nullable=False)
+    second_verification_event_id: UUID = Field(nullable=False)
+    second_assurance: str = Field(max_length=16, nullable=False)
+    second_assertion_digest: bytes = Field(sa_column=Column(LargeBinary, nullable=False))
+    first_valid_until: datetime = Field(nullable=False)
+    second_valid_until: datetime = Field(nullable=False)
+    created_at: datetime = Field(default_factory=utc_now, nullable=False)
+
+
+class EmergencyCustodianBootstrapRecipient(SQLModel, table=True):
+    __tablename__ = "emergency_custodian_bootstrap_recipients"
+    __table_args__ = (
+        CheckConstraint(
+            "target_identity_generation > 0", name="ck_custodian_recipient_identity_generation"
+        ),
+        CheckConstraint("valid_until > verified_at", name="ck_custodian_recipient_validity"),
+        UniqueConstraint(
+            "case_id", "target_human_subject_id", name="uq_custodian_bootstrap_recipient_human"
+        ),
+        UniqueConstraint(
+            "target_provider_id",
+            "target_verification_event_id",
+            name="uq_custodian_bootstrap_recipient_event",
+        ),
+        UniqueConstraint(
+            "case_id",
+            "target_user_id",
+            "target_provider_id",
+            "target_human_subject_id",
+            name="uq_custodian_bootstrap_recipient_identity",
+        ),
+        ForeignKeyConstraint(["case_id"], ["platform_security_cases.id"], ondelete="RESTRICT"),
+        ForeignKeyConstraint(
+            [
+                "case_id",
+                "target_user_id",
+                "target_human_subject_id",
+                "target_provider_id",
+                "target_verification_event_id",
+                "expected_auth_version",
+                "target_identity_generation",
+            ],
+            [
+                "platform_security_case_targets.case_id",
+                "platform_security_case_targets.target_user_id",
+                "platform_security_case_targets.target_human_subject_id",
+                "platform_security_case_targets.target_provider_id",
+                "platform_security_case_targets.target_verification_event_id",
+                "platform_security_case_targets.expected_auth_version",
+                "platform_security_case_targets.target_identity_generation",
+            ],
+            name="fk_custodian_recipient_exact_case_target",
+            ondelete="RESTRICT",
+        ),
+    )
+
+    case_id: UUID = Field(primary_key=True)
+    target_user_id: UUID = Field(primary_key=True)
+    target_human_subject_id: UUID = Field(nullable=False)
+    target_provider_id: UUID = Field(nullable=False)
+    target_verification_event_id: UUID = Field(nullable=False)
+    expected_auth_version: int = Field(sa_column=Column(BigInteger, nullable=False))
+    target_identity_generation: int = Field(sa_column=Column(BigInteger, nullable=False))
+    assurance: str = Field(max_length=16, nullable=False)
+    verified_at: datetime = Field(nullable=False)
+    valid_until: datetime = Field(nullable=False)
+    payload_digest: bytes = Field(sa_column=Column(LargeBinary, nullable=False))
+
+
+class AccountSecurityHold(SQLModel, table=True):
+    __tablename__ = "account_security_holds"
+    __table_args__ = (
+        CheckConstraint(
+            "source_auth_version > 0 AND held_auth_version = source_auth_version + 1",
+            name="ck_account_security_holds_auth_generation",
+        ),
+        CheckConstraint(
+            "operation_type = 'account_hold'",
+            name="ck_account_security_holds_operation_type",
+        ),
+        CheckConstraint("prior_membership_epoch > 0", name="ck_account_security_holds_epoch"),
+        CheckConstraint(
+            "prior_state IN ('active_verified', 'active_legacy_unverified', 'pending_claim', "
+            "'manual_review_required', 'deactivated_verified', 'deactivated_legacy_unverified')",
+            name="ck_account_security_holds_prior_state",
+        ),
+        CheckConstraint(
+            "review_status IN ('pending', 'confirmed', 'rejected')",
+            name="ck_account_security_holds_review_status",
+        ),
+        CheckConstraint("review_due_at > held_at", name="ck_account_security_holds_review_due"),
+        CheckConstraint("hold_generation > 0", name="ck_account_security_holds_generation"),
+        CheckConstraint(
+            "(review_status = 'pending' AND reviewed_at IS NULL) OR "
+            "(review_status IN ('confirmed', 'rejected') AND reviewed_at IS NOT NULL)",
+            name="ck_account_security_holds_review_timestamp",
+        ),
+        CheckConstraint(
+            "(released_at IS NULL AND release_case_id IS NULL) OR "
+            "(released_at IS NOT NULL AND release_case_id IS NOT NULL AND released_at >= held_at)",
+            name="ck_account_security_holds_release_state",
+        ),
+        UniqueConstraint("hold_case_id", name="uq_account_security_holds_case"),
+        UniqueConstraint(
+            "id",
+            "user_id",
+            "hold_case_id",
+            "held_auth_version",
+            "hold_generation",
+            name="uq_account_security_holds_emergency_binding",
+        ),
+        UniqueConstraint("user_id", "hold_generation", name="uq_account_security_holds_generation"),
+        Index(
+            "uq_account_security_holds_active_user",
+            "user_id",
+            unique=True,
+            postgresql_where=text("released_at IS NULL"),
+        ),
+        Index("ix_account_security_holds_review_due", "review_status", "review_due_at"),
+        ForeignKeyConstraint(["user_id"], ["users.id"], ondelete="RESTRICT"),
+        ForeignKeyConstraint(["hold_case_id"], ["platform_security_cases.id"], ondelete="RESTRICT"),
+        ForeignKeyConstraint(
+            [
+                "hold_case_id",
+                "operation_type",
+                "user_id",
+                "source_auth_version",
+                "prior_membership_epoch",
+            ],
+            [
+                "emergency_operation_snapshots.case_id",
+                "emergency_operation_snapshots.operation_type",
+                "emergency_operation_snapshots.target_user_id",
+                "emergency_operation_snapshots.expected_auth_version",
+                "emergency_operation_snapshots.expected_membership_epoch",
+            ],
+            name="fk_emergency_hold_exact_subject_snapshot",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["release_case_id"], ["platform_security_cases.id"], ondelete="RESTRICT"
+        ),
+        ForeignKeyConstraint(
+            ["reviewer_custodian_id"], ["emergency_custodians.id"], ondelete="RESTRICT"
+        ),
+        ForeignKeyConstraint(["reviewer_user_id"], ["users.id"], ondelete="RESTRICT"),
+        ForeignKeyConstraint(
+            ["cleanup_operation_id"], ["account_lifecycle_operations.id"], ondelete="RESTRICT"
+        ),
+        ForeignKeyConstraint(
+            ["restoration_cleanup_operation_id"],
+            ["account_lifecycle_operations.id"],
+            ondelete="RESTRICT",
+        ),
+    )
+
+    id: UUID = Field(default_factory=uuid4, primary_key=True)
+    user_id: UUID = Field(nullable=False)
+    hold_case_id: UUID = Field(nullable=False)
+    operation_type: str = Field(default="account_hold", max_length=32, nullable=False)
+    source_auth_version: int = Field(sa_column=Column(BigInteger, nullable=False))
+    held_auth_version: int = Field(sa_column=Column(BigInteger, nullable=False))
+    prior_membership_epoch: int = Field(sa_column=Column(BigInteger, nullable=False))
+    prior_state: str = Field(max_length=32, nullable=False)
+    hold_generation: int = Field(sa_column=Column(BigInteger, nullable=False))
+    cleanup_operation_id: UUID = Field(nullable=False)
+    held_at: datetime = Field(default_factory=utc_now, nullable=False)
+    review_due_at: datetime = Field(nullable=False)
+    review_status: str = Field(default="pending", max_length=16, nullable=False)
+    reviewed_at: datetime | None = Field(default=None)
+    reviewer_user_id: UUID | None = Field(default=None)
+    reviewer_custodian_id: UUID | None = Field(default=None)
+    review_decision_id: UUID | None = Field(default=None)
+    released_at: datetime | None = Field(default=None)
+    release_case_id: UUID | None = Field(default=None)
+    restoration_cleanup_operation_id: UUID | None = Field(default=None)
+
+
+class EmergencyOperationSnapshot(SQLModel, table=True):
+    __tablename__ = "emergency_operation_snapshots"
+    __table_args__ = (
+        CheckConstraint(
+            "operation_type IN ('account_hold', 'account_restoration', 'emergency_transfer', "
+            "'custodian_change')",
+            name="ck_emergency_operation_snapshots_type",
+        ),
+        CheckConstraint("expected_auth_version > 0", name="ck_emergency_snapshot_auth_version"),
+        CheckConstraint(
+            "octet_length(payload_digest) = 32", name="ck_emergency_snapshot_payload_digest"
+        ),
+        CheckConstraint(
+            "expected_membership_epoch IS NULL OR expected_membership_epoch > 0",
+            name="ck_emergency_snapshot_membership_epoch",
+        ),
+        CheckConstraint(
+            "operation_type <> 'account_hold' OR expected_membership_epoch IS NOT NULL",
+            name="ck_emergency_hold_snapshot_epoch_required",
+        ),
+        CheckConstraint(
+            "(operation_type = 'custodian_change' AND "
+            "((custodian_action = 'grant' AND custodian_id IS NULL "
+            "AND custodian_generation IS NULL) OR "
+            "(custodian_action = 'revoke' AND custodian_id IS NOT NULL "
+            "AND custodian_generation > 0))) OR "
+            "(operation_type <> 'custodian_change' AND custodian_action IS NULL "
+            "AND custodian_id IS NULL AND custodian_generation IS NULL)",
+            name="ck_emergency_snapshot_custodian_shape",
+        ),
+        CheckConstraint(
+            "(operation_type = 'emergency_transfer' AND project_id IS NOT NULL "
+            "AND outgoing_membership_id IS NOT NULL AND nominee_membership_id IS NOT NULL "
+            "AND designation_id IS NOT NULL) OR (operation_type <> 'emergency_transfer' "
+            "AND project_id IS NULL AND outgoing_membership_id IS NULL "
+            "AND nominee_membership_id IS NULL AND designation_id IS NULL)",
+            name="ck_emergency_snapshot_project_shape",
+        ),
+        ForeignKeyConstraint(
+            ["case_id", "operation_type"],
+            ["platform_security_cases.id", "platform_security_cases.operation_type"],
+            name="fk_emergency_snapshot_exact_case_type",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(["target_user_id"], ["users.id"], ondelete="RESTRICT"),
+        ForeignKeyConstraint(
+            ["custodian_id", "custodian_generation", "target_user_id"],
+            [
+                "emergency_custodians.id",
+                "emergency_custodians.generation",
+                "emergency_custodians.user_id",
+            ],
+            name="fk_emergency_snapshot_exact_custodian",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["hold_id"], ["account_security_holds.id"], ondelete="RESTRICT", use_alter=True
+        ),
+        ForeignKeyConstraint(["project_id"], ["projects.id"], ondelete="RESTRICT"),
+        ForeignKeyConstraint(["outgoing_membership_id"], ["memberships.id"], ondelete="RESTRICT"),
+        ForeignKeyConstraint(["nominee_membership_id"], ["memberships.id"], ondelete="RESTRICT"),
+        ForeignKeyConstraint(
+            ["designation_id"], ["project_emergency_successor_designations.id"], ondelete="RESTRICT"
+        ),
+        UniqueConstraint(
+            "case_id",
+            "operation_type",
+            "target_user_id",
+            "expected_auth_version",
+            "expected_membership_epoch",
+            name="uq_emergency_snapshot_exact_subject",
+        ),
+    )
+
+    case_id: UUID = Field(primary_key=True)
+    operation_type: str = Field(max_length=32, nullable=False)
+    target_user_id: UUID = Field(nullable=False)
+    expected_auth_version: int = Field(sa_column=Column(BigInteger, nullable=False))
+    expected_membership_epoch: int | None = Field(
+        default=None, sa_column=Column(BigInteger, nullable=True)
+    )
+    custodian_action: str | None = Field(default=None, max_length=8)
+    custodian_id: UUID | None = Field(default=None)
+    custodian_generation: int | None = Field(
+        default=None, sa_column=Column(BigInteger, nullable=True)
+    )
+    hold_id: UUID | None = Field(default=None)
+    project_id: UUID | None = Field(default=None)
+    outgoing_membership_id: UUID | None = Field(default=None)
+    nominee_membership_id: UUID | None = Field(default=None)
+    designation_id: UUID | None = Field(default=None)
+    payload_digest: bytes = Field(sa_column=Column(LargeBinary, nullable=False))
+    created_at: datetime = Field(default_factory=utc_now, nullable=False)
+
+
+class EmergencyRestorationChallenge(SQLModel, table=True):
+    __tablename__ = "emergency_restoration_challenges"
+    __table_args__ = (
+        CheckConstraint(
+            "token_purpose = 'account_emergency_restoration'",
+            name="ck_emergency_challenge_token_purpose",
+        ),
+        CheckConstraint("expected_auth_version > 0", name="ck_emergency_challenge_auth_version"),
+        CheckConstraint(
+            "identity_generation > 0", name="ck_emergency_challenge_identity_generation"
+        ),
+        CheckConstraint(
+            "(approver_operator_episode_id IS NULL) <> (approver_custodian_id IS NULL)",
+            name="ck_emergency_challenge_exactly_one_approver_authority",
+        ),
+        UniqueConstraint("token_id", name="uq_emergency_restoration_challenges_token"),
+        ForeignKeyConstraint(
+            ["token_id", "target_user_id", "token_purpose", "identity_id", "expected_auth_version"],  # noqa: E501
+            [
+                "account_recovery_tokens.id",
+                "account_recovery_tokens.user_id",
+                "account_recovery_tokens.purpose",
+                "account_recovery_tokens.email_identity_id",
+                "account_recovery_tokens.issued_auth_version",
+            ],
+            name="fk_emergency_challenge_exact_token_binding",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            [
+                "hold_id",
+                "target_user_id",
+                "hold_case_id",
+                "expected_auth_version",
+                "hold_generation",
+            ],
+            [
+                "account_security_holds.id",
+                "account_security_holds.user_id",
+                "account_security_holds.hold_case_id",
+                "account_security_holds.held_auth_version",
+                "account_security_holds.hold_generation",
+            ],
+            name="fk_emergency_challenge_exact_hold_binding",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(["case_id"], ["platform_security_cases.id"], ondelete="RESTRICT"),
+        ForeignKeyConstraint(
+            [
+                "clearance_id",
+                "case_id",
+                "hold_id",
+                "target_user_id",
+                "identity_id",
+                "identity_generation",
+                "expected_auth_version",
+            ],
+            [
+                "emergency_identity_clearances.id",
+                "emergency_identity_clearances.case_id",
+                "emergency_identity_clearances.hold_id",
+                "emergency_identity_clearances.target_user_id",  # noqa: E501
+                "emergency_identity_clearances.identity_id",
+                "emergency_identity_clearances.identity_generation",
+                "emergency_identity_clearances.expected_auth_version",
+            ],
+            name="fk_emergency_challenge_exact_clearance_binding",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["approval_id", "case_id"],
+            ["platform_security_approvals.id", "platform_security_approvals.case_id"],
+            name="fk_emergency_challenge_exact_approval",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            [
+                "approver_operator_episode_id",
+                "approved_by_authority_generation",
+                "approver_user_id",
+            ],  # noqa: E501
+            [
+                "platform_security_operators.id",
+                "platform_security_operators.generation",
+                "platform_security_operators.user_id",
+            ],
+            name="fk_emergency_challenge_approver_operator",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["approver_custodian_id", "approved_by_authority_generation", "approver_user_id"],  # noqa: E501
+            [
+                "emergency_custodians.id",
+                "emergency_custodians.generation",
+                "emergency_custodians.user_id",
+            ],
+            name="fk_emergency_challenge_approver_custodian",
+            ondelete="RESTRICT",
+        ),
+    )
+
+    id: UUID = Field(default_factory=uuid4, primary_key=True)
+    token_id: UUID = Field(nullable=False)
+    target_user_id: UUID = Field(nullable=False)
+    hold_id: UUID = Field(nullable=False)
+    hold_case_id: UUID = Field(nullable=False)
+    case_id: UUID = Field(nullable=False)
+    token_purpose: str = Field(max_length=32, nullable=False)
+    identity_id: UUID = Field(nullable=False)
+    clearance_id: UUID = Field(nullable=False)
+    approval_id: UUID = Field(nullable=False)
+    hold_generation: int = Field(sa_column=Column(BigInteger, nullable=False))
+    identity_generation: int = Field(sa_column=Column(BigInteger, nullable=False))
+    expected_auth_version: int = Field(sa_column=Column(BigInteger, nullable=False))
+    approved_by_authority_generation: int = Field(sa_column=Column(BigInteger, nullable=False))
+    approver_user_id: UUID = Field(nullable=False)
+    approver_operator_episode_id: UUID | None = Field(default=None)
+    approver_custodian_id: UUID | None = Field(default=None)
+    created_at: datetime = Field(default_factory=utc_now, nullable=False)
+
+
+class EmergencyIdentityClearance(SQLModel, table=True):
+    __tablename__ = "emergency_identity_clearances"
+    __table_args__ = (
+        CheckConstraint("expected_auth_version > 0", name="ck_emergency_clearance_auth_version"),
+        CheckConstraint(
+            "identity_generation > 0", name="ck_emergency_clearance_identity_generation"
+        ),
+        CheckConstraint(
+            "assurance IN ('strong_mfa', 'hardware_mfa')", name="ck_emergency_clearance_assurance"
+        ),
+        CheckConstraint("expires_at > verified_at", name="ck_emergency_clearance_expiry"),
+        CheckConstraint(
+            "octet_length(assertion_digest) = 32", name="ck_emergency_clearance_assertion_digest"
+        ),
+        UniqueConstraint(
+            "provider_id", "verification_event_id", name="uq_emergency_clearance_verification_event"
+        ),
+        UniqueConstraint(
+            "clearance_provider_id",
+            "clearance_event_id",
+            name="uq_emergency_clearance_incident_event",
+        ),
+        UniqueConstraint(
+            "id",
+            "case_id",
+            "hold_id",
+            "target_user_id",
+            "identity_id",
+            "identity_generation",
+            "expected_auth_version",
+            name="uq_emergency_clearance_exact_binding",
+        ),
+        ForeignKeyConstraint(["case_id"], ["platform_security_cases.id"], ondelete="RESTRICT"),
+        ForeignKeyConstraint(["hold_id"], ["account_security_holds.id"], ondelete="RESTRICT"),
+        ForeignKeyConstraint(["target_user_id"], ["users.id"], ondelete="RESTRICT"),
+        ForeignKeyConstraint(
+            ["identity_id"], ["email_identity_generations.id"], ondelete="RESTRICT"
+        ),
+    )
+
+    id: UUID = Field(default_factory=uuid4, primary_key=True)
+    case_id: UUID = Field(nullable=False)
+    hold_id: UUID = Field(nullable=False)
+    target_user_id: UUID = Field(nullable=False)
+    expected_auth_version: int = Field(sa_column=Column(BigInteger, nullable=False))
+    human_subject_id: UUID = Field(nullable=False)
+    provider_id: UUID = Field(nullable=False)
+    verification_event_id: UUID = Field(nullable=False)
+    assurance: str = Field(max_length=16, nullable=False)
+    identity_id: UUID = Field(nullable=False)
+    identity_generation: int = Field(sa_column=Column(BigInteger, nullable=False))
+    clearance_provider_id: UUID = Field(nullable=False)
+    clearance_event_id: UUID = Field(nullable=False)
+    assertion_digest: bytes = Field(sa_column=Column(LargeBinary, nullable=False))
+    verified_at: datetime = Field(nullable=False)
+    expires_at: datetime = Field(nullable=False)
+
+
+class ProjectEmergencySuccessorDesignation(SQLModel, table=True):
+    __tablename__ = "project_emergency_successor_designations"
+    __table_args__ = (
+        CheckConstraint(
+            "state IN ('pending', 'accepted', 'declined', 'withdrawn', 'replaced', "
+            "'removed', 'invalidated', 'consumed', 'expired')",
+            name="ck_project_successor_designations_state",
+        ),
+        CheckConstraint("nominee_membership_epoch > 0", name="ck_project_successor_epoch"),
+        CheckConstraint(
+            "designated_hold_generation >= 0",
+            name="ck_project_successor_designated_hold_generation",
+        ),
+        CheckConstraint(
+            "accepted_hold_generation IS NULL OR accepted_hold_generation >= 0",
+            name="ck_project_successor_hold_generation",
+        ),
+        CheckConstraint(
+            "(state <> 'accepted' OR accepted_at IS NOT NULL) AND "
+            "(state <> 'pending' OR accepted_at IS NULL)",
+            name="ck_project_successor_acceptance_timestamp",
+        ),
+        CheckConstraint(
+            "(state IN ('pending', 'accepted')) = (resolved_at IS NULL)",
+            name="ck_project_successor_resolution_timestamp",
+        ),
+        CheckConstraint(
+            "expires_at > created_at",
+            name="ck_project_successor_expiry_order",
+        ),
+        Index(
+            "uq_project_successor_open",
+            "project_id",
+            unique=True,
+            postgresql_where=text("state IN ('pending', 'accepted')"),
+        ),
+        Index("ix_project_successor_nominee", "nominee_user_id", "state"),
+        ForeignKeyConstraint(["project_id"], ["projects.id"], ondelete="RESTRICT"),
+        ForeignKeyConstraint(["designating_leader_user_id"], ["users.id"], ondelete="RESTRICT"),
+        ForeignKeyConstraint(["nominee_user_id"], ["users.id"], ondelete="RESTRICT"),
+        ForeignKeyConstraint(
+            ["project_id", "designating_leader_membership_id", "designating_leader_user_id"],
+            ["memberships.project_id", "memberships.id", "memberships.user_id"],
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["project_id", "nominee_membership_id", "nominee_user_id", "nominee_membership_epoch"],
+            [
+                "memberships.project_id",
+                "memberships.id",
+                "memberships.user_id",
+                "memberships.user_membership_epoch",
+            ],
+            ondelete="RESTRICT",
+        ),
+    )
+
+    id: UUID = Field(default_factory=uuid4, primary_key=True)
+    project_id: UUID = Field(nullable=False)
+    designating_leader_user_id: UUID = Field(nullable=False)
+    designating_leader_membership_id: UUID = Field(nullable=False)
+    nominee_user_id: UUID = Field(nullable=False)
+    nominee_membership_id: UUID = Field(nullable=False)
+    nominee_membership_epoch: int = Field(sa_column=Column(BigInteger, nullable=False))
+    designated_hold_generation: int = Field(sa_column=Column(BigInteger, nullable=False))
+    state: str = Field(default="pending", max_length=16, nullable=False)
+    created_at: datetime = Field(default_factory=utc_now, nullable=False)
+    expires_at: datetime = Field(nullable=False)
+    accepted_at: datetime | None = Field(default=None)
+    resolved_at: datetime | None = Field(default=None)
+    accepted_hold_generation: int | None = Field(
+        default=None, sa_column=Column(BigInteger, nullable=True)
+    )
+
+
+class ProjectSecurityEvent(SQLModel, table=True):
+    __tablename__ = "project_security_events"
+    __table_args__ = (
+        CheckConstraint(
+            "event_type IN ('successor_designated', 'successor_accepted', 'successor_declined', "
+            "'successor_withdrawn', 'successor_replaced', 'successor_removed', "
+            "'successor_invalidated', 'emergency_leadership_transferred')",
+            name="ck_project_security_events_type",
+        ),
+        CheckConstraint(
+            "jsonb_typeof(metadata) = 'object'", name="ck_project_security_events_object"
+        ),
+        Index("ix_project_security_events_project_time", "project_id", "occurred_at", "id"),
+        ForeignKeyConstraint(["project_id"], ["projects.id"], ondelete="RESTRICT"),
+        ForeignKeyConstraint(["actor_user_id"], ["users.id"], ondelete="RESTRICT"),
+        ForeignKeyConstraint(
+            ["designation_id"], ["project_emergency_successor_designations.id"], ondelete="RESTRICT"
+        ),
+        ForeignKeyConstraint(["case_id"], ["platform_security_cases.id"], ondelete="RESTRICT"),
+    )
+
+    id: UUID = Field(default_factory=uuid4, primary_key=True)
+    project_id: UUID = Field(nullable=False)
+    actor_user_id: UUID = Field(nullable=False)
+    event_type: str = Field(max_length=48, nullable=False)
+    designation_id: UUID | None = Field(default=None)
+    case_id: UUID | None = Field(default=None)
+    occurred_at: datetime = Field(default_factory=utc_now, nullable=False)
+    correlation_id: UUID = Field(nullable=False)
+    event_metadata: dict[str, object] = Field(
+        default_factory=dict,
+        sa_column=Column("metadata", JSONB, nullable=False, server_default=text("'{}'::jsonb")),
+    )
 
 
 class SecurityProtocolState(SQLModel, table=True):
@@ -1038,7 +2021,7 @@ class SecurityProtocolState(SQLModel, table=True):
         ),
         CheckConstraint(
             "schema_capability IN ('account_security_v1', 'account_security_v2', "
-            "'account_security_v3')",
+            "'account_security_v3', 'account_security_v4')",
             name="ck_security_protocol_state_schema_capability",
         ),
         CheckConstraint(

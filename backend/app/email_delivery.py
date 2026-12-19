@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Protocol
 from uuid import UUID, uuid4
 
@@ -33,6 +33,10 @@ LEASE_SECONDS = 60
 
 class DeliveryUnavailable(RuntimeError):
     pass
+
+
+class _RestorationDeliveryDeferred(RuntimeError):
+    """Quorum is unavailable; keep the pending restoration payload intact."""
 
 
 class InvalidDeliveryPayload(RuntimeError):
@@ -221,40 +225,84 @@ def deliver_one(session: Session, adapter: EmailDeliveryAdapter) -> bool:
     if candidate is None:
         return False
     reference = session.exec(
-        select(AccountRecoveryToken.user_id, AccountRecoveryToken.email_identity_id).where(
-            AccountRecoveryToken.id == candidate.token_id
-        )
+        select(
+            AccountRecoveryToken.user_id,
+            AccountRecoveryToken.email_identity_id,
+            AccountRecoveryToken.purpose,
+        ).where(AccountRecoveryToken.id == candidate.token_id)
     ).first()
     session.rollback()
     if reference is None:
         return False
 
-    # Account -> identity -> token -> outbox is the account-only lock order.
-    user = session.exec(
-        select(User)
-        .where(User.id == reference.user_id)
-        .execution_options(populate_existing=True)
-        .with_for_update()
-    ).first()
-    identity = session.exec(
-        select(EmailIdentityGeneration)
-        .where(EmailIdentityGeneration.id == reference.email_identity_id)
-        .execution_options(populate_existing=True)
-        .with_for_update()
-    ).first()
-    token = session.exec(
-        select(AccountRecoveryToken)
-        .where(AccountRecoveryToken.id == candidate.token_id)
-        .execution_options(populate_existing=True)
-        .with_for_update()
-    ).first()
-    row = session.exec(
-        select(SecurityEmailOutbox)
-        .where(SecurityEmailOutbox.id == candidate.id)
-        .execution_options(populate_existing=True)
-        .with_for_update()
-    ).first()
-    now = session.execute(text("SELECT clock_timestamp()")).scalar_one()
+    restoration_authorized = False
+    if reference.purpose == AccountRecoveryTokenPurpose.ACCOUNT_EMERGENCY_RESTORATION:
+        try:
+            user, identity, token, row, now = _lock_restoration_delivery(
+                session,
+                token_id=candidate.token_id,
+                outbox_id=candidate.id,
+                target_user_id=reference.user_id,
+                identity_id=reference.email_identity_id,
+            )
+        except _RestorationDeliveryDeferred:
+            return False
+        restoration_authorized = user is not None
+        if user is None:
+            # Invalid or stale restoration work is terminalized by the ordinary
+            # held-account denial below after the governance transaction rolls back.
+            user = session.exec(
+                select(User)
+                .where(User.id == reference.user_id)
+                .execution_options(populate_existing=True)
+                .with_for_update()
+            ).first()
+            identity = session.exec(
+                select(EmailIdentityGeneration)
+                .where(EmailIdentityGeneration.id == reference.email_identity_id)
+                .execution_options(populate_existing=True)
+                .with_for_update()
+            ).first()
+            token = session.exec(
+                select(AccountRecoveryToken)
+                .where(AccountRecoveryToken.id == candidate.token_id)
+                .execution_options(populate_existing=True)
+                .with_for_update()
+            ).first()
+            row = session.exec(
+                select(SecurityEmailOutbox)
+                .where(SecurityEmailOutbox.id == candidate.id)
+                .execution_options(populate_existing=True)
+                .with_for_update()
+            ).first()
+            now = session.execute(text("SELECT clock_timestamp()")).scalar_one()
+    else:
+        # Ordinary account-only delivery follows Account -> identity -> token -> outbox.
+        user = session.exec(
+            select(User)
+            .where(User.id == reference.user_id)
+            .execution_options(populate_existing=True)
+            .with_for_update()
+        ).first()
+        identity = session.exec(
+            select(EmailIdentityGeneration)
+            .where(EmailIdentityGeneration.id == reference.email_identity_id)
+            .execution_options(populate_existing=True)
+            .with_for_update()
+        ).first()
+        token = session.exec(
+            select(AccountRecoveryToken)
+            .where(AccountRecoveryToken.id == candidate.token_id)
+            .execution_options(populate_existing=True)
+            .with_for_update()
+        ).first()
+        row = session.exec(
+            select(SecurityEmailOutbox)
+            .where(SecurityEmailOutbox.id == candidate.id)
+            .execution_options(populate_existing=True)
+            .with_for_update()
+        ).first()
+        now = session.execute(text("SELECT clock_timestamp()")).scalar_one()
     if user is None or identity is None or token is None or row is None:
         session.rollback()
         return False
@@ -281,8 +329,8 @@ def deliver_one(session: Session, adapter: EmailDeliveryAdapter) -> bool:
         or token.consumed_at is not None
         or token.revoked_at is not None
         or now >= token.expires_at
-        or (not user.is_active and not reactivation_eligible)
-        or user.security_held_at is not None
+        or (not user.is_active and not reactivation_eligible and not restoration_authorized)
+        or (user.security_held_at is not None and not restoration_authorized)
         or user.anonymized_at is not None
         or row.attempt_count >= MAX_DELIVERY_ATTEMPTS
     )
@@ -337,6 +385,189 @@ def deliver_one(session: Session, adapter: EmailDeliveryAdapter) -> bool:
         return True
     _finalize_delivery(session, candidate.id, candidate.token_id, lease, True)
     return True
+
+
+def _lock_restoration_delivery(
+    session: Session,
+    *,
+    token_id: UUID,
+    outbox_id: UUID,
+    target_user_id: UUID,
+    identity_id: UUID,
+) -> tuple[
+    User | None,
+    EmailIdentityGeneration | None,
+    AccountRecoveryToken | None,
+    SecurityEmailOutbox | None,
+    datetime,
+]:
+    """Authorize the one held-account delivery exception under governance-first locks."""
+    from backend.app.emergency_security import (
+        EmergencySecurityError,
+        _active_custodian_user_ids,
+        _case_requester_authority,
+        _eligible,
+        _governance,
+        _lock_case_authority,
+        _locked_accounts,
+        _require_custodian_quorum,
+        _restoration_snapshot,
+        _v4_prepared,
+    )
+    from backend.app.models import (
+        AccountSecurityHold,
+        EmergencyIdentityClearance,
+        EmergencyRestorationChallenge,
+        PlatformSecurityApproval,
+        PlatformSecurityCase,
+    )
+
+    try:
+        session.execute(text("SET LOCAL lock_timeout = '3s'"))
+        session.execute(text("SET LOCAL statement_timeout = '15s'"))
+        _governance(session)
+        _v4_prepared(session)
+        challenge_preview = session.exec(
+            select(
+                EmergencyRestorationChallenge.id,
+                EmergencyRestorationChallenge.case_id,
+                EmergencyRestorationChallenge.approver_user_id,
+            ).where(EmergencyRestorationChallenge.token_id == token_id)
+        ).one_or_none()
+        if challenge_preview is None:
+            raise EmergencySecurityError("restoration_delivery_ineligible")
+        challenge_id, case_id, approver_user_id = challenge_preview
+        case_preview = session.get(PlatformSecurityCase, case_id)
+        if case_preview is None:
+            raise EmergencySecurityError("restoration_delivery_ineligible")
+        custodian_ids = _active_custodian_user_ids(session)
+        accounts = _locked_accounts(
+            session,
+            custodian_ids | {target_user_id, case_preview.requester_user_id, approver_user_id},
+        )
+        eligible_custodians = _require_custodian_quorum(session, accounts)
+        case = session.exec(
+            select(PlatformSecurityCase)
+            .where(PlatformSecurityCase.id == case_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        ).one_or_none()
+        snapshot = _restoration_snapshot(session, case_id)
+        hold = session.exec(
+            select(AccountSecurityHold)
+            .where(AccountSecurityHold.id == snapshot.hold_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        ).one_or_none()
+        clearance = session.exec(
+            select(EmergencyIdentityClearance)
+            .where(EmergencyIdentityClearance.case_id == case_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        ).one_or_none()
+        approval = session.exec(
+            select(PlatformSecurityApproval)
+            .where(PlatformSecurityApproval.case_id == case_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        ).one_or_none()
+        challenge = session.exec(
+            select(EmergencyRestorationChallenge)
+            .where(EmergencyRestorationChallenge.id == challenge_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        ).one_or_none()
+        if (
+            case is None
+            or case.state != "approved"
+            or case.operation_type != "account_restoration"
+            or hold is None
+            or clearance is None
+            or approval is None
+            or approval.decision != "approve"
+            or challenge is None
+        ):
+            raise EmergencySecurityError("restoration_delivery_ineligible")
+        requester_authority = _case_requester_authority(session, case)
+        approver_authority = _lock_case_authority(
+            session,
+            user_id=approval.approver_user_id,
+            operator_id=approval.operator_episode_id,
+            operator_generation=approval.operator_generation,
+            custodian_id=approval.custodian_id,
+            custodian_generation=approval.custodian_generation,
+            provider_id=approval.provider_id,
+            human_subject_id=approval.approver_human_subject_id,
+        )
+        now = session.execute(text("SELECT clock_timestamp()")).scalar_one()
+        user = accounts[target_user_id]
+        if (
+            requester_authority is None
+            or approver_authority is None
+            or not _eligible(accounts[case.requester_user_id])
+            or not _eligible(accounts[approval.approver_user_id])
+            or (
+                approver_authority[0] == "custodian"
+                and approval.approver_user_id not in eligible_custodians
+            )
+            or hold.id != challenge.hold_id
+            or hold.hold_case_id != challenge.hold_case_id
+            or hold.user_id != target_user_id
+            or hold.released_at is not None
+            or hold.review_status != "confirmed"
+            or hold.hold_generation != challenge.hold_generation
+            or user.security_held_at is None
+            or user.auth_version != challenge.expected_auth_version
+            or case.expires_at <= now
+            or clearance.expires_at <= now
+            or challenge.expected_auth_version != snapshot.expected_auth_version
+            or challenge.case_id != case.id
+            or challenge.target_user_id != target_user_id
+            or challenge.identity_id != identity_id
+            or approval.id != challenge.approval_id
+            or approval.approver_user_id != challenge.approver_user_id
+            or challenge.approved_by_authority_generation != approver_authority[2]
+        ):
+            raise EmergencySecurityError("restoration_delivery_ineligible")
+        identity = session.exec(
+            select(EmailIdentityGeneration)
+            .where(EmailIdentityGeneration.id == identity_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        ).first()
+        token = session.exec(
+            select(AccountRecoveryToken)
+            .where(AccountRecoveryToken.id == token_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        ).first()
+        row = session.exec(
+            select(SecurityEmailOutbox)
+            .where(SecurityEmailOutbox.id == outbox_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        ).first()
+        if token is None or row is None or identity is None:
+            raise EmergencySecurityError("restoration_delivery_ineligible")
+        if (
+            token.purpose != AccountRecoveryTokenPurpose.ACCOUNT_EMERGENCY_RESTORATION
+            or token.user_id != target_user_id
+            or token.email_identity_id != identity.id
+            or token.recipient_generation != identity.generation
+            or token.issued_auth_version != user.auth_version
+            or token.consumed_at is not None
+            or token.revoked_at is not None
+            or token.expires_at <= now
+            or identity.generation != challenge.identity_generation
+            or clearance.identity_generation != identity.generation
+        ):
+            raise EmergencySecurityError("restoration_delivery_ineligible")
+        return user, identity, token, row, now
+    except EmergencySecurityError as exc:
+        session.rollback()
+        if exc.code == "custodian_quorum_unavailable":
+            raise _RestorationDeliveryDeferred from None
+        return None, None, None, None, datetime.now(UTC)
 
 
 def _identity_key_without_registry_lock(session: Session) -> tuple[int, bytes]:

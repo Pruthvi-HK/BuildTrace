@@ -124,6 +124,21 @@ def _truncate_test_data(test_engine):
             ("platform_security_governance", "trg_platform_security_governance_update"),
             ("account_lifecycle_operations", "trg_account_lifecycle_operation_history"),
             ("account_lifecycle_operations", "trg_account_lifecycle_operation_no_truncate"),
+            ("emergency_custodian_bootstrap", "trg_emergency_bootstrap_no_truncate"),
+            (
+                "emergency_custodian_bootstrap_recipients",
+                "trg_emergency_bootstrap_recipient_no_truncate",
+            ),
+            ("emergency_custodians", "trg_emergency_custodian_no_truncate"),
+            ("account_security_holds", "trg_emergency_hold_no_truncate"),
+            ("emergency_operation_snapshots", "trg_emergency_operation_snapshot_no_truncate"),
+            ("emergency_identity_clearances", "trg_emergency_clearance_no_truncate"),
+            ("emergency_restoration_challenges", "trg_emergency_challenge_no_truncate"),
+            (
+                "project_emergency_successor_designations",
+                "trg_emergency_designation_no_truncate",
+            ),
+            ("project_security_events", "trg_project_security_events_no_truncate"),
         )
         for table, trigger in guarded_triggers:
             connection.execute(text(f'ALTER TABLE "{table}" DISABLE TRIGGER "{trigger}"'))

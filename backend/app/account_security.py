@@ -76,19 +76,33 @@ def schema_capability(session: Session) -> str:
         ).scalar_one_or_none()
     except Exception:
         raise AccountSecurityUnavailable("Account security is temporarily unavailable") from None
-    if row not in {"account_security_v1", "account_security_v2", "account_security_v3"}:
+    if row not in {
+        "account_security_v1",
+        "account_security_v2",
+        "account_security_v3",
+        "account_security_v4",
+    }:
         raise AccountSecurityUnavailable("Account security is temporarily unavailable")
     return row
 
 
 def require_v2(session: Session) -> None:
-    if schema_capability(session) not in {"account_security_v2", "account_security_v3"}:
+    if schema_capability(session) not in {
+        "account_security_v2",
+        "account_security_v3",
+        "account_security_v4",
+    }:
         raise AccountSecurityUnavailable("Account security is temporarily unavailable")
 
 
 def require_v3(session: Session) -> None:
-    if schema_capability(session) != "account_security_v3":
+    if schema_capability(session) not in {"account_security_v3", "account_security_v4"}:
         raise AccountSecurityUnavailable("Account lifecycle is temporarily unavailable")
+
+
+def require_v4(session: Session) -> None:
+    if schema_capability(session) != "account_security_v4":
+        raise AccountSecurityUnavailable("Emergency security schema is unavailable")
 
 
 def _configured_hmac_key(setting_name: str, version_name: str) -> tuple[int, bytes]:
@@ -214,6 +228,13 @@ def issue_account_token(
     purpose: AccountRecoveryTokenPurpose,
     correlation_id: UUID | None = None,
 ) -> tuple[AccountRecoveryToken, str]:
+    if purpose not in {
+        AccountRecoveryTokenPurpose.PASSWORD_RECOVERY,
+        AccountRecoveryTokenPurpose.NEW_ACCOUNT_CLAIM,
+        AccountRecoveryTokenPurpose.EMAIL_CHANGE_VERIFICATION,
+        AccountRecoveryTokenPurpose.ACCOUNT_REACTIVATION,
+    }:
+        raise AccountSecurityUnavailable("Account token purpose is unavailable")
     require_v2(session)
     if get_settings().app_environment != "test":
         raise DeliveryUnavailable("Account email delivery is unavailable")
@@ -260,6 +281,13 @@ def request_account_token(
     purpose: AccountRecoveryTokenPurpose,
 ) -> bool:
     """Non-enumerating issuance; returns whether a token was actually queued."""
+    if purpose not in {
+        AccountRecoveryTokenPurpose.PASSWORD_RECOVERY,
+        AccountRecoveryTokenPurpose.NEW_ACCOUNT_CLAIM,
+        AccountRecoveryTokenPurpose.EMAIL_CHANGE_VERIFICATION,
+    }:
+        session.rollback()
+        return False
     _set_security_deadlines(session)
     require_v2(session)
     normalized = canonical_email(email)

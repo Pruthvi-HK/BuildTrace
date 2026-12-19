@@ -31,16 +31,36 @@ from backend.app.storage import (
 
 
 class SlowScanner:
+    def __init__(self, started=None, diagnostics_path=None):
+        self.started = started
+        self.diagnostics_path = diagnostics_path
+
     def scan(self, path):
         del path
+        _record_process_milestone(self.diagnostics_path, "slow_scanner_execution_entered")
+        if self.started is not None:
+            self.started.set()
         time.sleep(30)
         return EvidenceScanStatus.CLEAN
 
 
 class CleanScanner:
+    def __init__(self, started=None, diagnostics_path=None):
+        self.started = started
+        self.diagnostics_path = diagnostics_path
+
     def scan(self, path):
         del path
+        _record_process_milestone(self.diagnostics_path, "clean_scanner_execution_entered")
+        if self.started is not None:
+            self.started.set()
         return EvidenceScanStatus.CLEAN
+
+
+class InvalidResultScanner:
+    def scan(self, path):
+        del path
+        return "clean"
 
 
 class IgnoreTerminationScanner:
@@ -93,37 +113,179 @@ def _scan_from_worker(path, lease_path, ready, pid_file, process_group_file):
     )
 
 
-def _windows_scanner_lease_holder(path, ready, release, pid_file):
+def _record_process_milestone(path, milestone):
+    if path is None:
+        return
+    with Path(path).open("a", encoding="ascii") as stream:
+        stream.write(
+            json.dumps(
+                {
+                    "milestone": milestone,
+                    "pid": os.getpid(),
+                    "parent_pid": os.getppid(),
+                    "monotonic_ns": time.monotonic_ns(),
+                }
+            )
+            + "\n"
+        )
+
+
+def _read_process_milestones(path):
+    return path.read_text(encoding="ascii") if path.exists() else "none"
+
+
+def _exit_scanner_child(_scanner, _path, _result_pipe):
+    os._exit(7)
+
+
+class _ObservedScannerProcess:
+    """Parent-side, test-only timing wrapper around the real spawned process."""
+
+    def __init__(self, process, events):
+        self._process = process
+        self._events = events
+
+    def __getattr__(self, name):
+        return getattr(self._process, name)
+
+    def start(self):
+        began = time.monotonic_ns()
+        self._events.append({"event": "process_start_begin", "monotonic_ns": began})
+        try:
+            return self._process.start()
+        finally:
+            self._events.append(
+                {
+                    "event": "process_start_return",
+                    "pid": self._process.pid,
+                    "duration_ns": time.monotonic_ns() - began,
+                    "monotonic_ns": time.monotonic_ns(),
+                }
+            )
+
+    def join(self, timeout=None):
+        began = time.monotonic_ns()
+        try:
+            result = self._process.join(timeout)
+        except BaseException:
+            returned = time.monotonic_ns()
+            self._events.append(
+                {
+                    "event": "process_join_raised",
+                    "timeout": timeout,
+                    "duration_ns": returned - began,
+                    "monotonic_ns": returned,
+                }
+            )
+            raise
+        returned = time.monotonic_ns()
+        alive = self._process.is_alive()
+        exitcode = self._process.exitcode
+        self._events.append(
+            {
+                "event": "process_join_return",
+                "timeout": timeout,
+                "alive": alive,
+                "exitcode": exitcode,
+                "duration_ns": returned - began,
+                "monotonic_ns": returned,
+                "observation_monotonic_ns": time.monotonic_ns(),
+            }
+        )
+        return result
+
+    def terminate(self):
+        self._events.append({"event": "process_terminate", "monotonic_ns": time.monotonic_ns()})
+        return self._process.terminate()
+
+    def kill(self):
+        self._events.append({"event": "process_kill", "monotonic_ns": time.monotonic_ns()})
+        return self._process.kill()
+
+
+def _diagnostic_scanner_child(scanner, path, result_pipe, diagnostics_path):
+    _record_process_milestone(diagnostics_path, "scanner_child_worker_entered")
+    storage_module._scanner_child(scanner, path, result_pipe)
+
+
+def _windows_scanner_lease_holder(path, ready, release, pid_file, diagnostics_path=None):
     staged_path = Path(path)
     lease_fd = storage_module._open_scanner_lease(
         staged_path.with_suffix(".scan.lease")
     )
     stage_fd = -1
     try:
+        _record_process_milestone(diagnostics_path, "scanner_child_entered")
         storage_module._lock_os_lease(lease_fd, blocking=True)
         stage_fd = storage_module._open_windows_stage_guard(staged_path)
         Path(pid_file).write_text(str(os.getpid()), encoding="ascii")
+        _record_process_milestone(diagnostics_path, "scanner_lease_and_stage_guard_acquired")
         ready.set()
         release.wait()
     finally:
         if stage_fd >= 0:
             os.close(stage_fd)
         storage_module._unlock_os_lease(lease_fd)
+        _record_process_milestone(diagnostics_path, "scanner_lease_released")
 
 
-def _windows_api_worker(path, ready, release, pid_file):
+def _windows_api_worker(path, ready, release, pid_file, diagnostics_path=None):
+    _record_process_milestone(diagnostics_path, "api_worker_entered")
     scanner = multiprocessing.get_context("spawn").Process(
         target=_windows_scanner_lease_holder,
-        args=(path, ready, release, pid_file),
+        args=(path, ready, release, pid_file, diagnostics_path),
     )
+    start_began = time.monotonic_ns()
     scanner.start()
+    _record_process_milestone(
+        diagnostics_path,
+        f"scanner_child_started_pid_{scanner.pid}_start_ns_{time.monotonic_ns() - start_began}",
+    )
+    join_began = time.monotonic_ns()
     scanner.join()
+    _record_process_milestone(
+        diagnostics_path,
+        "scanner_child_joined_"
+        f"pid_{scanner.pid}_exit_{scanner.exitcode}_join_ns_"
+        f"{time.monotonic_ns() - join_began}",
+    )
 
 
-def _recover_storage_to_file(root, identity, result_path):
+def _recover_storage_to_file(root, identity, result_path, diagnostics_path=None):
+    _record_process_milestone(diagnostics_path, "recovery_child_entered")
+    if diagnostics_path is not None and os.name == "nt":
+        for method_name, milestone_prefix in (
+            ("_verify_directory_owner", "recovery_owner_check"),
+            ("_secure_windows_path", "recovery_acl_check"),
+        ):
+            original = getattr(PrivateEvidenceStorage, method_name)
+            counter = [0]
+
+            def timed_check(
+                path,
+                *,
+                _original=original,
+                _counter=counter,
+                _prefix=milestone_prefix,
+            ):
+                _counter[0] += 1
+                index = _counter[0]
+                began = time.monotonic_ns()
+                try:
+                    return _original(path)
+                finally:
+                    _record_process_milestone(
+                        diagnostics_path,
+                        f"{_prefix}_{index}_{time.monotonic_ns() - began}ns",
+                    )
+
+            setattr(PrivateEvidenceStorage, method_name, staticmethod(timed_check))
     storage = PrivateEvidenceStorage(root, UUID(identity))
+    _record_process_milestone(diagnostics_path, "recovery_cleanup_started")
     result = storage.cleanup_orphans(lambda _key: False, grace_seconds=1)
+    _record_process_milestone(diagnostics_path, "recovery_cleanup_finished")
     Path(result_path).write_text(json.dumps(result), encoding="utf-8")
+    _record_process_milestone(diagnostics_path, "recovery_result_written")
 
 
 def _recover_storage_process(root, identity, result_queue):
@@ -838,30 +1000,62 @@ def test_scanner_lease_survives_abrupt_api_worker_exit_windows(storage, tmp_path
     ready = context.Event()
     release = context.Event()
     pid_file = tmp_path / "scanner-windows.pid"
+    diagnostics_path = tmp_path / "scanner-windows-milestones.jsonl"
     api_worker = context.Process(
         target=_windows_api_worker,
-        args=(str(part_path), ready, release, str(pid_file)),
+        args=(str(part_path), ready, release, str(pid_file), str(diagnostics_path)),
     )
     recovery = None
     cleanup_after_scan = None
     scanner_pid = None
+    process_handle = None
+    api_started_at = time.monotonic()
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     open_process = kernel32.OpenProcess
     open_process.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
     open_process.restype = ctypes.c_void_p
     try:
+        _record_process_milestone(diagnostics_path, "test_parent_before_api_worker_start")
+        api_start_began = time.monotonic_ns()
         api_worker.start()
-        assert ready.wait(timeout=20)
+        _record_process_milestone(
+            diagnostics_path,
+            "api_worker_started_"
+            f"pid_{api_worker.pid}_start_ns_"
+            f"{time.monotonic_ns() - api_start_began}",
+        )
+        ready_observed = ready.wait(timeout=20)
+        ready_elapsed = time.monotonic() - api_started_at
+        assert ready_observed, (
+            "scanner child did not reach lease-ready state within 20 seconds; "
+            f"api_pid={api_worker.pid}, api_alive={api_worker.is_alive()}, "
+            f"api_exitcode={api_worker.exitcode}, "
+            f"scanner_pidfile_exists={pid_file.exists()}, elapsed={ready_elapsed:.3f}s, "
+            f"milestones={_read_process_milestones(diagnostics_path)}"
+        )
         scanner_pid = int(pid_file.read_text(encoding="ascii"))
         scan_lease_fd = storage._try_lock_existing_lease(
             storage._scanner_lease_path(staged.storage_key)
         )
-        assert scan_lease_fd is False
+        assert scan_lease_fd is False, (
+            f"scanner lease was not held; parent_pid={os.getpid()}, "
+            f"api_pid={api_worker.pid}, scanner_pid={scanner_pid}, "
+            f"elapsed={time.monotonic() - api_started_at:.3f}s, "
+            f"milestones={_read_process_milestones(diagnostics_path)}"
+        )
         process_handle = open_process(0x0001 | 0x00100000, False, scanner_pid)
-        assert process_handle
+        assert process_handle, (
+            f"could not pin scanner process; scanner_pid={scanner_pid}, "
+            f"milestones={_read_process_milestones(diagnostics_path)}"
+        )
+        api_terminated_at = time.monotonic()
         api_worker.terminate()
         api_worker.join(timeout=10)
-        assert not api_worker.is_alive()
+        assert not api_worker.is_alive(), (
+            f"api worker failed to terminate; api_pid={api_worker.pid}, "
+            f"api_exitcode={api_worker.exitcode}, scanner_pid={scanner_pid}, "
+            f"elapsed={time.monotonic() - api_terminated_at:.3f}s"
+        )
 
         scanner_survived = kernel32.WaitForSingleObject(process_handle, 0) == 0x00000102
 
@@ -872,12 +1066,36 @@ def test_scanner_lease_survives_abrupt_api_worker_exit_windows(storage, tmp_path
                 str(storage.root),
                 json.loads((storage.root / ".buildtrace-storage.json").read_text())["identity"],
                 str(result_path),
+                str(diagnostics_path),
             ),
         )
+        recovery_started_at = time.monotonic()
+        recovery_start_began = time.monotonic_ns()
         recovery.start()
-        recovery.join(timeout=10)
-        assert not recovery.is_alive()
-        assert recovery.exitcode == 0
+        _record_process_milestone(
+            diagnostics_path,
+            "recovery_process_started_"
+            f"pid_{recovery.pid}_start_ns_"
+            f"{time.monotonic_ns() - recovery_start_began}",
+        )
+        # Windows spawn initialization plus the measured per-path ownership
+        # and ACL checks can consume almost the original 10-second bound before
+        # the recovery result is written. Keep the wait bounded while allowing
+        # that verified recovery path to complete and the child to exit.
+        recovery.join(timeout=15)
+        assert not recovery.is_alive(), (
+            f"recovery child failed to join; recovery_pid={recovery.pid}, "
+            f"recovery_exitcode={recovery.exitcode}, scanner_pid={scanner_pid}, "
+            f"scanner_survived={scanner_survived}, "
+            f"elapsed={time.monotonic() - recovery_started_at:.3f}s, "
+            f"result_exists={result_path.exists()}, "
+            f"milestones={_read_process_milestones(diagnostics_path)}"
+        )
+        assert recovery.exitcode == 0, (
+            f"recovery child failed; recovery_pid={recovery.pid}, "
+            f"exitcode={recovery.exitcode}, "
+            f"milestones={_read_process_milestones(diagnostics_path)}"
+        )
         recovered = json.loads(result_path.read_text(encoding="utf-8"))
         if scanner_survived:
             assert recovered["staging_removed"] == 0
@@ -887,12 +1105,9 @@ def test_scanner_lease_survives_abrupt_api_worker_exit_windows(storage, tmp_path
             # with their owning worker. In that case recovery may safely reap.
             assert recovered["staging_removed"] == 1
             assert not part_path.exists()
-        try:
-            if scanner_survived:
-                assert kernel32.TerminateProcess(process_handle, 1)
-                assert kernel32.WaitForSingleObject(process_handle, 5_000) == 0
-        finally:
-            kernel32.CloseHandle(process_handle)
+        if scanner_survived:
+            assert kernel32.TerminateProcess(process_handle, 1)
+            assert kernel32.WaitForSingleObject(process_handle, 5_000) == 0
 
         if scanner_survived:
             upload_fd = storage._try_lock_existing_lease(
@@ -912,12 +1127,33 @@ def test_scanner_lease_survives_abrupt_api_worker_exit_windows(storage, tmp_path
                     str(storage.root),
                     json.loads((storage.root / ".buildtrace-storage.json").read_text())["identity"],
                     str(cleanup_path),
+                    str(diagnostics_path),
                 ),
             )
+            cleanup_started_at = time.monotonic()
+            cleanup_start_began = time.monotonic_ns()
             cleanup_after_scan.start()
-            cleanup_after_scan.join(timeout=10)
-            assert not cleanup_after_scan.is_alive()
-            assert cleanup_after_scan.exitcode == 0
+            _record_process_milestone(
+                diagnostics_path,
+                "cleanup_process_started_"
+                f"pid_{cleanup_after_scan.pid}_start_ns_"
+                f"{time.monotonic_ns() - cleanup_start_began}",
+            )
+            cleanup_after_scan.join(timeout=15)
+            assert not cleanup_after_scan.is_alive(), (
+                f"post-scan cleanup child failed to join; "
+                f"cleanup_pid={cleanup_after_scan.pid}, "
+                f"cleanup_exitcode={cleanup_after_scan.exitcode}, "
+                f"scanner_pid={scanner_pid}, "
+                f"elapsed={time.monotonic() - cleanup_started_at:.3f}s, "
+                f"result_exists={cleanup_path.exists()}, "
+                f"milestones={_read_process_milestones(diagnostics_path)}"
+            )
+            assert cleanup_after_scan.exitcode == 0, (
+                f"cleanup child failed; cleanup_pid={cleanup_after_scan.pid}, "
+                f"exitcode={cleanup_after_scan.exitcode}, "
+                f"milestones={_read_process_milestones(diagnostics_path)}"
+            )
             assert json.loads(cleanup_path.read_text(encoding="utf-8"))["staging_removed"] == 1
             assert not part_path.exists()
     finally:
@@ -949,9 +1185,17 @@ def test_scanner_lease_survives_abrupt_api_worker_exit_windows(storage, tmp_path
         for process in (api_worker, recovery, cleanup_after_scan):
             if process is not None and not process.is_alive():
                 try:
+                    process_pid = process.pid
+                    process_exitcode = process.exitcode
                     process.close()
+                    _record_process_milestone(
+                        diagnostics_path,
+                        f"parent_closed_process_pid_{process_pid}_exit_{process_exitcode}",
+                    )
                 except ValueError:
                     pass
+        if process_handle:
+            kernel32.CloseHandle(process_handle)
 
 
 @pytest.mark.skipif(os.name != "posix", reason="SIGTERM ignore is POSIX-specific")
@@ -1048,13 +1292,289 @@ def test_scanner_settings_require_explicit_valid_environment_and_opt_in():
     assert explicit_development.evidence_scanner_mode == "development_unscanned"
 
 
-def test_scanner_process_deadline_terminates_worker_and_releases_capacity():
-    with pytest.raises(ScannerUnavailable, match="timed out"):
-        scan_with_deadline(SlowScanner(), Path("not-opened-by-test"), 0.2)
+def test_scanner_wait_rejects_sentinel_observed_at_or_after_deadline():
+    sentinel = object()
+    process = type("SentinelProcess", (), {"sentinel": sentinel})()
+    deadline_ns = 1_000_000_000
+    observations = iter((deadline_ns - 1, deadline_ns))
+    waits = []
+
+    def report_ready(objects, *, timeout):
+        waits.append((objects, timeout))
+        return [sentinel]
+
+    assert not storage_module._process_completed_before_deadline(
+        process,
+        deadline_ns,
+        wait_for=report_ready,
+        monotonic_ns=lambda: next(observations),
+    )
+    assert waits == [([sentinel], 1 / 1_000_000_000)]
+
+
+def test_scanner_wait_accepts_only_a_timely_sentinel():
+    sentinel = object()
+    process = type("SentinelProcess", (), {"sentinel": sentinel})()
+    observations = iter((100, 999))
+    assert storage_module._process_completed_before_deadline(
+        process,
+        1_000,
+        wait_for=lambda objects, *, timeout: [sentinel],
+        monotonic_ns=lambda: next(observations),
+    )
+
+
+def test_scanner_wait_rejects_empty_wait_result():
+    sentinel = object()
+    process = type("SentinelProcess", (), {"sentinel": sentinel})()
+    observations = iter((100, 200))
+    assert not storage_module._process_completed_before_deadline(
+        process,
+        1_000,
+        wait_for=lambda objects, *, timeout: [],
+        monotonic_ns=lambda: next(observations),
+    )
+
+
+def test_scanner_rejects_invalid_result_and_unsuccessful_child_exit(monkeypatch):
+    with pytest.raises(ScannerUnavailable, match="invalid result"):
+        scan_with_deadline(
+            InvalidResultScanner(), Path("not-opened-by-test"), timeout_seconds=5
+        )
+
+    monkeypatch.setattr(storage_module, "_scanner_child", _exit_scanner_child)
+    with pytest.raises(ScannerUnavailable, match="Evidence scanner failed"):
+        scan_with_deadline(CleanScanner(), Path("not-opened-by-test"), timeout_seconds=5)
+    monkeypatch.undo()
     assert scan_with_deadline(CleanScanner(), Path("not-opened-by-test"), 5) == (
         EvidenceScanStatus.CLEAN
     )
+
+
+def test_scanner_quarantines_unconfirmed_child_and_retains_capacity(monkeypatch):
+    class Slots:
+        released = 0
+
+        def acquire(self, *, blocking):
+            assert blocking is False
+            return True
+
+        def release(self):
+            self.released += 1
+
+    class Pipe:
+        def close(self):
+            pass
+
+    class UnstoppableProcess:
+        sentinel = object()
+        exitcode = None
+        pid = 424242
+
+        def __init__(self):
+            self.terminate_count = 0
+            self.kill_count = 0
+            self.join_timeouts = []
+            self.closed = False
+
+        def start(self):
+            pass
+
+        def is_alive(self):
+            return True
+
+        def terminate(self):
+            self.terminate_count += 1
+
+        def kill(self):
+            self.kill_count += 1
+
+        def join(self, timeout=None):
+            self.join_timeouts.append(timeout)
+
+        def close(self):
+            self.closed = True
+
+    process = UnstoppableProcess()
+
+    class Context:
+        def Pipe(self, *, duplex):
+            assert duplex is False
+            return Pipe(), Pipe()
+
+        def Process(self, **_kwargs):
+            return process
+
+    slots = Slots()
+    quarantined = []
+    quarantined_paths = set()
+    monkeypatch.setattr(storage_module, "_SCANNER_SLOTS", slots)
+    monkeypatch.setattr(storage_module, "_QUARANTINED_SCANNERS", quarantined)
+    monkeypatch.setattr(storage_module, "_QUARANTINED_SCANNER_PATHS", quarantined_paths)
+    monkeypatch.setattr(storage_module.multiprocessing, "get_context", lambda _name: Context())
+    monkeypatch.setattr(storage_module, "wait_for_processes", lambda _items, *, timeout: [])
+
+    target = Path("quarantined-scanner-input")
+    with pytest.raises(ScannerUnavailable, match="timed out") as caught:
+        scan_with_deadline(CleanScanner(), target, timeout_seconds=1)
+
+    assert not caught.value.termination_confirmed
+    assert process.terminate_count == 1
+    assert process.kill_count == 1
+    assert process.join_timeouts == [
+        storage_module._SCANNER_GRACEFUL_STOP_SECONDS,
+        storage_module._SCANNER_HARD_STOP_SECONDS,
+    ]
+    assert quarantined == [process]
+    assert os.path.abspath(target) in quarantined_paths
+    assert slots.released == 0
+    assert not process.closed
+
+
+def test_scanner_process_deadline_terminates_worker_and_releases_capacity(
+    tmp_path, monkeypatch
+):
+    context = multiprocessing.get_context("spawn")
+    diagnostics_path = tmp_path / "scanner-deadline-child.jsonl"
+    parent_events = []
+    original_get_context = storage_module.multiprocessing.get_context
+    original_wait = storage_module.wait_for_processes
+
+    class ObservedContext:
+        def __init__(self, wrapped):
+            self._wrapped = wrapped
+
+        def __getattr__(self, name):
+            return getattr(self._wrapped, name)
+
+        def Process(self, *args, **kwargs):
+            if kwargs.get("target") is storage_module._scanner_child:
+                scanner, path, result_pipe = kwargs["args"]
+                kwargs["target"] = _diagnostic_scanner_child
+                kwargs["args"] = (
+                    scanner,
+                    path,
+                    result_pipe,
+                    getattr(scanner, "diagnostics_path", None),
+                )
+            return _ObservedScannerProcess(
+                self._wrapped.Process(*args, **kwargs), parent_events
+            )
+
+    monkeypatch.setattr(
+        storage_module.multiprocessing,
+        "get_context",
+        lambda method=None: ObservedContext(original_get_context(method)),
+    )
+
+    def observed_wait(objects, *, timeout=None):
+        began = time.monotonic_ns()
+        ready = original_wait(objects, timeout=timeout)
+        returned = time.monotonic_ns()
+        parent_events.append(
+            {
+                "event": "process_sentinel_wait_return",
+                "timeout": timeout,
+                "ready": bool(ready),
+                "duration_ns": returned - began,
+                "monotonic_ns": returned,
+            }
+        )
+        return ready
+
+    monkeypatch.setattr(storage_module, "wait_for_processes", observed_wait)
+
+    def diagnostics():
+        return (
+            f"parent_pid={os.getpid()}, child_milestones="
+            f"{_read_process_milestones(diagnostics_path)}, "
+            f"parent_events={json.dumps(parent_events, sort_keys=True)}"
+        )
+
+    slow_started = context.Event()
+    slow_began_at = time.monotonic()
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        slow_scan = executor.submit(
+            scan_with_deadline,
+            SlowScanner(slow_started, diagnostics_path),
+            Path("not-opened-by-test"),
+            15,
+        )
+        assert slow_started.wait(timeout=10), (
+            "slow scanner child did not enter scan within 10 seconds; "
+            f"elapsed={time.monotonic() - slow_began_at:.3f}s, {diagnostics()}"
+        )
+        try:
+            with pytest.raises(ScannerUnavailable, match="timed out") as timeout:
+                slow_scan.result(timeout=20)
+        except BaseException as exc:
+            pytest.fail(
+                f"slow scanner did not follow the bounded timeout contract: {exc!r}; "
+                f"{diagnostics()}"
+            )
+        parent_events.append(
+            {
+                "event": "slow_scan_finished_capacity_released_by_service",
+                "termination_confirmed": timeout.value.termination_confirmed,
+                "monotonic_ns": time.monotonic_ns(),
+            }
+        )
+    slow_elapsed = time.monotonic() - slow_began_at
+    assert timeout.value.termination_confirmed
+    assert any(event["event"] == "process_terminate" for event in parent_events), diagnostics()
+    assert any(
+        event["event"] == "process_sentinel_wait_return"
+        and event["timeout"] <= 15
+        and event["ready"] is False
+        for event in parent_events
+    ), diagnostics()
+    assert any(
+        event["event"] == "process_join_return"
+        and event["timeout"] == storage_module._SCANNER_GRACEFUL_STOP_SECONDS
+        and event["alive"] is False
+        and event["exitcode"] == -signal.SIGTERM
+        for event in parent_events
+    ), diagnostics()
+    clean_started = context.Event()
+    clean_began_at = time.monotonic()
+    try:
+        clean_result = scan_with_deadline(
+            CleanScanner(clean_started, diagnostics_path),
+            Path("not-opened-by-test"),
+            15,
+        )
+    except ScannerUnavailable as exc:
+        pytest.fail(
+            "CleanScanner failed after the slow worker timeout; "
+            f"slow_started={slow_started.is_set()}, "
+            f"slow_elapsed={slow_elapsed:.3f}s, "
+            f"termination_confirmed={timeout.value.termination_confirmed}, "
+            f"clean_started={clean_started.is_set()}, "
+            f"clean_elapsed={time.monotonic() - clean_began_at:.3f}s, "
+            f"error={exc}, {diagnostics()}"
+        )
+    assert clean_result == EvidenceScanStatus.CLEAN
+    assert any(
+        event["event"] == "process_sentinel_wait_return" and event["ready"] is True
+        for event in parent_events
+    ), diagnostics()
+    parent_events.append(
+        {"event": "clean_scan_completed_capacity_reused", "monotonic_ns": time.monotonic_ns()}
+    )
+    assert clean_started.is_set(), (
+        "clean result returned without entering scanner child; " + diagnostics()
+    )
     assert not [child for child in multiprocessing.active_children() if child.name]
+    assert [
+        event.get("milestone")
+        for event in map(json.loads, diagnostics_path.read_text(encoding="ascii").splitlines())
+    ] == [
+        "scanner_child_worker_entered",
+        "slow_scanner_execution_entered",
+        "scanner_child_worker_entered",
+        "clean_scanner_execution_entered",
+    ]
+    assert not [child for child in multiprocessing.active_children() if child.name], diagnostics()
 
 
 def test_scanner_process_capacity_is_bounded():
