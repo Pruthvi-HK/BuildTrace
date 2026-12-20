@@ -14,7 +14,7 @@ from sqlmodel import Session as DbSession
 from sqlmodel import select
 
 from alembic import command
-from backend.app import admin_auth
+from backend.app import admin_auth, emergency_security
 from backend.app.account_lifecycle import (
     change_password,
     lease_cleanup_operation,
@@ -405,6 +405,13 @@ def _compete_on_governance_lock(
             connection.exec_driver_sql("RESET search_path")
             connection.commit()
             connection.close()
+
+
+def _reset_pooled_search_path(connection):
+    """Restore session-scoped search_path before a connection re-enters a pool."""
+    connection.rollback()
+    connection.exec_driver_sql("RESET search_path")
+    connection.commit()
 
 
 def _compete_on_account_lock(
@@ -1960,6 +1967,13 @@ def test_emergency_hold_requires_independent_review_and_never_releases_hold(
             }
             initiator = next(row for row in custodians if row.user_id == custodian_ids[0])
             reviewer = next(row for row in custodians if row.user_id == custodian_ids[1])
+
+            class ClockAhead:
+                @staticmethod
+                def now(tz=None):
+                    return datetime.now(tz or UTC) + timedelta(seconds=25)
+
+            monkeypatch.setattr(emergency_security, "datetime", ClockAhead)
             hold = request_emergency_account_hold(
                 session,
                 target_user_id=target_id,
@@ -4099,8 +4113,7 @@ def test_operator_case_expiry_is_rechecked_after_governance_lock_wait(
             # Wait for PostgreSQL's authoritative clock to reach the immutable
             # case boundary while the approval is demonstrably blocked.
             with test_engine.connect() as observer:
-                observer.exec_driver_sql(f'SET search_path TO "{schema}"')
-                observer.commit()
+                observer.exec_driver_sql(f'SET LOCAL search_path TO "{schema}"')
                 expiry = observer.execute(
                     text("SELECT expires_at FROM platform_security_cases WHERE id=:id"),
                     {"id": case_id},
@@ -4111,9 +4124,12 @@ def test_operator_case_expiry_is_rechecked_after_governance_lock_wait(
             assert future.result(timeout=5) == "expired"
         finally:
             executor.shutdown(wait=True, cancel_futures=True)
-            blocker.rollback()
-            blocker.close()
-            worker_connection.close()
+            for current in (blocker, worker_connection):
+                try:
+                    _reset_pooled_search_path(current)
+                    assert schema not in current.execute(text("SHOW search_path")).scalar_one()
+                finally:
+                    current.close()
 
         with _operator_schema_connection(test_engine, schema) as verify_connection:
             with DbSession(verify_connection) as verify:
@@ -4145,6 +4161,50 @@ def test_operator_case_expiry_is_rechecked_after_governance_lock_wait(
                     f"operator.{operation}.requested",
                     "operator.case.expired",
                 ]
+
+
+def test_operator_expiry_connections_restore_search_path_before_pool_reuse(test_engine):
+    schema = f"stage5a_pool_cleanup_{uuid4().hex}"
+    engine = create_engine(test_engine.url, pool_size=1, max_overflow=0)
+    try:
+        with engine.connect() as connection:
+            connection.exec_driver_sql(f'CREATE SCHEMA "{schema}"')
+            connection.commit()
+            connection.exec_driver_sql(f'SET search_path TO "{schema}"')
+            connection.commit()
+            backend_pid = connection.execute(text("SELECT pg_backend_pid()")).scalar_one()
+            _reset_pooled_search_path(connection)
+
+        with engine.connect() as reused:
+            assert reused.execute(text("SELECT pg_backend_pid()")).scalar_one() == backend_pid
+            assert reused.execute(text("SELECT current_schema()")).scalar_one() == "public"
+            assert schema not in reused.execute(text("SHOW search_path")).scalar_one()
+    finally:
+        with engine.connect() as connection:
+            connection.exec_driver_sql("RESET search_path")
+            connection.exec_driver_sql(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
+            connection.commit()
+        engine.dispose()
+
+
+def test_operator_schema_connection_restores_search_path_before_pool_reuse(test_engine):
+    schema = f"stage5a_owned_session_cleanup_{uuid4().hex}"
+    engine = create_engine(test_engine.url, pool_size=1, max_overflow=0)
+    try:
+        with engine.begin() as setup:
+            setup.exec_driver_sql(f'CREATE SCHEMA "{schema}"')
+        with _operator_schema_connection(engine, schema) as scoped:
+            backend_pid = scoped.execute(text("SELECT pg_backend_pid()")).scalar_one()
+            assert scoped.execute(text("SELECT current_schema()")).scalar_one() == schema
+        with engine.connect() as reused:
+            assert reused.execute(text("SELECT pg_backend_pid()")).scalar_one() == backend_pid
+            assert reused.execute(text("SELECT current_schema()")).scalar_one() == "public"
+            assert schema not in reused.execute(text("SHOW search_path")).scalar_one()
+        with engine.begin() as cleanup:
+            cleanup.execute(text("RESET search_path"))
+            cleanup.exec_driver_sql(f'DROP SCHEMA "{schema}" CASCADE')
+    finally:
+        engine.dispose()
 
 
 def test_operator_account_eligibility_change_serializes_with_case_execution(
@@ -8581,9 +8641,7 @@ def test_preflight_savepoint_releases_only_its_relation_locks_and_preserves_call
             )
             assert "users" in remaining_locks
             assert "platform_security_governance" not in remaining_locks
-            with test_engine.connect() as observer:
-                observer.execute(text(f'SET search_path TO "{schema}"'))
-                observer.commit()
+            with _operator_schema_connection(test_engine, schema) as observer:
                 assert (
                     observer.execute(
                         text("SELECT count(*) FROM users WHERE id=:id"), {"id": user_id}
@@ -8591,9 +8649,7 @@ def test_preflight_savepoint_releases_only_its_relation_locks_and_preserves_call
                     == 0
                 )
             session.commit()
-            with test_engine.connect() as observer:
-                observer.execute(text(f'SET search_path TO "{schema}"'))
-                observer.commit()
+            with _operator_schema_connection(test_engine, schema) as observer:
                 assert (
                     observer.execute(
                         text("SELECT count(*) FROM users WHERE id=:id"), {"id": user_id}
@@ -8601,9 +8657,7 @@ def test_preflight_savepoint_releases_only_its_relation_locks_and_preserves_call
                     == 0
                 )
             connection.commit()
-            with test_engine.connect() as observer:
-                observer.execute(text(f'SET search_path TO "{schema}"'))
-                observer.commit()
+            with _operator_schema_connection(test_engine, schema) as observer:
                 assert (
                     observer.execute(
                         text("SELECT count(*) FROM users WHERE id=:id"), {"id": user_id}

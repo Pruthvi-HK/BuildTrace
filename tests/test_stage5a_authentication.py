@@ -97,20 +97,34 @@ def test_access_token_rejects_bad_signature_and_expiration(monkeypatch):
         decode_access_token(wrong_signature)
 
 
-@pytest.mark.parametrize("state", ["prepared", "active"])
-def test_startup_accepts_only_supported_compatibility_states(monkeypatch, state):
+@pytest.mark.parametrize(
+    ("state", "capability", "activation_case_id"),
+    [
+        ("prepared", "account_security_v1", None),
+        ("prepared", "account_security_v4", None),
+        ("active", "account_security_v4", uuid4()),
+    ],
+)
+def test_startup_accepts_only_supported_compatibility_states(
+    monkeypatch, state, capability, activation_case_id
+):
     from backend.app import main
 
     row = SecurityProtocolState(
         singleton_id=1,
         protocol_version=1,
-        schema_capability="account_security_v1",
+        schema_capability=capability,
         state=state,
+        activation_case_id=activation_case_id,
+        activation_attestation_id=uuid4() if state == "active" else None,
     )
 
     class FakeResult:
         def first(self):
             return row
+
+        def scalar_one_or_none(self):
+            return "0014_protocol_activation"
 
     class FakeSession:
         def __init__(self, _engine):
@@ -122,14 +136,69 @@ def test_startup_accepts_only_supported_compatibility_states(monkeypatch, state)
         def __exit__(self, *_args):
             return None
 
-        def exec(self, _statement):
+        def exec(self, statement):
+            if "alembic_version" in str(statement):
+                return FakeResult()
             return FakeResult()
+
+        def execute(self, _statement):
+            class ScalarResult:
+                def scalar_one(self):
+                    return 1
+
+                def scalar_one_or_none(self):
+                    return "0014_protocol_activation"
+
+            return ScalarResult()
 
         def rollback(self):
             self.rolled_back = True
 
     monkeypatch.setattr(main, "Session", FakeSession)
     assert main.validate_security_compatibility() == state
+
+
+def test_startup_rejects_active_protocol_on_unsupported_schema_revision(monkeypatch):
+    from backend.app import main
+
+    class FakeResult:
+        def first(self):
+            return SecurityProtocolState(
+                singleton_id=1,
+                protocol_version=1,
+                schema_capability="account_security_v4",
+                state="active",
+                activation_case_id=uuid4(),
+                activation_attestation_id=uuid4(),
+            )
+
+    class FakeSession:
+        def __init__(self, _engine):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return None
+
+        def exec(self, statement):
+            class RevisionResult:
+                def scalar_one_or_none(self):
+                    return "0013_emergency_security"
+
+            return RevisionResult() if "alembic_version" in str(statement) else FakeResult()
+
+        def execute(self, _statement):
+            class ScalarResult:
+                def scalar_one_or_none(self):
+                    return "0013_emergency_security"
+
+            return ScalarResult()
+
+    monkeypatch.setattr(main, "Session", FakeSession)
+    with pytest.raises(RuntimeError, match="supported schema revision"):
+        main.validate_security_compatibility()
 
 
 @pytest.mark.parametrize(
@@ -154,6 +223,20 @@ def test_startup_accepts_only_supported_compatibility_states(monkeypatch, state)
             schema_capability="account_security_v1",
             state="invalid",
         ),
+        SecurityProtocolState(
+            singleton_id=1,
+            protocol_version=1,
+            schema_capability="account_security_v3",
+            state="active",
+            activation_case_id=uuid4(),
+        ),
+        SecurityProtocolState(
+            singleton_id=1,
+            protocol_version=1,
+            schema_capability="account_security_v4",
+            state="active",
+            activation_case_id=None,
+        ),
     ],
 )
 def test_startup_fails_closed_for_missing_or_unsupported_state(monkeypatch, row):
@@ -162,6 +245,9 @@ def test_startup_fails_closed_for_missing_or_unsupported_state(monkeypatch, row)
     class FakeResult:
         def first(self):
             return row
+
+        def scalar_one_or_none(self):
+            return "0014_protocol_activation"
 
     class FakeSession:
         def __init__(self, _engine):
@@ -173,7 +259,9 @@ def test_startup_fails_closed_for_missing_or_unsupported_state(monkeypatch, row)
         def __exit__(self, *_args):
             return None
 
-        def exec(self, _statement):
+        def exec(self, statement):
+            if "alembic_version" in str(statement):
+                return FakeResult()
             return FakeResult()
 
     monkeypatch.setattr(main, "Session", FakeSession)

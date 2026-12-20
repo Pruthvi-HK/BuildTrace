@@ -504,7 +504,7 @@ def request_emergency_account_hold(
     now: datetime | None = None,
 ) -> AccountSecurityHold:
     """Apply an immediate account-only hold; target identity proof is never requested."""
-    instant = now or datetime.now(UTC)
+    instant = now
     if expected_auth_version <= 0 or (initiator_custodian_id is None) != (
         initiator_custodian_generation is None
     ):
@@ -543,6 +543,11 @@ def request_emergency_account_hold(
     if not prior_state:
         raise EmergencySecurityError("target_ineligible")
     actor_kind, authority_id, authority_generation = _identity_authority(session, identity)
+    if instant is None:
+        # Persist hold and case chronology from the database clock. This must
+        # remain ordered with the later database-time review and resolution
+        # checks even when the application host clock moves independently.
+        instant = session.execute(text("SELECT clock_timestamp()")).scalar_one()
     source_auth, target_auth = target.auth_version, target.auth_version + 1
     hold_generation = session.execute(
         text(

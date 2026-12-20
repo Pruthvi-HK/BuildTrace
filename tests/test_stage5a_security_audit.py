@@ -65,6 +65,8 @@ def _valid_value(kind):
         "case_state": "completed",
         "token_purpose": "password_recovery",
         "delivery_failure": "payload_invalid",
+        "schema_revision": "0014_protocol_activation",
+        "sha256": "a" * 64,
     }[kind]
 
 

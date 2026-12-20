@@ -13,10 +13,11 @@ from sqlalchemy import (
     PrimaryKeyConstraint,
     SmallInteger,
     String,
+    Text,
     UniqueConstraint,
     text,
 )
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.dialects.postgresql import UUID as PGUUID
 from sqlalchemy.orm import deferred
 from sqlmodel import Field, SQLModel
@@ -29,8 +30,17 @@ _PLATFORM_SECURITY_OPERATOR_SUSPENDED_AT_COLUMN = Column(DateTime(timezone=True)
 _PLATFORM_SECURITY_OPERATOR_SUSPENSION_CASE_ID_COLUMN = Column(PGUUID(as_uuid=True), nullable=True)
 _PLATFORM_SECURITY_CASE_REQUESTER_CUSTODIAN_ID_COLUMN = Column(PGUUID(as_uuid=True), nullable=True)
 _PLATFORM_SECURITY_CASE_REQUESTER_CUSTODIAN_GENERATION_COLUMN = Column(BigInteger, nullable=True)
+_PLATFORM_SECURITY_CASE_REQUESTER_AUTHENTICATED_AT_COLUMN = Column(
+    DateTime(timezone=True), nullable=True
+)
+_PLATFORM_SECURITY_CASE_REQUESTER_AUTHENTICATION_EXPIRY_COLUMN = Column(
+    DateTime(timezone=True), nullable=True
+)
 _PLATFORM_SECURITY_APPROVAL_CUSTODIAN_ID_COLUMN = Column(PGUUID(as_uuid=True), nullable=True)
 _PLATFORM_SECURITY_APPROVAL_CUSTODIAN_GENERATION_COLUMN = Column(BigInteger, nullable=True)
+_PLATFORM_SECURITY_APPROVAL_AUTHENTICATION_EXPIRY_COLUMN = Column(
+    DateTime(timezone=True), nullable=True
+)
 
 
 def utc_now() -> datetime:
@@ -675,6 +685,17 @@ class PlatformSecurityEvent(SQLModel, table=True):
             "jsonb_typeof(metadata) = 'object'", name="ck_platform_security_events_metadata_object"
         ),
         CheckConstraint(
+            "event_type <> 'platform.protocol.activated' OR "
+            "(metadata->>'operation_type' = 'activate_protocol' "
+            "AND metadata->>'schema_revision' = '0014_protocol_activation' "
+            "AND metadata->>'protocol_version' = '1' "
+            "AND length(metadata->>'deployment_id') = 36 "
+            "AND metadata->>'readiness_digest' ~ '^[0-9a-f]{64}$' "
+            "AND length(metadata->>'attestation_id') = 36 "
+            "AND length(metadata->>'attestor_id') = 36)",
+            name="ck_platform_security_events_activation_provenance",
+        ),
+        CheckConstraint(
             "correlation_id IS NOT NULL OR case_id IS NOT NULL",
             name="ck_platform_security_events_correlation_or_case",
         ),
@@ -958,8 +979,15 @@ class PlatformSecurityCase(SQLModel, table=True):
         CheckConstraint(
             "operation_type IN ('bootstrap', 'provision_operator', 'revoke_operator', "
             "'account_hold', 'account_restoration', 'emergency_transfer', 'custodian_change', "
-            "'custodian_bootstrap')",
+            "'custodian_bootstrap', 'activate_protocol')",
             name="ck_platform_security_cases_operation_type",
+        ),
+        CheckConstraint(
+            "(operation_type = 'activate_protocol' AND requester_authenticated_at IS NOT NULL "
+            "AND requester_authentication_expires_at > requester_authenticated_at) OR "
+            "(operation_type <> 'activate_protocol' AND requester_authenticated_at IS NULL "
+            "AND requester_authentication_expires_at IS NULL)",
+            name="ck_platform_security_cases_activation_authentication",
         ),
         CheckConstraint(
             "state IN ('pending', 'approved', 'completed', 'rejected', 'cancelled', 'expired')",
@@ -1061,6 +1089,12 @@ class PlatformSecurityCase(SQLModel, table=True):
             "requester_custodian_generation": deferred(
                 _PLATFORM_SECURITY_CASE_REQUESTER_CUSTODIAN_GENERATION_COLUMN
             ),
+            "requester_authenticated_at": deferred(
+                _PLATFORM_SECURITY_CASE_REQUESTER_AUTHENTICATED_AT_COLUMN
+            ),
+            "requester_authentication_expires_at": deferred(
+                _PLATFORM_SECURITY_CASE_REQUESTER_AUTHENTICATION_EXPIRY_COLUMN
+            ),
         }
     }
 
@@ -1073,6 +1107,14 @@ class PlatformSecurityCase(SQLModel, table=True):
     requester_verification_event_id: UUID = Field(nullable=False)
     requester_assurance: str = Field(max_length=16, nullable=False)
     requester_payload_digest: bytes = Field(sa_column=Column(LargeBinary, nullable=False))
+    requester_authenticated_at: datetime | None = Field(
+        default=None,
+        sa_column=_PLATFORM_SECURITY_CASE_REQUESTER_AUTHENTICATED_AT_COLUMN,
+    )
+    requester_authentication_expires_at: datetime | None = Field(
+        default=None,
+        sa_column=_PLATFORM_SECURITY_CASE_REQUESTER_AUTHENTICATION_EXPIRY_COLUMN,
+    )
     requester_operator_episode_id: UUID | None = Field(default=None)
     requester_operator_generation: int | None = Field(
         default=None, sa_column=Column(BigInteger, nullable=True)
@@ -1190,6 +1232,10 @@ class PlatformSecurityApproval(SQLModel, table=True):
             name="ck_platform_security_approvals_payload_digest",
         ),
         CheckConstraint(
+            "authentication_expires_at IS NULL OR authentication_expires_at > authenticated_at",
+            name="ck_platform_security_approvals_authentication_expiry",
+        ),
+        CheckConstraint(
             "(operator_episode_id IS NULL) = (operator_generation IS NULL)",
             name="ck_platform_security_approvals_operator_episode_consistent",
         ),
@@ -1252,6 +1298,9 @@ class PlatformSecurityApproval(SQLModel, table=True):
             "custodian_generation": deferred(
                 _PLATFORM_SECURITY_APPROVAL_CUSTODIAN_GENERATION_COLUMN
             ),
+            "authentication_expires_at": deferred(
+                _PLATFORM_SECURITY_APPROVAL_AUTHENTICATION_EXPIRY_COLUMN
+            ),
         }
     }
 
@@ -1275,6 +1324,10 @@ class PlatformSecurityApproval(SQLModel, table=True):
     decision: str = Field(max_length=8, nullable=False)
     payload_digest: bytes = Field(sa_column=Column(LargeBinary, nullable=False))
     authenticated_at: datetime = Field(nullable=False)
+    authentication_expires_at: datetime | None = Field(
+        default=None,
+        sa_column=_PLATFORM_SECURITY_APPROVAL_AUTHENTICATION_EXPIRY_COLUMN,
+    )
     created_at: datetime = Field(default_factory=utc_now, nullable=False)
 
 
@@ -2027,6 +2080,25 @@ class SecurityProtocolState(SQLModel, table=True):
         CheckConstraint(
             "state IN ('prepared', 'active')", name="ck_security_protocol_state_valid_state"
         ),
+        CheckConstraint(
+            "(state = 'prepared' AND activation_case_id IS NULL "
+            "AND activation_attestation_id IS NULL) OR "
+            "(state = 'active' AND activation_case_id IS NOT NULL "
+            "AND activation_attestation_id IS NOT NULL)",
+            name="ck_security_protocol_state_activation_provenance",
+        ),
+        ForeignKeyConstraint(
+            ["activation_case_id"],
+            ["platform_security_cases.id"],
+            name="fk_security_protocol_state_activation_case",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["activation_attestation_id"],
+            ["protocol_activation_attestations.attestation_id"],
+            name="fk_security_protocol_state_activation_attestation",
+            ondelete="RESTRICT",
+        ),
     )
 
     singleton_id: int = Field(sa_column=Column(SmallInteger, primary_key=True, default=1))
@@ -2038,6 +2110,79 @@ class SecurityProtocolState(SQLModel, table=True):
     )
     state: str = Field(default="prepared", max_length=16, nullable=False)
     updated_at: datetime = Field(default_factory=utc_now, nullable=False)
+    activation_case_id: UUID | None = Field(default=None)
+    activation_attestation_id: UUID | None = Field(default=None)
+
+
+class ProtocolActivationDeployment(SQLModel, table=True):
+    __tablename__ = "protocol_activation_deployment"
+    __table_args__ = (
+        CheckConstraint("singleton_id = 1", name="ck_protocol_activation_deployment_singleton"),
+    )
+
+    singleton_id: int = Field(sa_column=Column(SmallInteger, primary_key=True))
+    deployment_id: UUID = Field(nullable=False, unique=True)
+    configured_at: datetime = Field(
+        sa_column=Column(
+            DateTime(timezone=True), nullable=False, server_default=text("clock_timestamp()")
+        )
+    )
+
+
+class ProtocolActivationAttestation(SQLModel, table=True):
+    __tablename__ = "protocol_activation_attestations"
+    __table_args__ = (
+        Index("ix_protocol_activation_attestations_case_id", "case_id"),
+        ForeignKeyConstraint(
+            ["case_id"],
+            ["platform_security_cases.id"],
+            name="fk_protocol_activation_attestation_case",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["deployment_id"],
+            ["protocol_activation_deployment.deployment_id"],
+            name="fk_protocol_activation_attestation_deployment",
+            ondelete="RESTRICT",
+        ),
+        CheckConstraint(
+            "schema_revision = '0014_protocol_activation'",
+            name="ck_protocol_activation_attestation_revision",
+        ),
+        CheckConstraint(
+            "schema_capability = 'account_security_v4'",
+            name="ck_protocol_activation_attestation_capability",
+        ),
+        CheckConstraint("protocol_version = 1", name="ck_protocol_activation_attestation_version"),
+        CheckConstraint("valid_until > issued_at", name="ck_protocol_activation_attestation_order"),
+        CheckConstraint(
+            "valid_until - issued_at <= interval '300 seconds'",
+            name="ck_protocol_activation_attestation_window",
+        ),
+        CheckConstraint(
+            "octet_length(assertion_digest) = 32",
+            name="ck_protocol_activation_attestation_digest",
+        ),
+        CheckConstraint(
+            "consumed_at IS NULL OR consumed_at >= issued_at",
+            name="ck_protocol_activation_attestation_consumed",
+        ),
+    )
+
+    attestation_id: UUID = Field(primary_key=True)
+    case_id: UUID = Field(nullable=False)
+    deployment_id: UUID = Field(nullable=False)
+    attestor_id: UUID = Field(nullable=False)
+    schema_revision: str = Field(max_length=64, nullable=False)
+    schema_capability: str = Field(max_length=32, nullable=False)
+    protocol_version: int = Field(nullable=False)
+    issued_at: datetime = Field(sa_column=Column(DateTime(timezone=True), nullable=False))
+    valid_until: datetime = Field(sa_column=Column(DateTime(timezone=True), nullable=False))
+    prerequisites: list[str] = Field(sa_column=Column(ARRAY(Text), nullable=False))
+    assertion_digest: bytes = Field(sa_column=Column(LargeBinary, nullable=False))
+    consumed_at: datetime | None = Field(
+        default=None, sa_column=Column(DateTime(timezone=True), nullable=True)
+    )
 
 
 class Milestone(SQLModel, table=True):

@@ -62,6 +62,8 @@ class PlatformAuditType(StrEnum):
     EMERGENCY_TRANSFER_REQUESTED = "platform.project_leadership.emergency_requested"
     EMERGENCY_TRANSFER_APPROVED = "platform.project_leadership.emergency_approved"
     EMERGENCY_TRANSFER_COMPLETED = "platform.project_leadership.emergency_completed"
+    PROTOCOL_ACTIVATED = "platform.protocol.activated"
+    PROTOCOL_ACTIVATION_REQUESTED = "platform.protocol.activation_requested"
 
 
 _ACCOUNT_FIELDS: dict[str, dict[str, str]] = {
@@ -249,6 +251,22 @@ _PLATFORM_FIELDS: dict[str, dict[str, str]] = {
         "outgoing_membership_id": "uuid",
         "nominee_membership_id": "uuid",
     },
+    PlatformAuditType.PROTOCOL_ACTIVATED: {
+        "operation_type": "operation",
+        "target_user_id": "uuid",
+        "protocol_version": "positive_int",
+        "schema_revision": "schema_revision",
+        "deployment_id": "uuid",
+        "attestation_id": "uuid",
+        "attestor_id": "uuid",
+        "readiness_digest": "sha256",
+    },
+    PlatformAuditType.PROTOCOL_ACTIVATION_REQUESTED: {
+        "operation_type": "operation",
+        "target_user_id": "uuid",
+        "protocol_version": "positive_int",
+        "schema_revision": "schema_revision",
+    },
 }
 _PLATFORM_REQUIRED_FIELDS: dict[str, frozenset[str]] = {
     PlatformAuditType.BOOTSTRAP_REQUESTED: frozenset({"operation_type", "target_user_id"}),
@@ -328,6 +346,21 @@ _PLATFORM_REQUIRED_FIELDS: dict[str, frozenset[str]] = {
             "nominee_membership_id",
         }
     ),
+    PlatformAuditType.PROTOCOL_ACTIVATED: frozenset(
+        {
+            "operation_type",
+            "target_user_id",
+            "protocol_version",
+            "schema_revision",
+            "deployment_id",
+            "attestation_id",
+            "attestor_id",
+            "readiness_digest",
+        }
+    ),
+    PlatformAuditType.PROTOCOL_ACTIVATION_REQUESTED: frozenset(
+        {"operation_type", "target_user_id", "protocol_version", "schema_revision"}
+    ),
 }
 _PLATFORM_OPTIONAL_FIELDS: dict[str, frozenset[str]] = {
     event_type: frozenset() for event_type in _PLATFORM_FIELDS
@@ -350,6 +383,7 @@ _OPERATIONS = {
     "project_leadership_transfer",
     "emergency_transfer",
     "custodian_change",
+    "activate_protocol",
 }
 _CASE_STATES = {"pending", "approved", "completed", "rejected", "cancelled", "expired"}
 
@@ -406,6 +440,15 @@ def _validate_metadata(
         elif kind == "reason" and isinstance(value, str) and value in _REASONS:
             result[key] = value
         elif kind == "operation" and isinstance(value, str) and value in _OPERATIONS:
+            result[key] = value
+        elif kind == "schema_revision" and value == "0014_protocol_activation":
+            result[key] = value
+        elif (
+            kind == "sha256"
+            and isinstance(value, str)
+            and len(value) == 64
+            and all(character in "0123456789abcdef" for character in value)
+        ):
             result[key] = value
         elif kind == "decision" and isinstance(value, str) and value in {"approve", "reject"}:
             result[key] = value

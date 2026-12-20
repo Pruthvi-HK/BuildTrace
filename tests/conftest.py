@@ -1,6 +1,7 @@
 import hashlib
 import os
 import secrets
+from uuid import uuid4
 
 import pytest
 from alembic.config import Config
@@ -90,9 +91,81 @@ def test_engine():
         alembic_config = Config("alembic.ini")
         alembic_config.attributes["connection"] = connection
         command.upgrade(alembic_config, "head")
+        connection.execute(
+            text(
+                "INSERT INTO security_protocol_state "
+                "(singleton_id, protocol_version, schema_capability, identity_key_version, "
+                "state, updated_at, activation_case_id, activation_attestation_id) "
+                "VALUES (1, 1, 'account_security_v4', 1, 'prepared', clock_timestamp(), "
+                "NULL, NULL) "
+                "ON CONFLICT (singleton_id) DO NOTHING"
+            )
+        )
         connection.commit()
     yield engine
     engine.dispose()
+
+
+@pytest.fixture(scope="session")
+def protocol_activation_role_engines(test_engine):
+    """Temporary non-superuser logins for activation privilege regressions."""
+    database_url = require_test_database_url()
+    base_url = make_url(database_url)
+    suffix = uuid4().hex
+    executor_role = f"bt_activation_exec_{suffix}"
+    attestor_role = f"bt_activation_attest_{suffix}"
+    app_role = f"bt_activation_app_{suffix}"
+    executor_password = secrets.token_urlsafe(32)
+    attestor_password = secrets.token_urlsafe(32)
+    app_password = secrets.token_urlsafe(32)
+    with test_engine.begin() as connection:
+        quote = connection.dialect.identifier_preparer.quote
+        for role, password, membership in (
+            (executor_role, executor_password, "buildtrace_protocol_activation_executor"),
+            (attestor_role, attestor_password, "buildtrace_protocol_readiness_attestor"),
+            (app_role, app_password, None),
+        ):
+            connection.exec_driver_sql(
+                f"CREATE ROLE {quote(role)} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE "
+                f"NOREPLICATION NOBYPASSRLS PASSWORD '{password}'"
+            )
+            if membership:
+                connection.exec_driver_sql(f"GRANT {quote(membership)} TO {quote(role)}")
+    engines = {
+        "executor": create_engine(
+            base_url.set(username=executor_role, password=executor_password),
+            connect_args={
+                "connect_timeout": 5,
+                "options": "-c role=buildtrace_protocol_activation_executor",
+            },
+        ),
+        "attestor": create_engine(
+            base_url.set(username=attestor_role, password=attestor_password),
+            connect_args={
+                "connect_timeout": 5,
+                "options": "-c role=buildtrace_protocol_readiness_attestor",
+            },
+        ),
+        "ordinary": create_engine(
+            base_url.set(username=app_role, password=app_password),
+            connect_args={"connect_timeout": 5},
+        ),
+    }
+    try:
+        yield engines
+    finally:
+        for engine in engines.values():
+            engine.dispose()
+        with test_engine.begin() as connection:
+            quote = connection.dialect.identifier_preparer.quote
+            for role, membership in (
+                (executor_role, "buildtrace_protocol_activation_executor"),
+                (attestor_role, "buildtrace_protocol_readiness_attestor"),
+            ):
+                connection.exec_driver_sql(f"REVOKE {quote(membership)} FROM {quote(role)}")
+            for role in (executor_role, attestor_role, app_role):
+                connection.exec_driver_sql(f"DROP OWNED BY {quote(role)}")
+                connection.exec_driver_sql(f"DROP ROLE {quote(role)}")
 
 
 @pytest.fixture
@@ -122,6 +195,12 @@ def _truncate_test_data(test_engine):
             ("platform_security_case_targets", "trg_platform_security_targets_no_truncate"),
             ("platform_security_approvals", "trg_platform_security_approvals_no_truncate"),
             ("platform_security_governance", "trg_platform_security_governance_update"),
+            ("security_protocol_state", "trg_security_protocol_activation"),
+            ("security_protocol_state", "trg_security_protocol_activation_no_truncate"),
+            (
+                "protocol_activation_attestations",
+                "trg_protocol_activation_attestation_immutable",
+            ),
             ("account_lifecycle_operations", "trg_account_lifecycle_operation_history"),
             ("account_lifecycle_operations", "trg_account_lifecycle_operation_no_truncate"),
             ("emergency_custodian_bootstrap", "trg_emergency_bootstrap_no_truncate"),
@@ -145,7 +224,9 @@ def _truncate_test_data(test_engine):
         try:
             connection.execute(
                 text(
-                "TRUNCATE TABLE projects, users, memberships, account_lifecycle_operations, "
+                    "TRUNCATE TABLE protocol_activation_attestations, projects, "
+                    "users, memberships, "
+                    "account_lifecycle_operations, "
                     "email_identity_generations, security_rate_limit_buckets, "
                     "security_key_registry CASCADE"
                 )
@@ -154,6 +235,26 @@ def _truncate_test_data(test_engine):
                 text(
                     "UPDATE platform_security_governance SET bootstrap_completed_at = NULL, "
                     "updated_at = now() WHERE singleton_id = 1"
+                )
+            )
+            connection.execute(
+                text(
+                    "UPDATE security_protocol_state SET state = 'prepared', "
+                    "activation_case_id = NULL, activation_attestation_id = NULL, "
+                    "updated_at = clock_timestamp() "
+                    "WHERE singleton_id = 1"
+                )
+            )
+            connection.execute(
+                text(
+                    "INSERT INTO security_protocol_state "
+                    "(singleton_id, protocol_version, schema_capability, identity_key_version, "
+                    "state, updated_at, activation_case_id, activation_attestation_id) "
+                    "VALUES (1, 1, 'account_security_v4', 1, 'prepared', "
+                    "clock_timestamp(), NULL, NULL) ON CONFLICT (singleton_id) DO UPDATE SET "
+                    "protocol_version=1, schema_capability='account_security_v4', "
+                    "identity_key_version=1, state='prepared', updated_at=clock_timestamp(), "
+                    "activation_case_id=NULL, activation_attestation_id=NULL"
                 )
             )
         finally:

@@ -15,6 +15,7 @@ from uuid import UUID, uuid4
 from sqlalchemy import func, text
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import DBAPIError
+from sqlalchemy.orm import undefer
 from sqlmodel import Session, select
 
 from backend.app.admin_auth import (
@@ -26,6 +27,7 @@ from backend.app.admin_auth import (
 )
 from backend.app.models import (
     EmailVerificationState,
+    EmergencyCustodian,
     PlatformSecurityApproval,
     PlatformSecurityCase,
     PlatformSecurityCaseTarget,
@@ -133,6 +135,9 @@ def _persist_security_case(session: Session, case: PlatformSecurityCase) -> None
         "resolved_at": case.resolved_at,
         "metadata": case.safe_metadata,
     }
+    if case.operation_type == "activate_protocol":
+        values["requester_authenticated_at"] = case.requester_authenticated_at
+        values["requester_authentication_expires_at"] = case.requester_authentication_expires_at
     custodian_id = case.__dict__.get("requester_custodian_id")
     custodian_generation = case.__dict__.get("requester_custodian_generation")
     if capability == "account_security_v4":
@@ -165,16 +170,18 @@ def _persist_case_target(session: Session, values: dict[str, object]) -> None:
     session.flush()
 
 
-def _accounts(session: Session, user_ids: set[UUID]) -> dict[UUID, User]:
+def _accounts(session: Session, user_ids: set[UUID], *, lock: bool = True) -> dict[UUID, User]:
     if not user_ids:
         return {}
-    rows = session.exec(
+    statement = (
         select(User)
         .where(User.id.in_(sorted(user_ids, key=str)))
         .order_by(User.id)
-        .with_for_update(read=True)
         .execution_options(populate_existing=True)
-    ).all()
+    )
+    if lock:
+        statement = statement.with_for_update(read=True)
+    rows = session.exec(statement).all()
     result = {row.id: row for row in rows}
     if set(result) != user_ids:
         raise SecurityAdministrationError("account_unavailable")
@@ -253,9 +260,10 @@ def _record_request_with_case_id(
     target_identities: list[VerifiedAdministrativeIdentity | None],
     idempotency_key: UUID,
     now: datetime,
+    payload_digest: bytes | None = None,
 ) -> PlatformSecurityCase:
     # Shared implementation so the cryptographic challenge and stored ID agree.
-    digest = _digest(operation, target_specs)
+    digest = payload_digest or _digest(operation, target_specs)
     if identity.challenge_case_id != case_id or identity.payload_digest != digest:
         raise AdministrativeAuthenticationUnavailable(
             "Trusted administrative identity is unavailable"
@@ -264,7 +272,41 @@ def _record_request_with_case_id(
     # controlled helper by temporarily calling the equivalent implementation.
     _set_deadlines(session)
     _governance(session)
-    _compatibility(session)
+    if operation == "activate_protocol":
+        from backend.app.protocol_activation import (
+            REQUIRED_CAPABILITY,
+            REQUIRED_PROTOCOL_VERSION,
+            REQUIRED_SCHEMA_REVISION,
+        )
+
+        migration_revision = session.execute(
+            text("SELECT version_num FROM alembic_version")
+        ).scalar_one_or_none()
+        protocol = session.execute(
+            text(
+                "SELECT protocol_version, schema_capability, state "
+                "FROM security_protocol_state WHERE singleton_id = 1"
+            )
+        ).one_or_none()
+        now = session.execute(text("SELECT clock_timestamp()")).scalar_one()
+        if protocol is not None and protocol[2] == "active":
+            raise SecurityAdministrationError("protocol_already_active")
+        if (
+            identity.authenticated_at > now
+            or identity.valid_until is None
+            or identity.valid_until <= now
+        ):
+            raise SecurityAdministrationError("activation_authentication_expired")
+        if (
+            migration_revision != REQUIRED_SCHEMA_REVISION
+            or protocol is None
+            or protocol[0] != REQUIRED_PROTOCOL_VERSION
+            or protocol[1] != REQUIRED_CAPABILITY
+            or protocol[2] != "prepared"
+        ):
+            raise SecurityAdministrationError("protocol_activation_unavailable")
+    else:
+        _compatibility(session)
     active_operator_ids = set(
         session.exec(
             select(PlatformSecurityOperator.user_id).where(
@@ -325,6 +367,15 @@ def _record_request_with_case_id(
         or current.generation != int(target_specs[0]["generation"])
     ):
         raise SecurityAdministrationError("target_operator_changed")
+    if operation == "activate_protocol" and (
+        identity.user_id != target_id
+        or current is None
+        or current.id != identity.operator_episode_id
+        or current.generation != identity.operator_generation
+        or UUID(str(target_specs[0].get("operator_episode_id"))) != current.id
+        or int(target_specs[0].get("generation", 0)) != current.generation
+    ):
+        raise SecurityAdministrationError("activation_requester_stale")
     prior = session.exec(
         select(PlatformSecurityCase).where(
             PlatformSecurityCase.requester_user_id == identity.user_id,
@@ -340,6 +391,24 @@ def _record_request_with_case_id(
         ):
             return prior
         raise SecurityAdministrationError("idempotency_conflict")
+    if operation == "activate_protocol":
+        pending = session.exec(
+            select(PlatformSecurityCase.id)
+            .where(
+                PlatformSecurityCase.operation_type == "activate_protocol",
+                PlatformSecurityCase.state == "pending",
+            )
+            .limit(1)
+        ).first()
+        if pending is not None:
+            raise SecurityAdministrationError("protocol_activation_pending")
+        now = session.execute(text("SELECT clock_timestamp()")).scalar_one()
+        if (
+            identity.authenticated_at > now
+            or identity.valid_until is None
+            or identity.valid_until <= now
+        ):
+            raise SecurityAdministrationError("activation_authentication_expired")
     if operation == "provision_operator":
         pending_for_target = session.exec(
             select(PlatformSecurityCase.id)
@@ -366,6 +435,12 @@ def _record_request_with_case_id(
         requester_verification_event_id=identity.verification_event_id,
         requester_assurance=identity.assurance,
         requester_payload_digest=digest,
+        requester_authenticated_at=identity.authenticated_at
+        if operation == "activate_protocol"
+        else None,
+        requester_authentication_expires_at=identity.valid_until
+        if operation == "activate_protocol"
+        else None,
         requester_operator_episode_id=requester_operator.id,
         requester_operator_generation=requester_operator.generation,
         idempotency_key=idempotency_key,
@@ -396,16 +471,31 @@ def _record_request_with_case_id(
     audit_event = (
         PlatformAuditType.OPERATOR_PROVISION_REQUESTED
         if operation == "provision_operator"
-        else PlatformAuditType.OPERATOR_REVOCATION_REQUESTED
+        else (
+            PlatformAuditType.PROTOCOL_ACTIVATION_REQUESTED
+            if operation == "activate_protocol"
+            else PlatformAuditType.OPERATOR_REVOCATION_REQUESTED
+        )
     )
     metadata: dict[str, object] = {"operation_type": operation, "target_user_id": target_id}
-    metadata[
-        "expected_auth_version" if operation == "provision_operator" else "expected_generation"
-    ] = (
-        requester_account[target_id].auth_version
-        if operation == "provision_operator"
-        else int(target_specs[0]["generation"])
-    )
+    if operation == "activate_protocol":
+        from backend.app.protocol_activation import (
+            REQUIRED_PROTOCOL_VERSION,
+            REQUIRED_SCHEMA_REVISION,
+        )
+
+        metadata.update(
+            protocol_version=REQUIRED_PROTOCOL_VERSION,
+            schema_revision=REQUIRED_SCHEMA_REVISION,
+        )
+    else:
+        metadata[
+            "expected_auth_version" if operation == "provision_operator" else "expected_generation"
+        ] = (
+            requester_account[target_id].auth_version
+            if operation == "provision_operator"
+            else int(target_specs[0]["generation"])
+        )
     append_platform_security_event(
         session,
         event_type=audit_event,
@@ -603,9 +693,65 @@ def request_operator_revocation(
     )
 
 
+def request_protocol_activation(session: Session, *, idempotency_key: UUID) -> PlatformSecurityCase:
+    """Open the dual-operator case for one monotonic protocol activation."""
+    from backend.app.protocol_activation import (
+        REQUIRED_CAPABILITY,
+        REQUIRED_PROTOCOL_VERSION,
+        REQUIRED_SCHEMA_REVISION,
+    )
+
+    case_id = uuid4()
+    payload = [
+        {
+            "singleton_id": 1,
+            "protocol_version": REQUIRED_PROTOCOL_VERSION,
+            "schema_capability": REQUIRED_CAPABILITY,
+            "schema_revision": REQUIRED_SCHEMA_REVISION,
+        }
+    ]
+    digest = _digest("activate_protocol", payload)
+    identity = authenticate_host_operator(challenge_case_id=case_id, payload_digest=digest)
+    if identity.valid_until is None:
+        raise AdministrativeAuthenticationUnavailable(
+            "Activation authentication must include an expiry"
+        )
+    with preflight_session(session) as preview:
+        auth_version = preview.exec(
+            select(User.auth_version).where(User.id == identity.user_id)
+        ).one_or_none()
+    if auth_version is None:
+        raise SecurityAdministrationError("account_unavailable")
+    target_specs = [
+        {
+            "user_id": str(identity.user_id),
+            "expected_auth_version": auth_version,
+            "operator_episode_id": str(identity.operator_episode_id),
+            "generation": identity.operator_generation,
+        }
+    ]
+    return _record_request_with_case_id(
+        session,
+        case_id=case_id,
+        operation="activate_protocol",
+        identity=identity,
+        target_specs=target_specs,
+        target_identities=[None],
+        idempotency_key=idempotency_key,
+        now=datetime.now(UTC),
+        payload_digest=digest,
+    )
+
+
 def approve_and_execute_case(
-    session: Session, *, case_id: UUID, decision: str, now: datetime | None = None
+    session: Session,
+    *,
+    case_id: UUID,
+    decision: str,
+    now: datetime | None = None,
+    _activation_input=None,
 ) -> PlatformSecurityCase:
+    caller_transaction_open = session.in_transaction()
     with preflight_session(session) as preview:
         snapshot = preview.exec(
             select(
@@ -614,17 +760,67 @@ def approve_and_execute_case(
                 PlatformSecurityCase.requester_user_id,
                 PlatformSecurityCase.requester_operator_episode_id,
                 PlatformSecurityCase.requester_operator_generation,
+                PlatformSecurityCase.state,
             ).where(PlatformSecurityCase.id == case_id)
         ).first()
     if snapshot is None:
         raise SecurityAdministrationError("case_unavailable")
-    identity = authenticate_host_operator(
-        challenge_case_id=case_id,
-        payload_digest=snapshot[0],
-        bootstrap_custodian=snapshot[1] == "bootstrap",
-    )
     if decision not in {"approve", "reject"}:
         raise SecurityAdministrationError("invalid_decision")
+    if snapshot[1] == "activate_protocol" and snapshot[5] != "pending":
+        raise SecurityAdministrationError("case_not_pending")
+    if _activation_input is not None:
+        from backend.app.admin_auth import _PRODUCTION_PROOF
+
+        identity = _activation_input.approver
+        if (
+            snapshot[1] != "activate_protocol"
+            or decision != "approve"
+            or _activation_input.case_id != case_id
+            or _activation_input.decision != decision
+            or identity._proof is not _PRODUCTION_PROOF
+            or identity.challenge_case_id != case_id
+            or identity.payload_digest != snapshot[0]
+        ):
+            raise AdministrativeAuthenticationUnavailable(
+                "Trusted activation execution input is unavailable"
+            )
+        activation_attestation = _activation_input.readiness
+    else:
+        identity = authenticate_host_operator(
+            challenge_case_id=case_id,
+            payload_digest=snapshot[0],
+            bootstrap_custodian=snapshot[1] == "bootstrap",
+        )
+        activation_attestation = None
+    if snapshot[1] == "activate_protocol" and decision == "approve":
+        if _activation_input is None:
+            if caller_transaction_open:
+                raise SecurityAdministrationError("activation_requires_unowned_caller_transaction")
+        if identity.valid_until is None:
+            raise AdministrativeAuthenticationUnavailable(
+                "Activation authentication must include an expiry"
+            )
+        if _activation_input is None:
+            from backend.app import protocol_activation_execution
+            from backend.app.protocol_activation import capture_activation_attestation
+            from backend.app.protocol_activation_execution import ActivationExecutionInput
+
+            activation_attestation = capture_activation_attestation(case_id)
+            # The initial caller owns only the read-only preflight transaction.
+            # End it before crossing to the separately authenticated executor.
+            session.rollback()
+            request = ActivationExecutionInput(
+                case_id=case_id,
+                decision=decision,
+                approver=identity,
+                readiness=activation_attestation,
+            )
+            protocol_activation_execution._activation_execution.execute(request)
+            completed = session.get(PlatformSecurityCase, case_id)
+            if completed is None:
+                raise SecurityAdministrationError("case_unavailable")
+            return completed
     _set_deadlines(session)
     _governance(session)
     capability = session.execute(
@@ -661,7 +857,7 @@ def approve_and_execute_case(
         *(target.target_user_id for target in target_rows),
     }
     current_operator_user_ids: set[UUID] = set()
-    if snapshot[1] in {"provision_operator", "revoke_operator"}:
+    if snapshot[1] in {"provision_operator", "revoke_operator", "activate_protocol"}:
         # Provision execution must revalidate human uniqueness against the
         # complete active operator set while governance serialization is held.
         current_operator_user_ids = set(
@@ -672,7 +868,20 @@ def approve_and_execute_case(
             ).all()
         )
         account_ids.update(current_operator_user_ids)
-    accounts = _accounts(session, account_ids)
+    current_custodian_user_ids: set[UUID] = set()
+    if snapshot[1] == "activate_protocol":
+        current_custodian_user_ids = set(
+            session.exec(
+                select(EmergencyCustodian.user_id).where(EmergencyCustodian.state == "active")
+            ).all()
+        )
+        account_ids.update(current_custodian_user_ids)
+    if snapshot[1] == "activate_protocol":
+        session.execute(
+            text("SELECT id FROM lock_activation_accounts(:user_ids)"),
+            {"user_ids": sorted(account_ids, key=str)},
+        ).all()
+    accounts = _accounts(session, account_ids, lock=snapshot[1] != "activate_protocol")
     requester_operator = None
     approver_operator = None
     operator_user_ids = {
@@ -689,18 +898,39 @@ def approve_and_execute_case(
         )
         .order_by(PlatformSecurityOperator.user_id, PlatformSecurityOperator.id)
     )
-    current_operator_rows = session.exec(
-        operator_statement.with_for_update(
+    operator_capability = session.execute(
+        text("SELECT schema_capability FROM security_protocol_state WHERE singleton_id = 1")
+    ).scalar_one_or_none()
+    if operator_capability not in {
+        "account_security_v1",
+        "account_security_v2",
+        "account_security_v3",
+        "account_security_v4",
+    }:
+        raise SecurityAdministrationError("security_schema_unavailable")
+    operator_query = operator_statement
+    if operator_capability == "account_security_v4":
+        operator_query = operator_query.options(undefer(PlatformSecurityOperator.suspended_at))
+    current_operator_query = operator_query.execution_options(populate_existing=True)
+    if snapshot[1] != "activate_protocol":
+        current_operator_query = current_operator_query.with_for_update(
             read=snapshot[1] != "revoke_operator"
-        ).execution_options(populate_existing=True)
-    ).all()
+        )
+    current_operator_rows = session.exec(current_operator_query).all()
+    current_custodian_rows = []
+    if snapshot[1] == "activate_protocol":
+        current_custodian_rows = session.exec(
+            select(EmergencyCustodian)
+            .where(EmergencyCustodian.state == "active")
+            .order_by(EmergencyCustodian.user_id, EmergencyCustodian.id)
+            .execution_options(populate_existing=True)
+        ).all()
     if snapshot[1] != "bootstrap":
         requester_operator = next(
             (
                 row
                 for row in current_operator_rows
-                if row.id == snapshot[3]
-                and row.generation == snapshot[4]
+                if row.id == snapshot[3] and row.generation == snapshot[4]
             ),
             None,
         )
@@ -745,6 +975,16 @@ def approve_and_execute_case(
         session.add(case)
         _append_terminal_event(session, case, PlatformAuditType.CASE_EXPIRED, "expired")
         return case
+    if snapshot[1] == "activate_protocol" and (
+        case.requester_authenticated_at is None
+        or case.requester_authentication_expires_at is None
+        or case.requester_authenticated_at > decision_time
+        or case.requester_authentication_expires_at <= decision_time
+        or identity.authenticated_at > decision_time
+        or identity.valid_until is None
+        or identity.valid_until <= decision_time
+    ):
+        raise SecurityAdministrationError("activation_authentication_expired")
     if case.requester_payload_digest != snapshot[0]:
         raise SecurityAdministrationError("case_changed")
     if (
@@ -797,6 +1037,9 @@ def approve_and_execute_case(
         decision=decision,
         payload_digest=case.requester_payload_digest,
         authenticated_at=identity.authenticated_at,
+        authentication_expires_at=identity.valid_until
+        if snapshot[1] == "activate_protocol"
+        else None,
         created_at=decision_time,
     )
     capability = session.execute(
@@ -817,6 +1060,8 @@ def approve_and_execute_case(
         "authenticated_at": approval.authenticated_at,
         "created_at": approval.created_at,
     }
+    if snapshot[1] == "activate_protocol":
+        approval_values["authentication_expires_at"] = approval.authentication_expires_at
     if capability == "account_security_v4":
         approval_values["custodian_id"] = approval.custodian_id
         approval_values["custodian_generation"] = approval.custodian_generation
@@ -836,12 +1081,29 @@ def approve_and_execute_case(
     )
     if decision == "approve":
         _execute_approved_case(
-            session, case, target_rows, accounts, decision_time, current_operator_rows
+            session,
+            case,
+            target_rows,
+            accounts,
+            decision_time,
+            current_operator_rows,
+            activation_attestation=activation_attestation,
+            current_custodian_rows=current_custodian_rows,
         )
     return case
 
 
-def _execute_approved_case(session, case, targets, accounts, now, current_operator_rows):
+def _execute_approved_case(
+    session,
+    case,
+    targets,
+    accounts,
+    now,
+    current_operator_rows,
+    *,
+    activation_attestation=None,
+    current_custodian_rows=(),
+):
     if case.operation_type in {"bootstrap", "provision_operator"}:
         for target in targets:
             current = next(
@@ -942,6 +1204,137 @@ def _execute_approved_case(session, case, targets, accounts, now, current_operat
             episode,
             now,
         )
+    elif case.operation_type == "activate_protocol":
+        from backend.app.protocol_activation import (
+            REQUIRED_CAPABILITY,
+            REQUIRED_PROTOCOL_VERSION,
+            REQUIRED_SCHEMA_REVISION,
+            validate_activation_attestation,
+        )
+
+        if activation_attestation is None:
+            raise SecurityAdministrationError("activation_readiness_unavailable")
+        protocol = session.execute(
+            text(
+                "SELECT protocol_version, schema_capability, state, activation_case_id, "
+                "activation_attestation_id "
+                "FROM security_protocol_state WHERE singleton_id = 1 FOR UPDATE"
+            )
+        ).one_or_none()
+        revision = session.execute(
+            text("SELECT version_num FROM alembic_version")
+        ).scalar_one_or_none()
+        if (
+            protocol is None
+            or protocol[0] != REQUIRED_PROTOCOL_VERSION
+            or protocol[1] != REQUIRED_CAPABILITY
+            or protocol[2] != "prepared"
+            or protocol[3] is not None
+            or protocol[4] is not None
+            or revision != REQUIRED_SCHEMA_REVISION
+        ):
+            raise SecurityAdministrationError("protocol_activation_unavailable")
+        approval = session.exec(
+            select(PlatformSecurityApproval)
+            .where(PlatformSecurityApproval.case_id == case.id)
+            .execution_options(populate_existing=True)
+        ).one()
+        requester = next(
+            (
+                row
+                for row in current_operator_rows
+                if row.id == case.requester_operator_episode_id
+                and row.generation == case.requester_operator_generation
+                and row.user_id == case.requester_user_id
+            ),
+            None,
+        )
+        approver = next(
+            (
+                row
+                for row in current_operator_rows
+                if row.id == approval.operator_episode_id
+                and row.generation == approval.operator_generation
+                and row.user_id == approval.approver_user_id
+            ),
+            None,
+        )
+        eligible_operator_humans = {
+            row.human_subject_id
+            for row in current_operator_rows
+            if row.suspended_at is None and _eligible(accounts[row.user_id])
+        }
+        eligible_custodian_rows = [
+            row for row in current_custodian_rows if _eligible(accounts[row.user_id])
+        ]
+        eligible_custodian_humans = {row.human_subject_id for row in eligible_custodian_rows}
+        if (
+            requester is None
+            or approver is None
+            or requester.suspended_at is not None
+            or approver.suspended_at is not None
+            or not _eligible(accounts[requester.user_id])
+            or not _eligible(accounts[approver.user_id])
+            or len(eligible_operator_humans) < 2
+            or len(eligible_custodian_humans) < 3
+            or eligible_operator_humans & eligible_custodian_humans
+            or {row.user_id for row in current_operator_rows}
+            & {row.user_id for row in current_custodian_rows}
+        ):
+            raise SecurityAdministrationError("activation_authority_readiness_unavailable")
+        validate_activation_attestation(
+            activation_attestation,
+            case_id=case.id,
+            deployment_id=activation_attestation.context.deployment_id,
+            decision_time=now,
+        )
+        session.flush()
+        append_platform_security_event(
+            session,
+            event_type=PlatformAuditType.PROTOCOL_ACTIVATED,
+            actor_kind="operator",
+            actor_user_id=case.requester_user_id,
+            actor_operator_episode_id=requester.id,
+            actor_operator_generation=requester.generation,
+            actor_human_subject_id=requester.human_subject_id,
+            actor_provider_id=requester.provider_id,
+            actor_verification_event_id=case.requester_verification_event_id,
+            subject_user_id=case.requester_user_id,
+            project_id=None,
+            correlation_id=case.id,
+            case_id=case.id,
+            approver_user_id=approval.approver_user_id,
+            approver_operator_episode_id=approver.id,
+            approver_operator_generation=approver.generation,
+            approver_human_subject_id=approver.human_subject_id,
+            approver_provider_id=approver.provider_id,
+            approver_verification_event_id=approval.verification_event_id,
+            metadata={
+                "operation_type": "activate_protocol",
+                "target_user_id": case.requester_user_id,
+                "protocol_version": REQUIRED_PROTOCOL_VERSION,
+                "schema_revision": REQUIRED_SCHEMA_REVISION,
+                "deployment_id": activation_attestation.context.deployment_id,
+                "attestation_id": activation_attestation.attestation_id,
+                "attestor_id": activation_attestation.attestor_id,
+                "readiness_digest": activation_attestation.assertion_digest.hex(),
+            },
+        )
+        activated = session.execute(
+            text(
+                "UPDATE security_protocol_state SET state = 'active', "
+                "activation_case_id = :case_id, activation_attestation_id = :attestation_id, "
+                "updated_at = :updated_at "
+                "WHERE singleton_id = 1 AND state = 'prepared'"
+            ),
+            {
+                "case_id": case.id,
+                "attestation_id": activation_attestation.attestation_id,
+                "updated_at": now,
+            },
+        )
+        if activated.rowcount != 1:
+            raise SecurityAdministrationError("protocol_activation_unavailable")
     else:
         raise SecurityAdministrationError("unsupported_case_operation")
 
@@ -1068,9 +1461,7 @@ def get_case_status(session: Session, *, case_id: UUID) -> PlatformSecurityCase:
         ).one_or_none()
     if snapshot is None:
         raise SecurityAdministrationError("case_unavailable")
-    identity = authenticate_host_operator(
-        challenge_case_id=case_id, payload_digest=snapshot
-    )
+    identity = authenticate_host_operator(challenge_case_id=case_id, payload_digest=snapshot)
     _set_deadlines(session)
     _governance(session)
     account = _accounts(session, {identity.user_id})[identity.user_id]
@@ -1101,9 +1492,7 @@ def cancel_case(
     if snapshot is None:
         raise SecurityAdministrationError("case_unavailable")
     digest, requester_user_id = snapshot
-    identity = authenticate_host_operator(
-        challenge_case_id=case_id, payload_digest=digest
-    )
+    identity = authenticate_host_operator(challenge_case_id=case_id, payload_digest=digest)
     _set_deadlines(session)
     _governance(session)
     accounts = _accounts(session, {identity.user_id})

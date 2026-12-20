@@ -20,23 +20,32 @@ from backend.app.services import ServiceError
 def validate_security_compatibility() -> str:
     """Fail closed unless the database protocol row is supported by this binary."""
     with Session(engine) as session:
-        row = session.exec(
-            select(
-                SecurityProtocolState.singleton_id,
-                SecurityProtocolState.protocol_version,
-                SecurityProtocolState.schema_capability,
-                SecurityProtocolState.state,
-            ).where(SecurityProtocolState.singleton_id == 1)
-        ).first()
+        revision = session.exec(
+            text("SELECT version_num FROM alembic_version")
+        ).scalar_one_or_none()
+        columns = [
+            SecurityProtocolState.singleton_id,
+            SecurityProtocolState.protocol_version,
+            SecurityProtocolState.schema_capability,
+            SecurityProtocolState.state,
+        ]
+        if revision == "0014_protocol_activation":
+            columns.append(SecurityProtocolState.activation_case_id)
+            columns.append(SecurityProtocolState.activation_attestation_id)
+        row = session.exec(select(*columns).where(SecurityProtocolState.singleton_id == 1)).first()
         if row is None:
             raise RuntimeError("Database security protocol is unavailable or unsupported")
         if isinstance(row, tuple):
-            singleton_id, protocol_version, schema_capability, state = row
+            singleton_id, protocol_version, schema_capability, state = row[:4]
+            activation_case_id = row[4] if len(row) >= 5 else None
+            activation_attestation_id = row[5] if len(row) >= 6 else None
         else:
             singleton_id = row.singleton_id
             protocol_version = row.protocol_version
             schema_capability = row.schema_capability
             state = row.state
+            activation_case_id = getattr(row, "activation_case_id", None)
+            activation_attestation_id = getattr(row, "activation_attestation_id", None)
         if (
             singleton_id != 1
             or protocol_version != 1
@@ -48,8 +57,21 @@ def validate_security_compatibility() -> str:
                 "account_security_v4",
             }
             or state not in {"prepared", "active"}
+            or (
+                state == "active"
+                and (
+                    schema_capability != "account_security_v4"
+                    or activation_case_id is None
+                    or activation_attestation_id is None
+                )
+            )
         ):
             raise RuntimeError("Database security protocol is unavailable or unsupported")
+        if state == "active":
+            if revision != "0014_protocol_activation":
+                raise RuntimeError(
+                    "Active security protocol requires its supported schema revision"
+                )
         if schema_capability in {
             "account_security_v2",
             "account_security_v3",
