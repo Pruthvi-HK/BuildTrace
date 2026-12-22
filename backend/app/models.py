@@ -53,6 +53,45 @@ class ProjectRole(StrEnum):
     STUDENT = "student"
 
 
+class ProjectType(StrEnum):
+    ACADEMIC = "academic"
+    CORPORATE = "corporate"
+
+
+class OrganizationType(StrEnum):
+    ACADEMIC = "academic"
+    CORPORATE = "corporate"
+
+
+class OrganizationState(StrEnum):
+    ACTIVE = "active"
+    SUSPENDED = "suspended"
+    ARCHIVED = "archived"
+
+
+class OrganizationRole(StrEnum):
+    OWNER = "owner"
+    ADMIN = "admin"
+    MEMBER = "member"
+
+
+class OrganizationMembershipState(StrEnum):
+    ACTIVE = "active"
+    SUSPENDED = "suspended"
+    OFFBOARDED = "offboarded"
+
+
+class OrganizationAuditType(StrEnum):
+    CREATED = "organization.created"
+    LIFECYCLE_CHANGED = "organization.lifecycle_changed"
+    MEMBER_JOINED = "organization.member.joined"
+    MEMBER_ROLE_CHANGED = "organization.member.role_changed"
+    MEMBER_SUSPENDED = "organization.member.suspended"
+    MEMBER_RESTORED = "organization.member.restored"
+    MEMBER_OFFBOARDED = "organization.member.offboarded"
+    OWNER_TRANSFERRED = "organization.owner.transferred"
+
+
 class MilestoneStatus(StrEnum):
     PLANNED = "planned"
     IN_PROGRESS = "in_progress"
@@ -211,13 +250,265 @@ class User(SQLModel, table=True):
 
 class Project(SQLModel, table=True):
     __tablename__ = "projects"
+    __table_args__ = (
+        CheckConstraint(
+            "project_type IN ('academic', 'corporate')", name="ck_projects_valid_project_type"
+        ),
+        UniqueConstraint("id", "organization_id", name="uq_projects_id_organization_id"),
+        Index("ix_projects_organization_id", "organization_id"),
+    )
 
     id: UUID = Field(default_factory=uuid4, primary_key=True)
     name: str = Field(max_length=160, nullable=False)
     description: str = Field(default="", max_length=5000, nullable=False)
     created_by_user_id: UUID = Field(foreign_key="users.id", ondelete="RESTRICT", nullable=False)
+    organization_id: UUID | None = Field(
+        default=None,
+        foreign_key="organizations.id",
+        ondelete="RESTRICT",
+    )
+    project_type: ProjectType = Field(
+        default=ProjectType.ACADEMIC,
+        sa_column=Column(String(16), nullable=False, server_default=text("'academic'")),
+    )
     created_at: datetime = Field(default_factory=utc_now, nullable=False)
     archived_at: datetime | None = Field(default=None)
+
+
+class Organization(SQLModel, table=True):
+    __tablename__ = "organizations"
+    __table_args__ = (
+        CheckConstraint(
+            "organization_type IN ('academic', 'corporate')",
+            name="ck_organizations_valid_type",
+        ),
+        CheckConstraint(
+            "state IN ('active', 'suspended', 'archived')",
+            name="ck_organizations_valid_state",
+        ),
+        CheckConstraint(
+            "length(name) BETWEEN 1 AND 160 AND name = btrim(name)",
+            name="ck_organizations_name_trimmed_nonempty",
+        ),
+        CheckConstraint(
+            "created_at <= updated_at AND "
+            "((state = 'active' AND suspended_at IS NULL AND archived_at IS NULL) OR "
+            "(state = 'suspended' AND suspended_at IS NOT NULL AND archived_at IS NULL) OR "
+            "(state = 'archived' AND archived_at IS NOT NULL))",
+            name="ck_organizations_lifecycle_timestamps",
+        ),
+        Index("ix_organizations_state_created", "state", "created_at", "id"),
+    )
+
+    id: UUID = Field(default_factory=uuid4, primary_key=True)
+    organization_type: OrganizationType = Field(sa_column=Column(String(16), nullable=False))
+    name: str = Field(max_length=160, nullable=False)
+    state: OrganizationState = Field(
+        default=OrganizationState.ACTIVE,
+        sa_column=Column(String(16), nullable=False, server_default=text("'active'")),
+    )
+    created_at: datetime = Field(default_factory=utc_now, nullable=False)
+    updated_at: datetime = Field(default_factory=utc_now, nullable=False)
+    suspended_at: datetime | None = Field(default=None)
+    archived_at: datetime | None = Field(default=None)
+
+
+class OrganizationMembership(SQLModel, table=True):
+    """Persistent organization/user identity across membership episodes."""
+
+    __tablename__ = "organization_memberships"
+    __table_args__ = (
+        CheckConstraint("created_at <= updated_at", name="ck_organization_memberships_timestamps"),
+        CheckConstraint(
+            "authorization_generation > 0",
+            name="ck_organization_memberships_positive_generation",
+        ),
+        UniqueConstraint("organization_id", "user_id", name="uq_organization_memberships_org_user"),
+        UniqueConstraint(
+            "organization_id", "id", "user_id", name="uq_organization_memberships_identity_binding"
+        ),
+        Index("ix_organization_memberships_user", "user_id", "organization_id"),
+    )
+
+    id: UUID = Field(default_factory=uuid4, primary_key=True)
+    organization_id: UUID = Field(
+        foreign_key="organizations.id", ondelete="RESTRICT", nullable=False
+    )
+    user_id: UUID = Field(foreign_key="users.id", ondelete="RESTRICT", nullable=False)
+    authorization_generation: int = Field(
+        default=1,
+        sa_column=Column(BigInteger, nullable=False, server_default=text("1")),
+    )
+    created_at: datetime = Field(default_factory=utc_now, nullable=False)
+    updated_at: datetime = Field(default_factory=utc_now, nullable=False)
+
+
+class OrganizationMembershipEpisode(SQLModel, table=True):
+    __tablename__ = "organization_membership_episodes"
+    __table_args__ = (
+        CheckConstraint(
+            "role IN ('owner', 'admin', 'member')", name="ck_org_membership_episodes_valid_role"
+        ),
+        CheckConstraint(
+            "state IN ('active', 'suspended', 'offboarded')",
+            name="ck_org_membership_episodes_valid_state",
+        ),
+        CheckConstraint("generation > 0", name="ck_org_membership_episodes_positive_generation"),
+        CheckConstraint(
+            "created_at <= updated_at AND "
+            "((state = 'active' AND suspended_at IS NULL AND offboarded_at IS NULL) OR "
+            "(state = 'suspended' AND suspended_at IS NOT NULL AND offboarded_at IS NULL) OR "
+            "(state = 'offboarded' AND offboarded_at IS NOT NULL))",
+            name="ck_org_membership_episodes_lifecycle_timestamps",
+        ),
+        UniqueConstraint(
+            "membership_id", "generation", name="uq_org_membership_episode_generation"
+        ),
+        UniqueConstraint(
+            "organization_id",
+            "id",
+            "user_id",
+            "generation",
+            name="uq_org_membership_episode_provenance_binding",
+        ),
+        ForeignKeyConstraint(
+            ["organization_id", "membership_id", "user_id"],
+            [
+                "organization_memberships.organization_id",
+                "organization_memberships.id",
+                "organization_memberships.user_id",
+            ],
+            name="fk_org_membership_episode_identity",
+            ondelete="RESTRICT",
+        ),
+        Index(
+            "uq_org_membership_one_current_episode",
+            "membership_id",
+            unique=True,
+            postgresql_where=text("state IN ('active', 'suspended')"),
+        ),
+        Index(
+            "uq_org_one_current_owner",
+            "organization_id",
+            unique=True,
+            postgresql_where=text("role = 'owner' AND state IN ('active', 'suspended')"),
+        ),
+        Index(
+            "ix_org_membership_episode_user_generation",
+            "organization_id",
+            "user_id",
+            "generation",
+        ),
+    )
+
+    id: UUID = Field(default_factory=uuid4, primary_key=True)
+    organization_id: UUID = Field(nullable=False)
+    membership_id: UUID = Field(nullable=False)
+    user_id: UUID = Field(nullable=False)
+    generation: int = Field(sa_column=Column(BigInteger, nullable=False))
+    role: OrganizationRole = Field(sa_column=Column(String(16), nullable=False))
+    state: OrganizationMembershipState = Field(
+        default=OrganizationMembershipState.ACTIVE,
+        sa_column=Column(String(16), nullable=False, server_default=text("'active'")),
+    )
+    created_at: datetime = Field(default_factory=utc_now, nullable=False)
+    updated_at: datetime = Field(default_factory=utc_now, nullable=False)
+    suspended_at: datetime | None = Field(default=None)
+    offboarded_at: datetime | None = Field(default=None)
+
+
+class OrganizationAuditEvent(SQLModel, table=True):
+    __tablename__ = "organization_audit_events"
+    __table_args__ = (
+        CheckConstraint(
+            "event_type IN ('organization.created', 'organization.lifecycle_changed', "
+            "'organization.member.joined', 'organization.member.role_changed', "
+            "'organization.member.suspended', 'organization.member.restored', "
+            "'organization.member.offboarded', 'organization.owner.transferred')",
+            name="ck_organization_audit_events_valid_type",
+        ),
+        CheckConstraint(
+            "actor_kind IN ('member', 'system') AND "
+            "((actor_kind = 'system' AND actor_user_id IS NULL "
+            "AND actor_membership_episode_id IS NULL AND actor_generation IS NULL) OR "
+            "(actor_kind = 'member' AND actor_user_id IS NOT NULL "
+            "AND actor_membership_episode_id IS NOT NULL AND actor_generation > 0))",
+            name="ck_organization_audit_events_actor_binding",
+        ),
+        CheckConstraint(
+            "(target_user_id IS NULL AND target_membership_episode_id IS NULL "
+            "AND target_generation IS NULL) OR "
+            "(target_user_id IS NOT NULL AND target_membership_episode_id IS NOT NULL "
+            "AND target_generation > 0)",
+            name="ck_organization_audit_events_target_binding",
+        ),
+        CheckConstraint(
+            "jsonb_typeof(metadata) = 'object' AND octet_length(metadata::text) <= 4096 "
+            "AND metadata - ARRAY['organization_type', 'from_state', 'to_state', 'from_role', "
+            "'to_role', 'reason_code', 'old_generation', 'new_generation']::text[] = '{}'::jsonb",
+            name="ck_organization_audit_events_metadata_shape",
+        ),
+        ForeignKeyConstraint(
+            ["organization_id", "actor_membership_episode_id", "actor_user_id", "actor_generation"],
+            [
+                "organization_membership_episodes.organization_id",
+                "organization_membership_episodes.id",
+                "organization_membership_episodes.user_id",
+                "organization_membership_episodes.generation",
+            ],
+            name="fk_org_audit_actor_episode",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            [
+                "organization_id",
+                "target_membership_episode_id",
+                "target_user_id",
+                "target_generation",
+            ],
+            [
+                "organization_membership_episodes.organization_id",
+                "organization_membership_episodes.id",
+                "organization_membership_episodes.user_id",
+                "organization_membership_episodes.generation",
+            ],
+            name="fk_org_audit_target_episode",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["organization_id"],
+            ["organizations.id"],
+            name="fk_org_audit_organization",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["actor_user_id"], ["users.id"], name="fk_org_audit_actor_user", ondelete="RESTRICT"
+        ),
+        ForeignKeyConstraint(
+            ["target_user_id"], ["users.id"], name="fk_org_audit_target_user", ondelete="RESTRICT"
+        ),
+        Index("ix_organization_audit_events_org_time", "organization_id", "occurred_at", "id"),
+        Index("ix_organization_audit_events_actor_time", "actor_user_id", "occurred_at", "id"),
+    )
+
+    id: UUID = Field(default_factory=uuid4, primary_key=True)
+    organization_id: UUID = Field(
+        foreign_key="organizations.id", ondelete="RESTRICT", nullable=False
+    )
+    actor_kind: str = Field(max_length=16, nullable=False)
+    actor_user_id: UUID | None = Field(default=None)
+    actor_membership_episode_id: UUID | None = Field(default=None)
+    actor_generation: int | None = Field(default=None, sa_column=Column(BigInteger, nullable=True))
+    event_type: OrganizationAuditType = Field(sa_column=Column(String(64), nullable=False))
+    target_user_id: UUID | None = Field(default=None)
+    target_membership_episode_id: UUID | None = Field(default=None)
+    target_generation: int | None = Field(default=None, sa_column=Column(BigInteger, nullable=True))
+    correlation_id: UUID = Field(nullable=False)
+    occurred_at: datetime = Field(default_factory=utc_now, nullable=False)
+    event_metadata: dict[str, object] = Field(
+        default_factory=dict,
+        sa_column=Column("metadata", JSONB, nullable=False, server_default=text("'{}'::jsonb")),
+    )
 
 
 class Membership(SQLModel, table=True):

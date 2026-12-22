@@ -180,6 +180,34 @@ def _seed_operator_governance(engine, schema, provider, operator_ids, target_id)
             return
 
 
+def test_bootstrap_case_uses_database_time_when_application_clock_is_ahead(
+    test_engine, monkeypatch
+):
+    from test_stage5a_security_operators import _ThreadBoundHostAuthenticator
+
+    from backend.app import admin_auth, security_admin
+
+    class ApplicationClockAhead(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime.now(tz) + timedelta(seconds=25)
+
+    monkeypatch.setattr(security_admin, "datetime", ApplicationClockAhead)
+    operator_ids, target_id = (uuid4(), uuid4()), uuid4()
+    provider = _ThreadBoundHostAuthenticator(
+        {uid: (uuid4(), uuid4(), uuid4()) for uid in (*operator_ids, target_id)}
+    )
+    monkeypatch.setattr(admin_auth, "_host_authenticator", provider)
+    with _operator_lifecycle_schema(test_engine) as schema:
+        _seed_operator_governance(test_engine, schema, provider, operator_ids, target_id)
+        with _operator_connection(test_engine, schema) as connection:
+            rows = connection.execute(
+                text("SELECT created_at, resolved_at FROM platform_security_cases")
+            ).all()
+        assert len(rows) == 1
+        assert rows[0].resolved_at >= rows[0].created_at
+
+
 @pytest.mark.parametrize("transition", ["deactivation", "anonymization"])
 @pytest.mark.parametrize("ordering", ["operator_first", "lifecycle_first"])
 def test_lifecycle_transition_serializes_with_governed_operator_provisioning(

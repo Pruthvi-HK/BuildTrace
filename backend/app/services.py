@@ -35,6 +35,7 @@ from backend.app.models import (
     TaskStatus,
     User,
 )
+from backend.app.project_access import is_organization_project, organization_projects_supported
 from backend.app.schemas import (
     EvidenceFileRead,
     EvidenceReviewCreate,
@@ -174,6 +175,8 @@ def _lock_project(
     ).first()
     if project is None:
         raise NotFoundError("Project not found")
+    if is_organization_project(session, project):
+        raise NotFoundError("Project not found")
     extras = set(extra_account_ids or ())
     if task_id is not None:
         assigned_user_id = session.exec(
@@ -257,6 +260,8 @@ def _project_for_active_member(
         .with_for_update(read=True)
     ).first()
     if project is None:
+        raise NotFoundError("Project not found")
+    if is_organization_project(session, project):
         raise NotFoundError("Project not found")
     lock_accounts(session, {actor_id, *(extra_account_ids or set())})
     actor = _account_authz(session, actor_id)
@@ -585,14 +590,14 @@ def list_projects_for_user(session: Session, user_id: UUID) -> list[Project]:
         lock_ms=settings.evidence_db_lock_timeout_ms,
         statement_ms=settings.evidence_db_statement_timeout_ms,
     )
-    candidate_ids = list(
-        session.exec(
-            select(Project.id)
-            .join(Membership, Membership.project_id == Project.id)
-            .where(Membership.user_id == user_id, Membership.left_at.is_(None))
-            .order_by(Project.id)
-        ).all()
+    candidate_statement = (
+        select(Project.id)
+        .join(Membership, Membership.project_id == Project.id)
+        .where(Membership.user_id == user_id, Membership.left_at.is_(None))
     )
+    if organization_projects_supported(session):
+        candidate_statement = candidate_statement.where(Project.organization_id.is_(None))
+    candidate_ids = list(session.exec(candidate_statement.order_by(Project.id)).all())
     projects: dict[UUID, Project] = {}
     for project_id in sorted(set(candidate_ids), key=str):
         project = session.exec(
@@ -602,6 +607,8 @@ def list_projects_for_user(session: Session, user_id: UUID) -> list[Project]:
             .with_for_update(read=True)
         ).first()
         if project is not None:
+            if is_organization_project(session, project):
+                continue
             projects[project_id] = project
     actor = _account_authz(session, user_id)
     memberships = (
@@ -647,9 +654,14 @@ def list_active_project_members(session: Session, project_id: UUID, actor_id: UU
         statement_ms=settings.evidence_db_statement_timeout_ms,
     )
     project = session.exec(
-        select(Project).where(Project.id == project_id).with_for_update(read=True)
+        select(Project)
+        .where(Project.id == project_id)
+        .execution_options(populate_existing=True)
+        .with_for_update(read=True)
     ).first()
     if project is None:
+        raise NotFoundError("Project not found")
+    if is_organization_project(session, project):
         raise NotFoundError("Project not found")
     user_ids = list(
         session.exec(
@@ -1402,6 +1414,8 @@ def _review_read_scope(
         .with_for_update(read=True)
     ).first()
     if project is None:
+        raise NotFoundError("Project not found")
+    if is_organization_project(session, project):
         raise NotFoundError("Project not found")
     account = _account_authz(session, actor_id)
     membership = session.exec(

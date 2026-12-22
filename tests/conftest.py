@@ -218,13 +218,16 @@ def _truncate_test_data(test_engine):
                 "trg_emergency_designation_no_truncate",
             ),
             ("project_security_events", "trg_project_security_events_no_truncate"),
+            ("organization_audit_events", "trg_organization_audit_no_truncate"),
         )
         for table, trigger in guarded_triggers:
             connection.execute(text(f'ALTER TABLE "{table}" DISABLE TRIGGER "{trigger}"'))
         try:
             connection.execute(
                 text(
-                    "TRUNCATE TABLE protocol_activation_attestations, projects, "
+                    "TRUNCATE TABLE protocol_activation_attestations, "
+                    "organization_audit_events, organization_membership_episodes, "
+                    "organization_memberships, organizations, projects, "
                     "users, memberships, "
                     "account_lifecycle_operations, "
                     "email_identity_generations, security_rate_limit_buckets, "

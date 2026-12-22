@@ -35,6 +35,7 @@ from backend.app.models import (
     ProjectSecurityEvent,
     User,
 )
+from backend.app.project_access import is_organization_project
 from backend.app.security_audit import PlatformAuditType, append_platform_security_event
 from backend.app.services import ConflictError, ForbiddenError, NotFoundError, _atomic
 from backend.app.transaction_preflight import preflight_session
@@ -190,6 +191,8 @@ def _lock_project(session: Session, project_id: UUID) -> Project:
         .execution_options(populate_existing=True)
     ).first()
     if project is None:
+        raise NotFoundError("Project not found")
+    if is_organization_project(session, project):
         raise NotFoundError("Project not found")
     return project
 

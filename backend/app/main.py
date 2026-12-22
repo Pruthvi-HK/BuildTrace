@@ -16,6 +16,8 @@ from backend.app.models import SecurityProtocolState
 from backend.app.routes import router
 from backend.app.services import ServiceError
 
+SUPPORTED_DATABASE_REVISIONS = frozenset({"0015_organization_foundation"})
+
 
 def validate_security_compatibility() -> str:
     """Fail closed unless the database protocol row is supported by this binary."""
@@ -29,7 +31,7 @@ def validate_security_compatibility() -> str:
             SecurityProtocolState.schema_capability,
             SecurityProtocolState.state,
         ]
-        if revision == "0014_protocol_activation":
+        if revision in SUPPORTED_DATABASE_REVISIONS:
             columns.append(SecurityProtocolState.activation_case_id)
             columns.append(SecurityProtocolState.activation_attestation_id)
         row = session.exec(select(*columns).where(SecurityProtocolState.singleton_id == 1)).first()
@@ -67,11 +69,11 @@ def validate_security_compatibility() -> str:
             )
         ):
             raise RuntimeError("Database security protocol is unavailable or unsupported")
-        if state == "active":
-            if revision != "0014_protocol_activation":
-                raise RuntimeError(
-                    "Active security protocol requires its supported schema revision"
-                )
+        if (
+            schema_capability == "account_security_v4"
+            and revision not in SUPPORTED_DATABASE_REVISIONS
+        ):
+            raise RuntimeError("Database security protocol is unavailable or unsupported")
         if schema_capability in {
             "account_security_v2",
             "account_security_v3",

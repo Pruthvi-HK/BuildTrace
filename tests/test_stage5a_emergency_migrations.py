@@ -440,7 +440,7 @@ def test_emergency_security_upgrade_is_additive_and_keeps_protocol_prepared(test
         _upgrade(connection, "0012_account_lifecycle")
         _upgrade(connection)
         command.check(_config(connection))
-        assert _revision(connection) == "0014_protocol_activation"
+        assert _revision(connection) == "0015_organization_foundation"
         assert connection.execute(
             text(
                 "SELECT schema_capability, state FROM security_protocol_state WHERE singleton_id=1"
@@ -794,7 +794,9 @@ def test_emergency_migration_serializes_with_table_writer(test_engine, direction
                 writer.commit()
 
             expected = (
-                "0014_protocol_activation" if direction == "upgrade" else "0012_account_lifecycle"
+                "0015_organization_foundation"
+                if direction == "upgrade"
+                else "0012_account_lifecycle"
             )
             assert _revision(migration) == expected
             assert migration.execute(
@@ -872,7 +874,7 @@ def test_downgrade_waits_for_and_refuses_committed_emergency_bootstrap_history(t
             migration.close()
 
         with schema_engine.connect() as verify:
-            assert _revision(verify) == "0014_protocol_activation"
+            assert _revision(verify) == "0015_organization_foundation"
             assert verify.execute(
                 text(
                     "SELECT schema_capability,state FROM security_protocol_state "
@@ -1351,7 +1353,7 @@ def test_custodian_bootstrap_service_serializes_with_actual_downgrade(
 
         with schema_engine.connect() as verify:
             if order == "service_first":
-                assert _revision(verify) == "0014_protocol_activation"
+                assert _revision(verify) == "0015_organization_foundation"
                 assert (
                     verify.execute(
                         text(
@@ -1520,7 +1522,17 @@ def test_custodian_change_service_serializes_with_actual_downgrade(
                     return ("ok", result.id)
                 except Exception as exc:
                     worker.rollback()
-                    return ("error", type(exc).__name__, getattr(exc, "code", None))
+                    original = getattr(exc, "orig", exc)
+                    diagnostics = getattr(original, "diag", None)
+                    return (
+                        "error",
+                        type(exc).__name__,
+                        getattr(original, "sqlstate", None),
+                        getattr(diagnostics, "message_primary", str(original)),
+                        getattr(diagnostics, "message_detail", None),
+                        tuple(worker_pid),
+                        migration_pid,
+                    )
 
         def run_downgrade():
             try:
@@ -1601,7 +1613,7 @@ def test_custodian_change_service_serializes_with_actual_downgrade(
             migration.close()
 
         with engine.connect() as verify:
-            assert _revision(verify) == "0014_protocol_activation"
+            assert _revision(verify) == "0015_organization_foundation"
             assert (
                 verify.execute(
                     text(
@@ -1778,7 +1790,11 @@ def test_emergency_transfer_service_serializes_with_actual_downgrade(
 
         def run_service():
             with DbSession(service) as worker:
-                worker_pid.append(worker.execute(text("SELECT pg_backend_pid()")).scalar_one())
+                # The raw Connection PID was captured and committed before this
+                # Session. Querying it here would start an externally owned root
+                # transaction before Session ownership and retain preflight
+                # relation locks past savepoint rollback.
+                worker_pid.append(service_pid)
                 worker_pid_ready.set()
                 try:
                     if operation == "request":
@@ -1801,11 +1817,25 @@ def test_emergency_transfer_service_serializes_with_actual_downgrade(
                     return ("ok", result.id, result.state)
                 except Exception as exc:
                     worker.rollback()
-                    return ("error", type(exc).__name__, getattr(exc, "code", None))
+                    original = getattr(exc, "orig", exc)
+                    diagnostics = getattr(original, "diag", None)
+                    return (
+                        "error",
+                        type(exc).__name__,
+                        getattr(original, "sqlstate", None),
+                        getattr(diagnostics, "message_primary", str(original)),
+                        getattr(diagnostics, "message_detail", None),
+                        tuple(worker_pid),
+                        migration_pid,
+                    )
 
         def run_downgrade():
             try:
-                _downgrade(migration)
+                # This race covers the Phase 3 organization migration only.
+                # Emergency-history refusal below 0014 is covered separately;
+                # cascading through 0013 here would add a second lock protocol
+                # unrelated to removal of the organization foundation.
+                _downgrade(migration, "0014_protocol_activation")
                 return "downgraded"
             except RuntimeError as exc:
                 migration.rollback()
@@ -1826,11 +1856,8 @@ def test_emergency_transfer_service_serializes_with_actual_downgrade(
                 release_service.set()
                 service_result = sf.result(timeout=12)
                 downgrade_result = mf.result(timeout=15)
+                assert downgrade_result == "downgraded"
                 assert service_result[0] == "ok", service_result
-                assert (
-                    "Refusing downgrade: meaningful emergency security history exists"
-                    in downgrade_result
-                )
             else:
                 event.listen(migration, "after_cursor_execute", migration_lock_boundary)
                 mf = executor.submit(run_downgrade)
@@ -1856,12 +1883,10 @@ def test_emergency_transfer_service_serializes_with_actual_downgrade(
                 assert blocked_relations
                 release_migration.set()
                 downgrade_result = mf.result(timeout=15)
-                assert (
-                    "Refusing downgrade: meaningful emergency security history exists"
-                    in downgrade_result
-                )
+                assert downgrade_result == "downgraded"
                 service_result = sf.result(timeout=12)
-                assert service_result[0] == "ok", service_result
+                assert service_result[0] == "error", service_result
+                assert service_result[2] == "42703", service_result
         finally:
             release_service.set()
             release_migration.set()
@@ -1912,7 +1937,7 @@ def test_emergency_transfer_service_serializes_with_actual_downgrade(
                 text("SELECT state FROM project_emergency_successor_designations WHERE id=:id"),
                 {"id": designation_id},
             ).scalar_one()
-            if operation == "request":
+            if order == "service_first" and operation == "request":
                 assert service_result[2] == "pending"
                 assert designation_state == "accepted"
                 assert verify.execute(
@@ -1923,7 +1948,7 @@ def test_emergency_transfer_service_serializes_with_actual_downgrade(
                     text("SELECT left_at IS NULL FROM memberships WHERE id=:id"),
                     {"id": nominee_membership_id},
                 ).scalar_one()
-            else:
+            elif order == "service_first":
                 assert service_result[2] == "completed"
                 assert designation_state == "consumed"
                 assert verify.execute(
@@ -1944,19 +1969,40 @@ def test_emergency_transfer_service_serializes_with_actual_downgrade(
                     ).scalar_one()
                     == nominee_id
                 )
+            else:
+                assert designation_state == "accepted"
+                assert verify.execute(
+                    text("SELECT left_at IS NULL FROM memberships WHERE id=:id"),
+                    {"id": leader_membership_id},
+                ).scalar_one()
+                assert verify.execute(
+                    text("SELECT left_at IS NULL FROM memberships WHERE id=:id"),
+                    {"id": nominee_membership_id},
+                ).scalar_one()
                 assert (
                     verify.execute(
-                        text("SELECT count(*) FROM platform_security_approvals WHERE case_id=:id"),
-                        {"id": case_id},
-                    ).scalar_one()
-                    == 1
-                )
-                assert (
-                    verify.execute(
-                        text("SELECT assignee_user_id FROM tasks WHERE id=:id"), {"id": task_id}
+                        text("SELECT assignee_user_id FROM tasks WHERE id=:id"),
+                        {"id": task_id},
                     ).scalar_one()
                     == nominee_id
                 )
+                if operation == "execution":
+                    assert verify.execute(
+                        text("SELECT state FROM platform_security_cases WHERE id=:id"),
+                        {"id": case_id},
+                    ).scalar_one() == "pending"
+                    assert verify.execute(
+                        text("SELECT count(*) FROM platform_security_approvals WHERE case_id=:id"),
+                        {"id": case_id},
+                    ).scalar_one() == 0
+                else:
+                    assert verify.execute(
+                        text(
+                            "SELECT count(*) FROM emergency_operation_snapshots "
+                            "WHERE operation_type='emergency_transfer' AND project_id=:id"
+                        ),
+                        {"id": project_id},
+                    ).scalar_one() == 0
             verify.commit()
         engine.dispose()
 
@@ -2066,7 +2112,7 @@ def test_downgrade_serializes_with_emergency_hold_service(test_engine, monkeypat
                     migration_result
                 )
                 expected_revision, expected_capability = (
-                    "0014_protocol_activation",
+                    "0015_organization_foundation",
                     "account_security_v4",
                 )
                 expected_holds = 1
@@ -2207,7 +2253,7 @@ def test_emergency_downgrade_refuses_meaningful_history_and_preserves_v4(test_en
         with pytest.raises(RuntimeError, match="meaningful emergency security history"):
             _downgrade(connection)
         connection.rollback()
-        assert _revision(connection) == "0014_protocol_activation"
+        assert _revision(connection) == "0015_organization_foundation"
         assert (
             connection.execute(
                 text("SELECT schema_capability FROM security_protocol_state WHERE singleton_id=1")

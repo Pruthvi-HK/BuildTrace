@@ -222,7 +222,6 @@ def _operator_for_identity(
 def request_operator_provision(
     session: Session, *, target_user_id: UUID, idempotency_key: UUID, now: datetime | None = None
 ) -> PlatformSecurityCase:
-    now = now or datetime.now(UTC)
     # Challenge binds the target, operation, case id, and idempotency nonce.
     case_id = uuid4()
     with preflight_session(session) as preview:
@@ -259,7 +258,7 @@ def _record_request_with_case_id(
     target_specs: list[dict[str, object]],
     target_identities: list[VerifiedAdministrativeIdentity | None],
     idempotency_key: UUID,
-    now: datetime,
+    now: datetime | None,
     payload_digest: bytes | None = None,
 ) -> PlatformSecurityCase:
     # Shared implementation so the cryptographic challenge and stored ID agree.
@@ -277,6 +276,7 @@ def _record_request_with_case_id(
             REQUIRED_CAPABILITY,
             REQUIRED_PROTOCOL_VERSION,
             REQUIRED_SCHEMA_REVISION,
+            SUPPORTED_SCHEMA_REVISIONS,
         )
 
         migration_revision = session.execute(
@@ -298,7 +298,7 @@ def _record_request_with_case_id(
         ):
             raise SecurityAdministrationError("activation_authentication_expired")
         if (
-            migration_revision != REQUIRED_SCHEMA_REVISION
+            migration_revision not in SUPPORTED_SCHEMA_REVISIONS
             or protocol is None
             or protocol[0] != REQUIRED_PROTOCOL_VERSION
             or protocol[1] != REQUIRED_CAPABILITY
@@ -376,6 +376,11 @@ def _record_request_with_case_id(
         or int(target_specs[0].get("generation", 0)) != current.generation
     ):
         raise SecurityAdministrationError("activation_requester_stale")
+    if now is None:
+        # Use PostgreSQL time only after governance, account and operator locks.
+        # Caller-clock timestamps captured before verification or lock waits
+        # can be newer than the database clock used to resolve this case.
+        now = session.execute(text("SELECT clock_timestamp()")).scalar_one()
     prior = session.exec(
         select(PlatformSecurityCase).where(
             PlatformSecurityCase.requester_user_id == identity.user_id,
@@ -529,7 +534,6 @@ def create_bootstrap_case(
     idempotency_key: UUID,
     now: datetime | None = None,
 ) -> PlatformSecurityCase:
-    now = now or datetime.now(UTC)
     case_id = uuid4()
     target_ids = sorted({first_target_user_id, second_target_user_id}, key=str)
     if len(target_ids) != 2:
@@ -570,6 +574,10 @@ def _bootstrap_request(session, case_id, identity, specs, target_identities, ide
     governance = _governance(session)
     _compatibility(session)
     accounts = _accounts(session, {identity.user_id, *(UUID(s["user_id"]) for s in specs)})
+    if now is None:
+        # External verification and lock acquisition precede insertion. Use
+        # authoritative PostgreSQL time at the final case-write boundary.
+        now = session.execute(text("SELECT clock_timestamp()")).scalar_one()
     if any(not _eligible(a) for a in accounts.values()):
         raise SecurityAdministrationError("account_ineligible")
     if any(
@@ -650,7 +658,6 @@ def _bootstrap_request(session, case_id, identity, specs, target_identities, ide
 def request_operator_revocation(
     session: Session, *, target_user_id: UUID, idempotency_key: UUID, now: datetime | None = None
 ) -> PlatformSecurityCase:
-    now = now or datetime.now(UTC)
     case_id = uuid4()
     # Target generation is included in the challenge after a safe read; it is
     # revalidated under governance/account/operator locks before persistence.
@@ -1209,6 +1216,7 @@ def _execute_approved_case(
             REQUIRED_CAPABILITY,
             REQUIRED_PROTOCOL_VERSION,
             REQUIRED_SCHEMA_REVISION,
+            SUPPORTED_SCHEMA_REVISIONS,
             validate_activation_attestation,
         )
 
@@ -1231,7 +1239,7 @@ def _execute_approved_case(
             or protocol[2] != "prepared"
             or protocol[3] is not None
             or protocol[4] is not None
-            or revision != REQUIRED_SCHEMA_REVISION
+            or revision not in SUPPORTED_SCHEMA_REVISIONS
         ):
             raise SecurityAdministrationError("protocol_activation_unavailable")
         approval = session.exec(

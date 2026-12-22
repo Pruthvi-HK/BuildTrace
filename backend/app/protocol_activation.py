@@ -18,6 +18,7 @@ from sqlalchemy import text
 from backend.app.admin_auth import AdministrativeAuthenticationUnavailable
 
 REQUIRED_SCHEMA_REVISION = "0014_protocol_activation"
+SUPPORTED_SCHEMA_REVISIONS = frozenset({"0015_organization_foundation"})
 REQUIRED_CAPABILITY = "account_security_v4"
 REQUIRED_PROTOCOL_VERSION = 1
 MAX_ATTESTATION_AGE = timedelta(seconds=300)

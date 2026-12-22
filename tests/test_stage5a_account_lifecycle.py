@@ -50,6 +50,14 @@ from backend.app.security import (
 )
 
 
+def _ordered_recovery_token_ids(count: int) -> list[UUID]:
+    """Return one collision-resistant, monotonically ordered UUID block."""
+    if count < 0 or count > 1 << 32:
+        raise ValueError("recovery-token fixture count is outside the ordered UUID block")
+    namespace = uuid4().int & ~((1 << 32) - 1)
+    return [UUID(int=namespace + index) for index in range(count)]
+
+
 def _seed_historical_recovery_backlog(session, user: User, count: int, processed_prefix: int = 0):
     """Build valid pre-transition token and encrypted-outbox history for cleanup tests.
 
@@ -66,13 +74,14 @@ def _seed_historical_recovery_backlog(session, user: User, count: int, processed
     created_at = datetime.now(UTC) - timedelta(days=2)
     tokens = []
     outboxes = []
-    for index in range(count):
+    token_ids = _ordered_recovery_token_ids(count)
+    for index, token_id in enumerate(token_ids):
         raw, digest = generate_token()
         issued_at = created_at + timedelta(seconds=index)
         token = AccountRecoveryToken(
-            # Ordered UUIDs make the already-processed prefix precede live work
-            # under the cleanup service's deterministic primary-key ordering.
-            id=UUID(int=(1 << 120) + index),
+            # IDs remain ordered inside this invocation but cannot overlap a
+            # different fixture invocation's independently owned backlog.
+            id=token_id,
             user_id=user.id,
             email_identity_id=identity.id,
             recipient_generation=identity.generation,
@@ -108,6 +117,68 @@ def _seed_historical_recovery_backlog(session, user: User, count: int, processed
         outbox.ciphertext = None
     session.commit()
     return tokens, outboxes
+
+
+def test_historical_recovery_backlog_fixture_uses_isolated_ordered_ids(session):
+    from backend.app.account_tokens import generate_token, token_expiry
+    from backend.app.email_delivery import encrypt_delivery
+    from backend.app.security_audit import AccountAuditType, append_account_security_event
+
+    existing_owner = _verified_user(session)
+    fixture_owner = _verified_user(session)
+    identity = get_or_create_email_identity(session, existing_owner.email)
+    raw, digest = generate_token()
+    issued_at = datetime.now(UTC) - timedelta(days=2)
+    existing_token = AccountRecoveryToken(
+        # This is the first ID in the legacy fixed range that collided across
+        # otherwise independent fixture invocations.
+        id=UUID(int=1 << 120),
+        user_id=existing_owner.id,
+        email_identity_id=identity.id,
+        recipient_generation=identity.generation,
+        issued_auth_version=existing_owner.auth_version,
+        purpose=AccountRecoveryTokenPurpose.PASSWORD_RECOVERY,
+        token_digest=digest,
+        created_at=issued_at,
+        expires_at=token_expiry(issued_at),
+    )
+    session.add(existing_token)
+    session.flush()
+    existing_outbox = encrypt_delivery(session, existing_token, existing_owner.email, raw)
+    existing_outbox.created_at = issued_at
+    existing_outbox.available_at = issued_at
+    append_account_security_event(
+        session,
+        event_type=AccountAuditType.RECOVERY_TOKEN_ISSUED,
+        subject_user_id=existing_owner.id,
+        actor_user_id=None,
+        correlation_id=uuid4(),
+        metadata={
+            "purpose": AccountRecoveryTokenPurpose.PASSWORD_RECOVERY.value,
+            "identity_generation": identity.generation,
+        },
+    )
+    session.commit()
+
+    first = _seed_historical_recovery_backlog(
+        session, fixture_owner, count=17, processed_prefix=3
+    )
+    second = _seed_historical_recovery_backlog(
+        session, fixture_owner, count=5, processed_prefix=1
+    )
+
+    first_ids = [token.id for token in first[0]]
+    second_ids = [token.id for token in second[0]]
+    assert first_ids == sorted(first_ids)
+    assert second_ids == sorted(second_ids)
+    assert set(first_ids).isdisjoint(second_ids)
+    assert existing_token.id not in set(first_ids + second_ids)
+    assert session.get(AccountRecoveryToken, existing_token.id) is not None
+    assert session.get(SecurityEmailOutbox, existing_outbox.id) is not None
+    for tokens, outboxes in (first, second):
+        assert {row.token_id for row in outboxes} == {row.id for row in tokens}
+        assert all(session.get(AccountRecoveryToken, row.id) is not None for row in tokens)
+        assert all(session.get(SecurityEmailOutbox, row.id) is not None for row in outboxes)
 
 
 def _verified_user(

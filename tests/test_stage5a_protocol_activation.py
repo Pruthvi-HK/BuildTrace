@@ -31,6 +31,7 @@ from backend.app.models import (
 from backend.app.protocol_activation import (
     EXTERNAL_PREREQUISITES,
     REQUIRED_SCHEMA_REVISION,
+    SUPPORTED_SCHEMA_REVISIONS,
     TrustedActivationAttestation,
     assess_post_activation_readiness,
 )
@@ -279,9 +280,7 @@ def _setup_authorities(session, monkeypatch):
 
 def _activation_case(session, provider, operator_users):
     search_path, visible_users, backend_pid = session.execute(
-        text(
-            "SELECT current_schemas(false), to_regclass('users'), pg_backend_pid()"
-        )
+        text("SELECT current_schemas(false), to_regclass('users'), pg_backend_pid()")
     ).one()
     assert visible_users is not None, (
         "activation case request has no visible users table; "
@@ -344,7 +343,7 @@ def test_activation_is_governed_monotonic_and_records_two_operator_provenance(
             migration_connection.execute(
                 text("SELECT version_num FROM alembic_version")
             ).scalar_one()
-            == REQUIRED_SCHEMA_REVISION
+            in SUPPORTED_SCHEMA_REVISIONS
         )
         assert (
             migration_connection.execute(

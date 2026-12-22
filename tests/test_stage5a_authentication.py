@@ -124,7 +124,7 @@ def test_startup_accepts_only_supported_compatibility_states(
             return row
 
         def scalar_one_or_none(self):
-            return "0014_protocol_activation"
+            return "0015_organization_foundation"
 
     class FakeSession:
         def __init__(self, _engine):
@@ -147,7 +147,7 @@ def test_startup_accepts_only_supported_compatibility_states(
                     return 1
 
                 def scalar_one_or_none(self):
-                    return "0014_protocol_activation"
+                    return "0015_organization_foundation"
 
             return ScalarResult()
 
@@ -197,7 +197,42 @@ def test_startup_rejects_active_protocol_on_unsupported_schema_revision(monkeypa
             return ScalarResult()
 
     monkeypatch.setattr(main, "Session", FakeSession)
-    with pytest.raises(RuntimeError, match="supported schema revision"):
+    with pytest.raises(RuntimeError, match="unavailable or unsupported"):
+        main.validate_security_compatibility()
+
+
+def test_startup_rejects_pre_phase3_schema_for_phase3_binary(monkeypatch):
+    from backend.app import main
+
+    row = SecurityProtocolState(
+        singleton_id=1,
+        protocol_version=1,
+        schema_capability="account_security_v4",
+        state="prepared",
+    )
+
+    class FakeResult:
+        def first(self):
+            return row
+
+        def scalar_one_or_none(self):
+            return "0015_organization_foundation"
+
+    class FakeSession:
+        def __init__(self, _engine):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return None
+
+        def exec(self, _statement):
+            return FakeResult()
+
+    monkeypatch.setattr(main, "Session", FakeSession)
+    with pytest.raises(RuntimeError, match="unavailable or unsupported"):
         main.validate_security_compatibility()
 
 
@@ -399,9 +434,7 @@ def test_login_holds_authoritative_account_lock_until_versioned_token_commit(
 
     def pause_token_issue(user_id, auth_version):
         token = original_issue(user_id, auth_version)
-        login_pid.append(
-            request_sessions[-1].exec(text("SELECT pg_backend_pid()")).one()[0]
-        )
+        login_pid.append(request_sessions[-1].exec(text("SELECT pg_backend_pid()")).one()[0])
         token_ready.set()
         assert release_login.wait(timeout=10)
         return token

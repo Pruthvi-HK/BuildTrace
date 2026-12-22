@@ -25,8 +25,9 @@ def _isolated_schema(engine):
             connection.exec_driver_sql("RESET search_path")
             connection.exec_driver_sql("RESET lock_timeout")
             connection.exec_driver_sql("RESET statement_timeout")
-            connection.exec_driver_sql("SET lock_timeout = '5s'")
             connection.exec_driver_sql(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
+            connection.exec_driver_sql("RESET lock_timeout")
+            connection.exec_driver_sql("RESET statement_timeout")
             connection.commit()
         finally:
             connection.close()
@@ -54,7 +55,7 @@ def test_protocol_activation_migration_protection_and_empty_downgrade(test_engin
         assert connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == (
             "0013_emergency_security"
         )
-        _upgrade(connection)
+        _upgrade(connection, "0014_protocol_activation")
         assert connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == (
             "0014_protocol_activation"
         )

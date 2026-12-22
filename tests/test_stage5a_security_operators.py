@@ -841,11 +841,14 @@ def test_emergency_hold_cleanup_reclaims_interrupted_batch_and_preserves_members
     issued_at = datetime.now(UTC) - timedelta(days=2)
     tokens = []
     deliveries = []
+    token_id_namespace = uuid4().int & ~((1 << 32) - 1)
     for index in range(205):
         raw, digest = generate_token()
         created_at = issued_at + timedelta(seconds=index)
         token = AccountRecoveryToken(
-            id=UUID(int=(1 << 120) + index),
+            # Preserve deterministic ordering within this independently owned
+            # backlog without reusing another test's fixed primary-key range.
+            id=UUID(int=token_id_namespace + index),
             user_id=target.id,
             email_identity_id=identity.id,
             recipient_generation=identity.generation,
