@@ -11,6 +11,9 @@ from backend.app.models import (
     EvidenceScanStatus,
     EvidenceSubmissionStatus,
     MilestoneStatus,
+    OrganizationRole,
+    OrganizationState,
+    OrganizationType,
     ProjectRole,
     TaskActivityType,
     TaskPriority,
@@ -44,6 +47,148 @@ class LoginRequest(SQLModel):
 class TokenResponse(SQLModel):
     access_token: str
     token_type: str = "bearer"
+
+
+class OrganizationCreate(SQLModel):
+    organization_type: OrganizationType
+    name: str = Field(min_length=1, max_length=160)
+
+    @field_validator("name")
+    @classmethod
+    def organization_name_trimmed(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("Organization name cannot be blank")
+        return value
+
+
+class OrganizationUpdate(SQLModel):
+    name: str | None = Field(default=None, min_length=1, max_length=160)
+
+    @model_validator(mode="after")
+    def require_change(self) -> "OrganizationUpdate":
+        if not self.model_fields_set or self.name is None:
+            raise ValueError("A name change is required")
+        self.name = self.name.strip()
+        if not self.name:
+            raise ValueError("Organization name cannot be blank")
+        return self
+
+
+class OrganizationLifecycleRequest(SQLModel):
+    state: OrganizationState
+
+
+class OrganizationRead(SQLModel):
+    id: UUID
+    organization_type: OrganizationType
+    name: str
+    state: OrganizationState
+    created_at: datetime
+    updated_at: datetime
+    suspended_at: datetime | None
+    archived_at: datetime | None
+    current_role: OrganizationRole | None = None
+
+
+class OrganizationMemberRead(SQLModel):
+    id: UUID
+    membership_id: UUID
+    user_id: UUID
+    generation: int
+    role: OrganizationRole
+    state: str
+    created_at: datetime
+    updated_at: datetime
+    suspended_at: datetime | None
+    offboarded_at: datetime | None
+
+
+class OrganizationRoleChange(SQLModel):
+    role: OrganizationRole
+
+
+class DepartmentCreate(SQLModel):
+    name: str = Field(min_length=1, max_length=120)
+
+
+class DepartmentRead(SQLModel):
+    id: UUID
+    organization_id: UUID
+    name: str
+    state: str
+    created_at: datetime
+    updated_at: datetime
+    archived_at: datetime | None
+
+
+class TeamCreate(SQLModel):
+    name: str = Field(min_length=1, max_length=120)
+    department_id: UUID | None = None
+
+
+class DepartmentUpdate(SQLModel):
+    name: str = Field(min_length=1, max_length=120)
+
+
+class TeamUpdate(SQLModel):
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    department_id: UUID | None = None
+
+    @model_validator(mode="after")
+    def require_change(self) -> "TeamUpdate":
+        if not self.model_fields_set:
+            raise ValueError("At least one team field must be provided")
+        if "name" in self.model_fields_set:
+            if self.name is None or not self.name.strip():
+                raise ValueError("Team name cannot be blank")
+            self.name = self.name.strip()
+        return self
+
+
+class TeamRead(SQLModel):
+    id: UUID
+    organization_id: UUID
+    department_id: UUID | None
+    name: str
+    state: str
+    created_at: datetime
+    updated_at: datetime
+    archived_at: datetime | None
+
+
+class OwnershipTransferRequest(SQLModel):
+    target_user_id: UUID
+
+
+class OrganizationInvitationCreate(SQLModel):
+    email: EmailStr
+
+
+class OrganizationInvitationAccept(SQLModel):
+    token: str = Field(min_length=40, max_length=128)
+
+
+class OrganizationInvitationClaim(SQLModel):
+    token: str = Field(min_length=40, max_length=128)
+    email: EmailStr
+    new_password: str = Field(min_length=12, max_length=128)
+
+    @field_validator("new_password")
+    @classmethod
+    def invitation_password_not_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("Password cannot be blank")
+        return value
+
+
+class OrganizationInvitationRead(SQLModel):
+    id: UUID
+    organization_id: UUID
+    role: OrganizationRole
+    state: str
+    created_at: datetime
+    expires_at: datetime
 
 
 class EmailIdentifierRequest(SQLModel):

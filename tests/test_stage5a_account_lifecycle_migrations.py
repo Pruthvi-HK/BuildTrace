@@ -160,7 +160,7 @@ def test_downgrade_refuses_completed_lifecycle_history_and_preserves_it(test_eng
         with pytest.raises(RuntimeError, match="meaningful account lifecycle state"):
             _downgrade(connection)
         connection.rollback()
-        assert _revision(connection) == "0015_organization_foundation"
+        assert _revision(connection) == "0018_invitation_integrity"
         assert connection.execute(
             text("SELECT count(*) FROM account_lifecycle_operations WHERE user_id=:id"),
             {"id": user_id},
@@ -245,7 +245,7 @@ def test_deactivation_writer_first_serializes_before_downgrade_and_refuses(test_
 
                 def observe(_conn, _cursor, statement, _params, _context, _many):
                     if statement.startswith(
-                        "LOCK TABLE platform_security_governance, projects, users,"
+                        "LOCK TABLE platform_security_governance, projects,"
                     ) or statement.startswith("LOCK TABLE users,"):
                         downgrade_requested.set()
 
@@ -274,7 +274,7 @@ def test_deactivation_writer_first_serializes_before_downgrade_and_refuses(test_
                 assert user is not None and not user.is_active and user.auth_version == 2
                 assert (
                     verify.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
-                    == "0015_organization_foundation"
+                    == "0018_invitation_integrity"
                 )
                 assert verify.execute(
                     text("SELECT count(*) FROM account_lifecycle_operations WHERE user_id=:id"),

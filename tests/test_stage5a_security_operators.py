@@ -1759,6 +1759,115 @@ def test_subsequent_custodian_grant_and_revocation_require_distinct_custodians(
             assert fresh_target is not None and fresh_target.state == "active"
 
 
+def test_custodian_change_case_uses_database_time_when_application_clock_is_ahead(
+    test_engine, monkeypatch
+):
+    authority_ids = (uuid4(), uuid4())
+    initial_ids = (uuid4(), uuid4(), uuid4())
+    target_id = uuid4()
+    all_ids = [*authority_ids, *initial_ids, target_id]
+    provider = _TestOnlyHostAuthenticator(
+        {user_id: (uuid4(), uuid4(), uuid4()) for user_id in all_ids}
+    )
+    provider.bootstrap_authority_users = {1: authority_ids[0], 2: authority_ids[1]}
+    monkeypatch.setattr(admin_auth, "_host_authenticator", provider)
+
+    class ApplicationClockAhead(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime.now(tz) + timedelta(seconds=25)
+
+    monkeypatch.setattr(emergency_security, "datetime", ApplicationClockAhead)
+    from backend.app.account_security import get_or_create_email_identity
+
+    with _isolated_emergency_schema(test_engine) as connection:
+        with DbSession(connection) as session:
+            session.add_all([_verified_user(user_id) for user_id in all_ids])
+            session.flush()
+            provider.recipient_identity_generations = {
+                user_id: get_or_create_email_identity(
+                    session, session.get(User, user_id).email
+                ).generation
+                for user_id in [*initial_ids, target_id]
+            }
+            bootstrap = bootstrap_emergency_custodians(
+                session,
+                recipient_user_ids=initial_ids,
+                idempotency_key=uuid4(),
+            )
+            session.commit()
+            custodians = session.exec(
+                select(EmergencyCustodian).where(
+                    EmergencyCustodian.bootstrap_case_id == bootstrap.id
+                )
+            ).all()
+            requester, approver = custodians[:2]
+            provider.custodian_bindings = {
+                row.user_id: (row.id, row.generation) for row in custodians
+            }
+            future_now = session.execute(
+                text("SELECT clock_timestamp() + interval '25 seconds'")
+            ).scalar_one()
+            skewed_case = request_emergency_custodian_change(
+                session,
+                action="grant",
+                target_user_id=target_id,
+                expected_auth_version=1,
+                requester_custodian_id=requester.id,
+                requester_custodian_generation=requester.generation,
+                idempotency_key=uuid4(),
+                now=future_now,
+            )
+            session.commit()
+            assert skewed_case.created_at > session.execute(
+                text("SELECT clock_timestamp()")
+            ).scalar_one()
+            with pytest.raises(
+                DBAPIError, match="security case is terminal or transition is invalid"
+            ):
+                approve_emergency_custodian_change(
+                    session,
+                    case_id=skewed_case.id,
+                    decision="approve",
+                    approver_custodian_id=approver.id,
+                    approver_custodian_generation=approver.generation,
+                )
+            session.rollback()
+            persisted_skewed = session.get(PlatformSecurityCase, skewed_case.id)
+            assert persisted_skewed is not None and persisted_skewed.state == "pending"
+
+            case = request_emergency_custodian_change(
+                session,
+                action="grant",
+                target_user_id=target_id,
+                expected_auth_version=1,
+                requester_custodian_id=requester.id,
+                requester_custodian_generation=requester.generation,
+                idempotency_key=uuid4(),
+            )
+            session.commit()
+            observed = session.execute(
+                text(
+                    "SELECT created_at, clock_timestamp() FROM platform_security_cases "
+                    "WHERE id=:id"
+                ),
+                {"id": case.id},
+            ).one()
+            assert observed.created_at <= observed.clock_timestamp
+
+            completed = approve_emergency_custodian_change(
+                session,
+                case_id=case.id,
+                decision="approve",
+                approver_custodian_id=approver.id,
+                approver_custodian_generation=approver.generation,
+            )
+            session.commit()
+            assert completed.state == "completed"
+            assert completed.resolved_at is not None
+            assert completed.resolved_at >= completed.created_at
+
+
 def test_custodian_bootstrap_audit_failure_rolls_back_all_three_grants(monkeypatch, test_engine):
     authority_ids = (uuid4(), uuid4())
     recipient_ids = (uuid4(), uuid4(), uuid4())

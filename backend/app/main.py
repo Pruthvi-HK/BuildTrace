@@ -16,7 +16,14 @@ from backend.app.models import SecurityProtocolState
 from backend.app.routes import router
 from backend.app.services import ServiceError
 
-SUPPORTED_DATABASE_REVISIONS = frozenset({"0015_organization_foundation"})
+SUPPORTED_DATABASE_REVISIONS = frozenset(
+    {
+        "0015_organization_foundation",
+        "0016_organization_operations",
+        "0017_invitation_rate_limits",
+        "0018_invitation_integrity",
+    }
+)
 
 
 def validate_security_compatibility() -> str:
