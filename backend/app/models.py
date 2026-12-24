@@ -90,6 +90,23 @@ class OrganizationAuditType(StrEnum):
     MEMBER_RESTORED = "organization.member.restored"
     MEMBER_OFFBOARDED = "organization.member.offboarded"
     OWNER_TRANSFERRED = "organization.owner.transferred"
+    DEPARTMENT_CHANGED = "organization.department.changed"
+    TEAM_CHANGED = "organization.team.changed"
+    INVITATION_CREATED = "organization.invitation.created"
+    INVITATION_CANCELLED = "organization.invitation.cancelled"
+    INVITATION_ACCEPTED = "organization.invitation.accepted"
+
+
+class OrganizationInvitationState(StrEnum):
+    PENDING = "pending"
+    ACCEPTED = "accepted"
+    CANCELLED = "cancelled"
+    EXPIRED = "expired"
+
+
+class OrganizationDivisionState(StrEnum):
+    ACTIVE = "active"
+    ARCHIVED = "archived"
 
 
 class MilestoneStatus(StrEnum):
@@ -362,14 +379,19 @@ class OrganizationMembershipEpisode(SQLModel, table=True):
             name="ck_org_membership_episodes_lifecycle_timestamps",
         ),
         UniqueConstraint(
-            "membership_id", "generation", name="uq_org_membership_episode_generation"
-        ),
-        UniqueConstraint(
             "organization_id",
             "id",
             "user_id",
             "generation",
             name="uq_org_membership_episode_provenance_binding",
+        ),
+        UniqueConstraint(
+            "organization_id",
+            "id",
+            "membership_id",
+            "user_id",
+            "generation",
+            name="uq_org_membership_episode_division_binding",
         ),
         ForeignKeyConstraint(
             ["organization_id", "membership_id", "user_id"],
@@ -424,7 +446,10 @@ class OrganizationAuditEvent(SQLModel, table=True):
             "event_type IN ('organization.created', 'organization.lifecycle_changed', "
             "'organization.member.joined', 'organization.member.role_changed', "
             "'organization.member.suspended', 'organization.member.restored', "
-            "'organization.member.offboarded', 'organization.owner.transferred')",
+            "'organization.member.offboarded', 'organization.owner.transferred', "
+            "'organization.department.changed', 'organization.team.changed', "
+            "'organization.invitation.created', 'organization.invitation.cancelled', "
+            "'organization.invitation.accepted')",
             name="ck_organization_audit_events_valid_type",
         ),
         CheckConstraint(
@@ -445,7 +470,8 @@ class OrganizationAuditEvent(SQLModel, table=True):
         CheckConstraint(
             "jsonb_typeof(metadata) = 'object' AND octet_length(metadata::text) <= 4096 "
             "AND metadata - ARRAY['organization_type', 'from_state', 'to_state', 'from_role', "
-            "'to_role', 'reason_code', 'old_generation', 'new_generation']::text[] = '{}'::jsonb",
+            "'to_role', 'reason_code', 'old_generation', 'new_generation', 'resource_kind', "
+            "'resource_state', 'role']::text[] = '{}'::jsonb",
             name="ck_organization_audit_events_metadata_shape",
         ),
         ForeignKeyConstraint(
@@ -509,6 +535,225 @@ class OrganizationAuditEvent(SQLModel, table=True):
         default_factory=dict,
         sa_column=Column("metadata", JSONB, nullable=False, server_default=text("'{}'::jsonb")),
     )
+
+
+class Department(SQLModel, table=True):
+    __tablename__ = "departments"
+    __table_args__ = (
+        CheckConstraint("state IN ('active', 'archived')", name="ck_departments_state"),
+        CheckConstraint(
+            "length(name) BETWEEN 1 AND 120 AND name = btrim(name)", name="ck_departments_name"
+        ),
+        UniqueConstraint("organization_id", "id", name="uq_departments_org_id"),
+        UniqueConstraint("organization_id", "name_key", name="uq_departments_org_name"),
+        ForeignKeyConstraint(["organization_id"], ["organizations.id"], ondelete="RESTRICT"),
+        Index("ix_departments_org_state", "organization_id", "state", "name_key"),
+    )
+
+    id: UUID = Field(default_factory=uuid4, primary_key=True)
+    organization_id: UUID = Field(nullable=False)
+    name: str = Field(max_length=120, nullable=False)
+    name_key: str = Field(max_length=120, nullable=False)
+    state: OrganizationDivisionState = Field(
+        default=OrganizationDivisionState.ACTIVE,
+        sa_column=Column(String(16), nullable=False, server_default=text("'active'")),
+    )
+    created_at: datetime = Field(default_factory=utc_now, nullable=False)
+    updated_at: datetime = Field(default_factory=utc_now, nullable=False)
+    archived_at: datetime | None = Field(default=None)
+
+
+class Team(SQLModel, table=True):
+    __tablename__ = "teams"
+    __table_args__ = (
+        CheckConstraint("state IN ('active', 'archived')", name="ck_teams_state"),
+        CheckConstraint(
+            "length(name) BETWEEN 1 AND 120 AND name = btrim(name)", name="ck_teams_name"
+        ),
+        UniqueConstraint("organization_id", "id", name="uq_teams_org_id"),
+        UniqueConstraint("organization_id", "name_key", name="uq_teams_org_name"),
+        ForeignKeyConstraint(["organization_id"], ["organizations.id"], ondelete="RESTRICT"),
+        ForeignKeyConstraint(
+            ["organization_id", "department_id"],
+            ["departments.organization_id", "departments.id"],
+            name="fk_teams_department_tenant",
+            ondelete="RESTRICT",
+        ),
+        Index("ix_teams_org_state", "organization_id", "state", "name_key"),
+    )
+
+    id: UUID = Field(default_factory=uuid4, primary_key=True)
+    organization_id: UUID = Field(nullable=False)
+    department_id: UUID | None = Field(default=None)
+    name: str = Field(max_length=120, nullable=False)
+    name_key: str = Field(max_length=120, nullable=False)
+    state: OrganizationDivisionState = Field(
+        default=OrganizationDivisionState.ACTIVE,
+        sa_column=Column(String(16), nullable=False, server_default=text("'active'")),
+    )
+    created_at: datetime = Field(default_factory=utc_now, nullable=False)
+    updated_at: datetime = Field(default_factory=utc_now, nullable=False)
+    archived_at: datetime | None = Field(default=None)
+
+
+class DepartmentMembershipEpisode(SQLModel, table=True):
+    __tablename__ = "department_membership_episodes"
+    __table_args__ = (
+        CheckConstraint(
+            "generation > 0 AND state IN ('active','ended')",
+            name="ck_department_membership_state_generation",
+        ),
+        ForeignKeyConstraint(
+            ["organization_id", "department_id"],
+            ["departments.organization_id", "departments.id"],
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["organization_id", "membership_episode_id", "membership_id", "user_id", "generation"],
+            [
+                "organization_membership_episodes.organization_id",
+                "organization_membership_episodes.id",
+                "organization_membership_episodes.membership_id",
+                "organization_membership_episodes.user_id",
+                "organization_membership_episodes.generation",
+            ],
+            name="fk_department_episode_membership_tenant",
+            ondelete="RESTRICT",
+        ),
+        Index(
+            "uq_department_member_current",
+            "department_id",
+            "membership_id",
+            unique=True,
+            postgresql_where=text("state = 'active'"),
+        ),
+        Index(
+            "ix_department_membership_episodes_org_episode",
+            "organization_id",
+            "membership_episode_id",
+        ),
+    )
+    id: UUID = Field(default_factory=uuid4, primary_key=True)
+    organization_id: UUID = Field(nullable=False)
+    department_id: UUID = Field(nullable=False)
+    membership_id: UUID = Field(nullable=False)
+    membership_episode_id: UUID = Field(nullable=False)
+    user_id: UUID = Field(nullable=False)
+    generation: int = Field(sa_column=Column(BigInteger, nullable=False))
+    state: str = Field(default="active", max_length=16, nullable=False)
+    joined_at: datetime = Field(default_factory=utc_now, nullable=False)
+    ended_at: datetime | None = Field(default=None)
+
+
+class TeamMembershipEpisode(SQLModel, table=True):
+    __tablename__ = "team_membership_episodes"
+    __table_args__ = (
+        CheckConstraint(
+            "generation > 0 AND state IN ('active','ended')",
+            name="ck_team_membership_state_generation",
+        ),
+        ForeignKeyConstraint(
+            ["organization_id", "team_id"],
+            ["teams.organization_id", "teams.id"],
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["organization_id", "membership_episode_id", "membership_id", "user_id", "generation"],
+            [
+                "organization_membership_episodes.organization_id",
+                "organization_membership_episodes.id",
+                "organization_membership_episodes.membership_id",
+                "organization_membership_episodes.user_id",
+                "organization_membership_episodes.generation",
+            ],
+            name="fk_team_episode_membership_tenant",
+            ondelete="RESTRICT",
+        ),
+        Index(
+            "uq_team_member_current",
+            "team_id",
+            "membership_id",
+            unique=True,
+            postgresql_where=text("state = 'active'"),
+        ),
+        Index(
+            "ix_team_membership_episodes_org_episode", "organization_id", "membership_episode_id"
+        ),
+    )
+    id: UUID = Field(default_factory=uuid4, primary_key=True)
+    organization_id: UUID = Field(nullable=False)
+    team_id: UUID = Field(nullable=False)
+    membership_id: UUID = Field(nullable=False)
+    membership_episode_id: UUID = Field(nullable=False)
+    user_id: UUID = Field(nullable=False)
+    generation: int = Field(sa_column=Column(BigInteger, nullable=False))
+    state: str = Field(default="active", max_length=16, nullable=False)
+    joined_at: datetime = Field(default_factory=utc_now, nullable=False)
+    ended_at: datetime | None = Field(default=None)
+
+
+class OrganizationInvitation(SQLModel, table=True):
+    __tablename__ = "organization_invitations"
+    __table_args__ = (
+        CheckConstraint("role = 'member'", name="ck_organization_invitations_member_role"),
+        CheckConstraint(
+            "state IN ('pending','accepted','cancelled','expired')",
+            name="ck_organization_invitations_state",
+        ),
+        CheckConstraint(
+            "octet_length(token_digest) = 32 AND octet_length(recipient_digest) = 32",
+            name="ck_organization_invitations_digest_lengths",
+        ),
+        CheckConstraint(
+            "key_version > 0 AND identity_generation > 0 AND expires_at > created_at",
+            name="ck_organization_invitations_bounds",
+        ),
+        CheckConstraint(
+            "(state='pending' AND accepted_at IS NULL AND cancelled_at IS NULL) OR "
+            "(state='accepted' AND accepted_at IS NOT NULL AND cancelled_at IS NULL) OR "
+            "(state='cancelled' AND accepted_at IS NULL AND cancelled_at IS NOT NULL) OR "
+            "(state='expired' AND accepted_at IS NULL AND cancelled_at IS NULL)",
+            name="ck_organization_invitations_terminal_time",
+        ),
+        UniqueConstraint(
+            "key_version", "token_digest", name="uq_organization_invitation_token_digest"
+        ),
+        ForeignKeyConstraint(["organization_id"], ["organizations.id"], ondelete="RESTRICT"),
+        ForeignKeyConstraint(
+            ["email_identity_id"], ["email_identity_generations.id"], ondelete="RESTRICT"
+        ),
+        ForeignKeyConstraint(["recipient_user_id"], ["users.id"], ondelete="RESTRICT"),
+        Index(
+            "uq_organization_invitation_pending_recipient",
+            "organization_id",
+            "key_version",
+            "recipient_digest",
+            unique=True,
+            postgresql_where=text("state = 'pending'"),
+        ),
+        Index("ix_organization_invitation_expiry", "state", "expires_at"),
+    )
+    id: UUID = Field(default_factory=uuid4, primary_key=True)
+    organization_id: UUID = Field(nullable=False)
+    email_identity_id: UUID = Field(nullable=False)
+    identity_generation: int = Field(sa_column=Column(BigInteger, nullable=False))
+    recipient_digest: bytes = Field(sa_column=Column(LargeBinary, nullable=False))
+    key_version: int = Field(sa_column=Column(SmallInteger, nullable=False))
+    recipient_user_id: UUID | None = Field(default=None)
+    role: OrganizationRole = Field(
+        default=OrganizationRole.MEMBER,
+        sa_column=Column(String(16), nullable=False, server_default=text("'member'")),
+    )
+    inviter_user_id: UUID = Field(foreign_key="users.id", ondelete="RESTRICT", nullable=False)
+    token_digest: bytes = Field(sa_column=Column(LargeBinary, nullable=False))
+    state: OrganizationInvitationState = Field(
+        default=OrganizationInvitationState.PENDING,
+        sa_column=Column(String(16), nullable=False, server_default=text("'pending'")),
+    )
+    created_at: datetime = Field(default_factory=utc_now, nullable=False)
+    expires_at: datetime = Field(nullable=False)
+    accepted_at: datetime | None = Field(default=None)
+    cancelled_at: datetime | None = Field(default=None)
 
 
 class Membership(SQLModel, table=True):
@@ -660,7 +905,8 @@ class SecurityRateLimitBucket(SQLModel, table=True):
         CheckConstraint("key_version > 0", name="ck_security_rate_buckets_positive_key_version"),
         CheckConstraint(
             "scope IN ('recipient_hour', 'source_minute', 'source_hour', "
-            "'redeem_15m', 'redeem_hour')",
+            "'redeem_15m', 'redeem_hour', 'org_invitation_actor_hour', "
+            "'org_invitation_source_hour')",
             name="ck_security_rate_buckets_scope",
         ),
         CheckConstraint(

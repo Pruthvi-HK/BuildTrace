@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from uuid import UUID, uuid4
 
 from sqlalchemy import func, text
@@ -903,7 +903,6 @@ def request_emergency_custodian_change(
     now: datetime | None = None,
 ) -> PlatformSecurityCase:
     """Open an exact, two-custodian grant or revocation case."""
-    instant = now or datetime.now(UTC)
     if action not in {"grant", "revoke"} or expected_auth_version <= 0:
         raise EmergencySecurityError("invalid_request")
     if (action == "revoke") != (target_custodian_id is not None):
@@ -962,6 +961,14 @@ def request_emergency_custodian_change(
         or not _eligible(accounts[requester.user_id])
     ):
         raise EmergencySecurityError("custodian_quorum_unavailable")
+    # Capture the default case time only after governance and account locks.
+    # Approval resolves the case with PostgreSQL time, so mixing an earlier
+    # application-clock timestamp here can violate the database chronology
+    # guard after clock skew or a lock wait. Explicit service overrides remain
+    # supported for deterministic callers and existing expiry tests.
+    instant = now if now is not None else session.execute(
+        text("SELECT clock_timestamp()")
+    ).scalar_one()
     if action == "grant":
         target = accounts[target_user_id]
         if (

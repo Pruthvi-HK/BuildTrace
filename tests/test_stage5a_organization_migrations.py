@@ -1,4 +1,4 @@
-from contextlib import contextmanager
+﻿from contextlib import contextmanager
 from uuid import uuid4
 
 import pytest
@@ -46,6 +46,42 @@ def _downgrade(connection, revision="0014_protocol_activation"):
     connection.commit()
 
 
+def test_0016_0017_0018_upgrade_and_empty_downgrade_preserve_prepared_protocol(test_engine):
+    with _isolated_schema(test_engine) as (connection, _schema):
+        _upgrade(connection)
+        assert (
+            connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
+            == "0018_invitation_integrity"
+        )
+        assert (
+            connection.execute(
+                text("SELECT schema_capability FROM security_protocol_state WHERE singleton_id=1")
+            ).scalar_one()
+            == "account_security_v4"
+        )
+        assert (
+            connection.execute(
+                text("SELECT state FROM security_protocol_state WHERE singleton_id=1")
+            ).scalar_one()
+            == "prepared"
+        )
+        assert (
+            connection.execute(
+                text(
+                    "SELECT activation_attestation_id "
+                    "FROM security_protocol_state WHERE singleton_id=1"
+                )
+            ).scalar_one()
+            is None
+        )
+        _downgrade(connection, "0015_organization_foundation")
+        assert (
+            connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
+            == "0015_organization_foundation"
+        )
+        assert connection.execute(text("SELECT to_regclass('departments')")).scalar_one() is None
+
+
 def _seed_legacy_project(connection):
     user_id, project_id, membership_id = uuid4(), uuid4(), uuid4()
     connection.execute(
@@ -85,7 +121,7 @@ def test_0015_upgrade_preserves_existing_projects_memberships_and_security_state
             )
         ).one()
 
-        _upgrade(connection)
+        _upgrade(connection, "0015_organization_foundation")
         assert (
             connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
             == "0015_organization_foundation"
@@ -141,7 +177,7 @@ def test_0015_empty_prepared_schema_can_downgrade_without_security_state_changes
                 "activation_attestation_id FROM security_protocol_state WHERE singleton_id=1"
             )
         ).one()
-        _upgrade(connection)
+        _upgrade(connection, "0015_organization_foundation")
         _downgrade(connection)
         assert connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == (
             "0014_protocol_activation"
@@ -172,7 +208,7 @@ def test_0015_downgrade_refuses_meaningful_organization_history(test_engine, his
     with _isolated_schema(test_engine) as (connection, _schema):
         _upgrade(connection, "0014_protocol_activation")
         user_id, project_id, _membership_id = _seed_legacy_project(connection)
-        _upgrade(connection)
+        _upgrade(connection, "0015_organization_foundation")
         organization_id = uuid4()
         if history == "project_type":
             connection.execute(

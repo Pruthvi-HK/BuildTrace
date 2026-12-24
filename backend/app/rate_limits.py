@@ -106,6 +106,20 @@ def admit_recipient_issuance(
     return _increment(session, "recipient_hour", canonical_email, 3600, 3, now or datetime.now(UTC))
 
 
+def admit_organization_invitation(
+    session: Session,
+    actor_id: UUID,
+    organization_id: UUID,
+    source: str,
+    now: datetime | None = None,
+) -> bool:
+    """Apply the approved actor/org and source hourly invitation limits."""
+    instant = now or datetime.now(UTC)
+    return _increment(
+        session, "org_invitation_actor_hour", f"{organization_id}:{actor_id}", 3600, 10, instant
+    ) and _increment(session, "org_invitation_source_hour", source, 3600, 30, instant)
+
+
 def reserve_redemption_attempt(
     session: Session, source: str, now: datetime | None = None
 ) -> UUID | None:

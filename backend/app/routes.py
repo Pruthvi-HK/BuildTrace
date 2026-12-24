@@ -50,6 +50,31 @@ from backend.app.evidence_db import (
 )
 from backend.app.evidence_storage_admin import get_database_storage_identity
 from backend.app.models import EvidenceScanStatus, Membership, TaskPriority, TaskStatus, User
+from backend.app.organization_services import (
+    accept_invitation,
+    archive_division,
+    cancel_invitation,
+    change_division_membership,
+    claim_invitation,
+    create_department,
+    create_invitation,
+    create_organization,
+    create_team,
+    get_organization,
+    list_departments,
+    list_division_members,
+    list_organizations,
+    list_teams,
+    transfer_owner,
+    update_division,
+    update_organization,
+)
+from backend.app.organization_services import (
+    change_member as change_organization_member,
+)
+from backend.app.organization_services import (
+    list_members as list_organization_members,
+)
 from backend.app.project_emergency import (
     accept_project_successor,
     decline_project_successor,
@@ -65,6 +90,9 @@ from backend.app.rate_limits import (
     settle_redemption_attempt,
 )
 from backend.app.schemas import (
+    DepartmentCreate,
+    DepartmentRead,
+    DepartmentUpdate,
     EmailChangeConfirmation,
     EmailChangeRequest,
     EmailIdentifierRequest,
@@ -87,6 +115,17 @@ from backend.app.schemas import (
     MilestoneCreate,
     MilestoneRead,
     MilestoneUpdate,
+    OrganizationCreate,
+    OrganizationInvitationAccept,
+    OrganizationInvitationClaim,
+    OrganizationInvitationCreate,
+    OrganizationInvitationRead,
+    OrganizationLifecycleRequest,
+    OrganizationMemberRead,
+    OrganizationRead,
+    OrganizationRoleChange,
+    OrganizationUpdate,
+    OwnershipTransferRequest,
     PasswordChangeRequest,
     ProjectCreate,
     ProjectMemberRead,
@@ -101,6 +140,9 @@ from backend.app.schemas import (
     TaskRead,
     TaskSortField,
     TaskUpdate,
+    TeamCreate,
+    TeamRead,
+    TeamUpdate,
     TokenPasswordRedemption,
     TokenResponse,
     UserCreate,
@@ -805,6 +847,416 @@ def me(user: CurrentUser, session: SessionDep) -> UserRead:
     return response
 
 
+@router.post("/organizations", response_model=OrganizationRead, status_code=status.HTTP_201_CREATED)
+def organization_create(
+    data: OrganizationCreate, user: CurrentUser, session: SessionDep
+) -> OrganizationRead:
+    organization = create_organization(session, user, data.organization_type, data.name)
+    return OrganizationRead.model_validate(organization).model_copy(
+        update={"current_role": "owner"}
+    )
+
+
+@router.get("/organizations", response_model=list[OrganizationRead])
+def organization_list(user: CurrentUser, session: SessionDep) -> list[OrganizationRead]:
+    return [
+        OrganizationRead.model_validate(org).model_copy(update={"current_role": role})
+        for org, role in list_organizations(session, user)
+    ]
+
+
+@router.get("/organizations/{organization_id}", response_model=OrganizationRead)
+def organization_detail(
+    organization_id: UUID, user: CurrentUser, session: SessionDep
+) -> OrganizationRead:
+    org, role = get_organization(session, organization_id, user)
+    return OrganizationRead.model_validate(org).model_copy(update={"current_role": role})
+
+
+@router.patch("/organizations/{organization_id}", response_model=OrganizationRead)
+def organization_update(
+    organization_id: UUID, data: OrganizationUpdate, user: CurrentUser, session: SessionDep
+) -> OrganizationRead:
+    org = update_organization(session, organization_id, user, name=data.name)
+    return OrganizationRead.model_validate(org).model_copy(update={"current_role": None})
+
+
+@router.post("/organizations/{organization_id}/lifecycle", response_model=OrganizationRead)
+def organization_lifecycle(
+    organization_id: UUID,
+    data: OrganizationLifecycleRequest,
+    user: CurrentUser,
+    session: SessionDep,
+) -> OrganizationRead:
+    org = update_organization(session, organization_id, user, lifecycle=data.state.value)
+    return OrganizationRead.model_validate(org).model_copy(update={"current_role": None})
+
+
+@router.get("/organizations/{organization_id}/members", response_model=list[OrganizationMemberRead])
+def organization_members(
+    organization_id: UUID, user: CurrentUser, session: SessionDep
+) -> list[OrganizationMemberRead]:
+    return [
+        OrganizationMemberRead.model_validate(item)
+        for item in list_organization_members(session, organization_id, user)
+    ]
+
+
+@router.get(
+    "/organizations/{organization_id}/members/history", response_model=list[OrganizationMemberRead]
+)
+def organization_member_history(
+    organization_id: UUID, user: CurrentUser, session: SessionDep
+) -> list[OrganizationMemberRead]:
+    return [
+        OrganizationMemberRead.model_validate(item)
+        for item in list_organization_members(session, organization_id, user, history=True)
+    ]
+
+
+@router.patch(
+    "/organizations/{organization_id}/members/{target_user_id}/role",
+    response_model=OrganizationMemberRead,
+)
+def organization_member_role(
+    organization_id: UUID,
+    target_user_id: UUID,
+    data: OrganizationRoleChange,
+    user: CurrentUser,
+    session: SessionDep,
+) -> OrganizationMemberRead:
+    result = change_organization_member(
+        session, organization_id, target_user_id, user, "role", data.role
+    )
+    return OrganizationMemberRead.model_validate(result)
+
+
+@router.post(
+    "/organizations/{organization_id}/members/{target_user_id}/suspend",
+    response_model=OrganizationMemberRead,
+)
+def organization_member_suspend(
+    organization_id: UUID, target_user_id: UUID, user: CurrentUser, session: SessionDep
+) -> OrganizationMemberRead:
+    return OrganizationMemberRead.model_validate(
+        change_organization_member(session, organization_id, target_user_id, user, "suspend")
+    )
+
+
+@router.post(
+    "/organizations/{organization_id}/members/{target_user_id}/restore",
+    response_model=OrganizationMemberRead,
+)
+def organization_member_restore(
+    organization_id: UUID, target_user_id: UUID, user: CurrentUser, session: SessionDep
+) -> OrganizationMemberRead:
+    return OrganizationMemberRead.model_validate(
+        change_organization_member(session, organization_id, target_user_id, user, "restore")
+    )
+
+
+@router.post(
+    "/organizations/{organization_id}/members/{target_user_id}/offboard",
+    response_model=OrganizationMemberRead,
+)
+def organization_member_offboard(
+    organization_id: UUID, target_user_id: UUID, user: CurrentUser, session: SessionDep
+) -> OrganizationMemberRead:
+    return OrganizationMemberRead.model_validate(
+        change_organization_member(session, organization_id, target_user_id, user, "offboard")
+    )
+
+
+@router.post(
+    "/organizations/{organization_id}/ownership-transfer",
+    response_model=list[OrganizationMemberRead],
+)
+def organization_owner_transfer(
+    organization_id: UUID, data: OwnershipTransferRequest, user: CurrentUser, session: SessionDep
+) -> list[OrganizationMemberRead]:
+    return [
+        OrganizationMemberRead.model_validate(item)
+        for item in transfer_owner(session, organization_id, data.target_user_id, user)
+    ]
+
+
+@router.get("/organizations/{organization_id}/departments", response_model=list[DepartmentRead])
+def organization_departments(
+    organization_id: UUID, user: CurrentUser, session: SessionDep
+) -> list[DepartmentRead]:
+    return [
+        DepartmentRead.model_validate(item)
+        for item in list_departments(session, organization_id, user)
+    ]
+
+
+@router.post(
+    "/organizations/{organization_id}/departments",
+    response_model=DepartmentRead,
+    status_code=status.HTTP_201_CREATED,
+)
+def organization_department_create(
+    organization_id: UUID, data: DepartmentCreate, user: CurrentUser, session: SessionDep
+) -> DepartmentRead:
+    return DepartmentRead.model_validate(
+        create_department(session, organization_id, user, data.name)
+    )
+
+
+@router.patch(
+    "/organizations/{organization_id}/departments/{department_id}",
+    response_model=DepartmentRead,
+)
+def organization_department_update(
+    organization_id: UUID,
+    department_id: UUID,
+    data: DepartmentUpdate,
+    user: CurrentUser,
+    session: SessionDep,
+) -> DepartmentRead:
+    return DepartmentRead.model_validate(
+        update_division(
+            session,
+            organization_id,
+            department_id,
+            user,
+            kind="department",
+            name=data.name,
+        )
+    )
+
+
+@router.post(
+    "/organizations/{organization_id}/departments/{department_id}/archive",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+def organization_department_archive(
+    organization_id: UUID, department_id: UUID, user: CurrentUser, session: SessionDep
+) -> Response:
+    archive_division(session, organization_id, department_id, user, kind="department")
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.put(
+    "/organizations/{organization_id}/departments/{department_id}/members/{target_user_id}",
+    response_model=OrganizationMemberRead,
+    status_code=status.HTTP_201_CREATED,
+)
+def organization_department_member_add(
+    organization_id: UUID,
+    department_id: UUID,
+    target_user_id: UUID,
+    user: CurrentUser,
+    session: SessionDep,
+) -> OrganizationMemberRead:
+    result = change_division_membership(
+        session, organization_id, department_id, target_user_id, user, kind="department", add=True
+    )
+    return OrganizationMemberRead.model_validate(result)
+
+
+@router.delete(
+    "/organizations/{organization_id}/departments/{department_id}/members/{target_user_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+def organization_department_member_remove(
+    organization_id: UUID,
+    department_id: UUID,
+    target_user_id: UUID,
+    user: CurrentUser,
+    session: SessionDep,
+) -> Response:
+    change_division_membership(
+        session, organization_id, department_id, target_user_id, user, kind="department", add=False
+    )
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.get(
+    "/organizations/{organization_id}/departments/{department_id}/members",
+    response_model=list[OrganizationMemberRead],
+)
+def organization_department_members(
+    organization_id: UUID,
+    department_id: UUID,
+    user: CurrentUser,
+    session: SessionDep,
+) -> list[OrganizationMemberRead]:
+    return [
+        OrganizationMemberRead.model_validate(item)
+        for item in list_division_members(
+            session, organization_id, department_id, user, kind="department"
+        )
+    ]
+
+
+@router.get("/organizations/{organization_id}/teams", response_model=list[TeamRead])
+def organization_teams(
+    organization_id: UUID, user: CurrentUser, session: SessionDep
+) -> list[TeamRead]:
+    return [TeamRead.model_validate(item) for item in list_teams(session, organization_id, user)]
+
+
+@router.post(
+    "/organizations/{organization_id}/teams",
+    response_model=TeamRead,
+    status_code=status.HTTP_201_CREATED,
+)
+def organization_team_create(
+    organization_id: UUID, data: TeamCreate, user: CurrentUser, session: SessionDep
+) -> TeamRead:
+    return TeamRead.model_validate(
+        create_team(session, organization_id, user, data.name, data.department_id)
+    )
+
+
+@router.patch("/organizations/{organization_id}/teams/{team_id}", response_model=TeamRead)
+def organization_team_update(
+    organization_id: UUID,
+    team_id: UUID,
+    data: TeamUpdate,
+    user: CurrentUser,
+    session: SessionDep,
+) -> TeamRead:
+    return TeamRead.model_validate(
+        update_division(
+            session,
+            organization_id,
+            team_id,
+            user,
+            kind="team",
+            name=data.name,
+            department_id=data.department_id,
+            department_set="department_id" in data.model_fields_set,
+        )
+    )
+
+
+@router.post(
+    "/organizations/{organization_id}/teams/{team_id}/archive",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+def organization_team_archive(
+    organization_id: UUID, team_id: UUID, user: CurrentUser, session: SessionDep
+) -> Response:
+    archive_division(session, organization_id, team_id, user, kind="team")
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.put(
+    "/organizations/{organization_id}/teams/{team_id}/members/{target_user_id}",
+    response_model=OrganizationMemberRead,
+    status_code=status.HTTP_201_CREATED,
+)
+def organization_team_member_add(
+    organization_id: UUID,
+    team_id: UUID,
+    target_user_id: UUID,
+    user: CurrentUser,
+    session: SessionDep,
+) -> OrganizationMemberRead:
+    result = change_division_membership(
+        session, organization_id, team_id, target_user_id, user, kind="team", add=True
+    )
+    return OrganizationMemberRead.model_validate(result)
+
+
+@router.delete(
+    "/organizations/{organization_id}/teams/{team_id}/members/{target_user_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+def organization_team_member_remove(
+    organization_id: UUID,
+    team_id: UUID,
+    target_user_id: UUID,
+    user: CurrentUser,
+    session: SessionDep,
+) -> Response:
+    change_division_membership(
+        session, organization_id, team_id, target_user_id, user, kind="team", add=False
+    )
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.get(
+    "/organizations/{organization_id}/teams/{team_id}/members",
+    response_model=list[OrganizationMemberRead],
+)
+def organization_team_members(
+    organization_id: UUID,
+    team_id: UUID,
+    user: CurrentUser,
+    session: SessionDep,
+) -> list[OrganizationMemberRead]:
+    return [
+        OrganizationMemberRead.model_validate(item)
+        for item in list_division_members(session, organization_id, team_id, user, kind="team")
+    ]
+
+
+@router.post(
+    "/organizations/{organization_id}/invitations",
+    response_model=OrganizationInvitationRead,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+def organization_invitation_create(
+    organization_id: UUID,
+    data: OrganizationInvitationCreate,
+    user: CurrentUser,
+    session: SessionDep,
+    request: Request,
+) -> OrganizationInvitationRead:
+    source = request.client.host if request.client is not None else "unknown"
+    adapter = getattr(request.app.state, "organization_invitation_adapter", None)
+    row = create_invitation(session, organization_id, user, str(data.email), source, adapter)
+    return OrganizationInvitationRead.model_validate(row)
+
+
+@router.post(
+    "/organizations/invitations/accept",
+    response_model=OrganizationMemberRead,
+    status_code=status.HTTP_201_CREATED,
+)
+def organization_invitation_accept(
+    data: OrganizationInvitationAccept,
+    user: CurrentUser,
+    session: SessionDep,
+    request: Request,
+) -> OrganizationMemberRead:
+    source = request.client.host if request.client is not None else "unknown"
+    if not admit_source_request(session, source):
+        raise HTTPException(status_code=429, detail={"code": "request_rate_limited"})
+    return OrganizationMemberRead.model_validate(accept_invitation(session, data.token, user))
+
+
+@router.post(
+    "/organizations/invitations/claim",
+    response_model=OrganizationMemberRead,
+    status_code=status.HTTP_201_CREATED,
+)
+def organization_invitation_claim(
+    data: OrganizationInvitationClaim, session: SessionDep, request: Request
+) -> OrganizationMemberRead:
+    source = request.client.host if request.client is not None else "unknown"
+    if not admit_source_request(session, source):
+        raise HTTPException(status_code=429, detail={"code": "request_rate_limited"})
+    return OrganizationMemberRead.model_validate(
+        claim_invitation(session, data.token, str(data.email), data.new_password)
+    )
+
+
+@router.post(
+    "/organizations/{organization_id}/invitations/{invitation_id}/cancel",
+    response_model=OrganizationInvitationRead,
+)
+def organization_invitation_cancel(
+    organization_id: UUID, invitation_id: UUID, user: CurrentUser, session: SessionDep
+) -> OrganizationInvitationRead:
+    return OrganizationInvitationRead.model_validate(
+        cancel_invitation(session, organization_id, invitation_id, user)
+    )
+
+
 @router.post("/projects", response_model=ProjectRead, status_code=status.HTTP_201_CREATED)
 def create_project(data: ProjectCreate, user: CurrentUser, session: SessionDep) -> ProjectRead:
     project, membership = create_project_with_leader(session, user, data)
@@ -992,9 +1444,7 @@ def designate_project_successor_route(
 def remove_project_successor_route(
     project_id: UUID, user: CurrentUser, session: SessionDep
 ) -> Response:
-    row = get_project_successor_designation(
-        session, project_id=project_id, actor_user_id=user.id
-    )
+    row = get_project_successor_designation(session, project_id=project_id, actor_user_id=user.id)
     if row is None:
         raise HTTPException(status_code=404, detail="Successor designation not found")
     remove_project_successor(
