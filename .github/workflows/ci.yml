@@ -126,7 +126,7 @@ jobs:
           collection = collections[0]
           total = int(collection["total"])
           expected_unit = "item" if total == 1 else "items"
-          if total != 776 or collection["unit"] != expected_unit:
+          if total != 792 or collection["unit"] != expected_unit:
               raise SystemExit(f"unexpected collection: total={total}, unit={collection['unit']}")
           summary_re = re.compile(
               r"^=+\s+(?P<body>.*?)\s+in\s+(?P<seconds>[\d.]+)s"
@@ -153,18 +153,21 @@ jobs:
               if counts[label] != 0:
                   raise SystemExit(f"duplicate {label} count in pytest summary")
               counts[label] = int(token["count"])
-          if (counts["failed"] != 0 or counts["errors"] != 0 or counts["passed"] != 775
+          if (counts["failed"] != 0 or counts["errors"] != 0 or counts["passed"] != 791
                   or counts["skipped"] != 1 or counts["deselected"] != 0):
               raise SystemExit(f"unexpected pytest counts: {counts}")
           if counts["passed"] + counts["skipped"] != total:
               raise SystemExit("summary does not account for all selected tests")
-          skip_lines = [
-              line for line in log.splitlines()
-              if "test_scanner_lease_survives_abrupt_api_worker_exit_windows" in line
-              and "SKIPPED" in line
-              and "Windows process-handle test" in line
-          ]
-          if not skip_lines:
+          log_lines = log.splitlines()
+          expected_skip_node = "test_scanner_lease_survives_abrupt_api_worker_exit_windows"
+          node_was_skipped = any(
+              expected_skip_node in line and "SKIPPED" in line for line in log_lines
+          )
+          expected_skip_reason = re.compile(
+              r"SKIPPED \[1\] tests/test_stage4_storage\.py:\d+: Windows process-handle test"
+          )
+          reason_was_reported = any(expected_skip_reason.fullmatch(line) for line in log_lines)
+          if not node_was_skipped or not reason_was_reported:
               raise SystemExit("expected Windows-only scanner skip was not identified")
           print(json.dumps({"accepted": True, "collected": total, "passed": counts["passed"],
                             "skipped": counts["skipped"], "failures": counts["failed"],

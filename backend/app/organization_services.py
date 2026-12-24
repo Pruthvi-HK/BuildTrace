@@ -118,6 +118,12 @@ def _authorize(
     return actor, membership, episode
 
 
+def _require_verified_email(user: User) -> None:
+    """Require verified mailbox ownership for organization onboarding actions."""
+    if user.email_verification_state != EmailVerificationState.VERIFIED:
+        raise ForbiddenError("Verified email is required")
+
+
 def _lock_org(session: Session, organization_id: UUID, *, update: bool = False) -> Organization:
     _deadlines(session)
     statement = (
@@ -185,6 +191,7 @@ def create_organization(
         actor = require_account_eligible(session, principal.user_id, principal=principal)
     except AccountAuthorizationFailure:
         raise UnauthorizedError("Invalid or expired access token") from None
+    _require_verified_email(actor)
     now = _now(session)
     org = Organization(
         organization_type=organization_type, name=normalized, created_at=now, updated_at=now
@@ -1036,16 +1043,21 @@ def create_invitation(
     actor, _, actor_episode = _authorize(
         session, org, principal, {OrganizationRole.OWNER, OrganizationRole.ADMIN}
     )
+    _require_verified_email(actor)
     if recipient is not None:
         recipient = session.exec(
             select(User).where(User.id == recipient.id).execution_options(populate_existing=True)
         ).first()
-        try:
-            require_account_eligible(session, recipient.id)
-        except AccountAuthorizationFailure:
-            raise ConflictError("Invitation recipient is unavailable") from None
-        if recipient.email_verification_state != EmailVerificationState.VERIFIED:
-            raise ConflictError("Invitation recipient is unavailable")
+        if recipient.email_verification_state == EmailVerificationState.PENDING_CLAIM:
+            if not recipient.is_active or recipient.security_held_at or recipient.anonymized_at:
+                raise ConflictError("Invitation recipient is unavailable")
+        else:
+            try:
+                require_account_eligible(session, recipient.id)
+            except AccountAuthorizationFailure:
+                raise ConflictError("Invitation recipient is unavailable") from None
+            if recipient.email_verification_state != EmailVerificationState.VERIFIED:
+                raise ConflictError("Invitation recipient is unavailable")
     identity = get_or_create_email_identity(session, normalized)
     key_version, key = ensure_email_identity_key(session)
     digest = email_identity_digest(normalized, key)
@@ -1137,6 +1149,7 @@ def cancel_invitation(
 ) -> OrganizationInvitation:
 
     org, actor, episode = _authorize_admin(session, org_id, principal)
+    _require_verified_email(actor)
     row = session.exec(
         select(OrganizationInvitation)
         .where(
@@ -1187,10 +1200,7 @@ def accept_invitation(
         actor = require_account_eligible(session, principal.user_id, principal=principal)
     except AccountAuthorizationFailure:
         raise UnauthorizedError("Invalid or expired access token") from None
-    if actor.email_verification_state != EmailVerificationState.VERIFIED:
-        raise ForbiddenError("Verified email is required")
-    if actor.email_verification_state != EmailVerificationState.VERIFIED:
-        raise ForbiddenError("Verified email is required")
+    _require_verified_email(actor)
     row = session.exec(
         select(OrganizationInvitation)
         .where(
@@ -1303,9 +1313,17 @@ def claim_invitation(
     ).first()
     if organization_id is None:
         raise NotFoundError("Invitation not found")
+    account_id = session.exec(
+        select(User.id).where(func.lower(User.email) == normalized)
+    ).first()
     org = _lock_org(session, organization_id, update=True)
     if org.state != OrganizationState.ACTIVE:
         raise NotFoundError("Invitation not found")
+    account = None
+    if account_id is not None:
+        account = lock_accounts(session, {account_id}).get(account_id)
+        if account is not None and canonical_email(account.email) != normalized:
+            account = None
     key_version, key = ensure_email_identity_key(session)
     address_digest = email_identity_digest(normalized, key)
     identity = session.exec(
@@ -1333,7 +1351,10 @@ def claim_invitation(
         row is None
         or row.state != OrganizationInvitationState.PENDING
         or row.expires_at <= now
-        or row.recipient_user_id is not None
+        or (
+            row.recipient_user_id is not None
+            and (account is None or row.recipient_user_id != account.id)
+        )
         or row.email_identity_id != identity.id
         or row.identity_generation != identity.generation
         or row.key_version != key_version
@@ -1341,19 +1362,47 @@ def claim_invitation(
     ):
         raise NotFoundError("Invitation not found")
     # Account creation and ordinary registration serialize on the keyed email
-    # identity row. Existing/legacy accounts require their authenticated path.
-    existing = session.exec(select(User.id).where(func.lower(User.email) == normalized)).first()
-    if existing is not None:
-        raise ConflictError("Invitation recipient requires authenticated account resolution")
-    user = User(
-        email=normalized,
-        password_hash=password_hash,
-        is_active=True,
-        email_verification_state=EmailVerificationState.VERIFIED,
-        email_verified_at=now,
-    )
-    session.add(user)
-    session.flush()
+    # identity row. Only a pending-claim account may be completed here; legacy,
+    # verified, held, inactive, or historical accounts require their own path.
+    if account is None:
+        appeared = session.exec(
+            select(User.id).where(func.lower(User.email) == normalized)
+        ).first()
+        if appeared is not None:
+            raise ConflictError("Invitation recipient changed; retry claim")
+        user = User(
+            email=normalized,
+            password_hash=password_hash,
+            is_active=True,
+            email_verification_state=EmailVerificationState.VERIFIED,
+            email_verified_at=now,
+        )
+        session.add(user)
+        session.flush()
+    else:
+        from backend.app.account_security import has_protected_history
+
+        has_organization_history = session.exec(
+            select(OrganizationMembershipEpisode.id)
+            .where(OrganizationMembershipEpisode.user_id == account.id)
+            .limit(1)
+        ).first() is not None
+        if (
+            account.email_verification_state != EmailVerificationState.PENDING_CLAIM
+            or not account.is_active
+            or account.security_held_at is not None
+            or account.anonymized_at is not None
+            or has_protected_history(session, account.id)
+            or has_organization_history
+        ):
+            raise ConflictError("Invitation recipient requires authenticated account resolution")
+        user = account
+        user.password_hash = password_hash
+        user.email_verification_state = EmailVerificationState.VERIFIED
+        user.email_verified_at = now
+        user.auth_version += 1
+        session.add(user)
+        session.flush()
     membership = OrganizationMembership(
         organization_id=org.id,
         user_id=user.id,

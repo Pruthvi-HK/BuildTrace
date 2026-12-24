@@ -1,18 +1,20 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
-from threading import Barrier
+from threading import Barrier, Event
+from time import monotonic, sleep
 from uuid import uuid4
 
 import pytest
 from sqlalchemy import event
 from sqlalchemy.exc import IntegrityError
-from sqlmodel import Session, select
+from sqlmodel import Session, select, text
 
 from backend.app.email_delivery import TestCaptureAdapter
 from backend.app.models import (
     EmailVerificationState,
     Organization,
     OrganizationAuditEvent,
+    OrganizationAuditType,
     OrganizationInvitation,
     OrganizationMembership,
     OrganizationMembershipEpisode,
@@ -38,7 +40,13 @@ from backend.app.organization_services import (
     update_division,
 )
 from backend.app.security import AuthenticatedPrincipal
-from backend.app.services import NotFoundError, ServiceError
+from backend.app.services import (
+    ConflictError,
+    ForbiddenError,
+    NotFoundError,
+    ServiceError,
+    UnauthorizedError,
+)
 
 
 def _user(session: Session, label: str) -> User:
@@ -52,6 +60,31 @@ def _user(session: Session, label: str) -> User:
     session.add(user)
     session.flush()
     return user
+
+
+def _set_verification_state(session: Session, user: User, state: EmailVerificationState) -> None:
+    user.email_verification_state = state
+    user.email_verified_at = (
+        datetime.now(UTC) if state == EmailVerificationState.VERIFIED else None
+    )
+    session.add(user)
+    session.commit()
+    session.refresh(user)
+
+
+def _wait_for_database_blocker(engine, blocker_pid: int, waiter_pid: int) -> None:
+    deadline = monotonic() + 5
+    while monotonic() < deadline:
+        with engine.connect() as observer:
+            blockers = observer.execute(
+                text("SELECT pg_blocking_pids(:waiter_pid)"), {"waiter_pid": waiter_pid}
+            ).scalar_one()
+        if blocker_pid in blockers:
+            return
+        sleep(0.01)
+    raise AssertionError(
+        f"expected PostgreSQL account-lock wait: blocker={blocker_pid}, waiter={waiter_pid}"
+    )
 
 
 def test_organization_creation_audit_divisions_and_tenant_binding(session: Session):
@@ -73,6 +106,169 @@ def test_organization_creation_audit_divisions_and_tenant_binding(session: Sessi
     assert "organization.created" in events
     assert "organization.department.changed" in events
     assert "organization.team.changed" in events
+
+
+@pytest.mark.parametrize(
+    ("state", "error_type"),
+    [
+        (EmailVerificationState.LEGACY_UNVERIFIED, ForbiddenError),
+        (EmailVerificationState.PENDING_CLAIM, UnauthorizedError),
+        (EmailVerificationState.MANUAL_REVIEW_REQUIRED, UnauthorizedError),
+    ],
+)
+def test_organization_creation_requires_verified_email_and_leaves_no_history(
+    session: Session, state: EmailVerificationState, error_type: type[Exception]
+):
+    actor = _user(session, "unverified-org-owner")
+    _set_verification_state(session, actor, state)
+    organization_name = f"Rejected organization {uuid4()}"
+
+    with pytest.raises(error_type):
+        create_organization(
+            session,
+            AuthenticatedPrincipal(actor.id, actor.auth_version),
+            OrganizationType.ACADEMIC,
+            organization_name,
+        )
+
+    assert (
+        session.exec(select(Organization).where(Organization.name == organization_name)).first()
+        is None
+    )
+    assert (
+        session.exec(
+            select(OrganizationMembership).where(OrganizationMembership.user_id == actor.id)
+        ).all()
+        == []
+    )
+    assert (
+        session.exec(
+            select(OrganizationAuditEvent).where(OrganizationAuditEvent.actor_user_id == actor.id)
+        ).all()
+        == []
+    )
+
+
+@pytest.mark.parametrize(
+    ("state", "error_type"),
+    [
+        (EmailVerificationState.LEGACY_UNVERIFIED, ForbiddenError),
+        (EmailVerificationState.PENDING_CLAIM, UnauthorizedError),
+        (EmailVerificationState.MANUAL_REVIEW_REQUIRED, UnauthorizedError),
+    ],
+)
+def test_unverified_invitation_actor_cannot_rotate_or_cancel_existing_invitation(
+    session: Session, state: EmailVerificationState, error_type: type[Exception]
+):
+    owner = _user(session, "invitation-owner")
+    recipient = _user(session, "invitation-recipient")
+    principal = AuthenticatedPrincipal(owner.id, owner.auth_version)
+    organization = create_organization(
+        session, principal, OrganizationType.ACADEMIC, f"Invitation org {uuid4()}"
+    )
+    adapter = TestCaptureAdapter()
+    existing = create_invitation(
+        session, organization.id, principal, recipient.email, "test-source", adapter
+    )
+    audit_count = len(
+        session.exec(
+            select(OrganizationAuditEvent).where(
+                OrganizationAuditEvent.organization_id == organization.id
+            )
+        ).all()
+    )
+    _set_verification_state(session, owner, state)
+    stale_principal = AuthenticatedPrincipal(owner.id, owner.auth_version)
+
+    with pytest.raises(error_type):
+        create_invitation(
+            session, organization.id, stale_principal, recipient.email, "test-source", adapter
+        )
+    with pytest.raises(error_type):
+        cancel_invitation(session, organization.id, existing.id, stale_principal)
+
+    session.refresh(existing)
+    assert existing.state == "pending"
+    assert len(adapter.messages) == 1
+    assert (
+        len(
+            session.exec(
+                select(OrganizationInvitation).where(
+                    OrganizationInvitation.organization_id == organization.id
+                )
+            ).all()
+        )
+        == 1
+    )
+    assert (
+        len(
+            session.exec(
+                select(OrganizationAuditEvent).where(
+                    OrganizationAuditEvent.organization_id == organization.id
+                )
+            ).all()
+        )
+        == audit_count
+    )
+
+
+def test_verified_member_without_invitation_role_cannot_issue_or_cancel(
+    session: Session,
+):
+    owner = _user(session, "invitation-owner")
+    member = _user(session, "invitation-member")
+    recipient = _user(session, "invitation-recipient")
+    owner_principal = AuthenticatedPrincipal(owner.id, owner.auth_version)
+    organization = create_organization(
+        session, owner_principal, OrganizationType.CORPORATE, f"Invitation roles {uuid4()}"
+    )
+    adapter = TestCaptureAdapter()
+    invitation = create_invitation(
+        session, organization.id, owner_principal, member.email, "test-source", adapter
+    )
+    accept_invitation(
+        session, adapter.messages[0].token, AuthenticatedPrincipal(member.id, member.auth_version)
+    )
+    recipient_invitation = create_invitation(
+        session, organization.id, owner_principal, recipient.email, "test-source", adapter
+    )
+
+    with pytest.raises(ForbiddenError):
+        create_invitation(
+            session,
+            organization.id,
+            AuthenticatedPrincipal(member.id, member.auth_version),
+            f"new-recipient-{uuid4()}@example.test",
+            "test-source",
+            adapter,
+        )
+    with pytest.raises(ForbiddenError):
+        cancel_invitation(
+            session,
+            organization.id,
+            recipient_invitation.id,
+            AuthenticatedPrincipal(member.id, member.auth_version),
+        )
+
+    session.refresh(recipient_invitation)
+    assert invitation.state == "accepted"
+    assert recipient_invitation.state == "pending"
+    assert len(adapter.messages) == 2
+
+
+def test_legacy_unverified_account_retains_independent_project_creation(session: Session):
+    from backend.app.models import Project
+    from backend.app.schemas import ProjectCreate
+    from backend.app.services import create_project_with_leader
+
+    actor = _user(session, "legacy-independent-leader")
+    _set_verification_state(session, actor, EmailVerificationState.LEGACY_UNVERIFIED)
+
+    project, _ = create_project_with_leader(
+        session, actor, ProjectCreate(name=f"Independent legacy project {uuid4()}")
+    )
+
+    assert session.get(Project, project.id).organization_id is None
 
 
 def test_division_membership_is_explicit_historical_and_ends_on_archive(session: Session):
@@ -169,6 +365,73 @@ def test_invitation_acceptance_binds_verified_identity_and_is_single_use(session
             adapter.messages[0].token,
             AuthenticatedPrincipal(recipient.id, recipient.auth_version),
         )
+
+
+@pytest.mark.parametrize(
+    "state",
+    [
+        EmailVerificationState.PENDING_CLAIM,
+        EmailVerificationState.LEGACY_UNVERIFIED,
+        EmailVerificationState.MANUAL_REVIEW_REQUIRED,
+    ],
+)
+def test_unverified_account_cannot_accept_invitation_or_create_membership(
+    session: Session, state: EmailVerificationState
+):
+    owner = _user(session, "verified-invitation-owner")
+    recipient = _user(session, "unverified-invitee")
+    organization = create_organization(
+        session,
+        AuthenticatedPrincipal(owner.id, owner.auth_version),
+        OrganizationType.ACADEMIC,
+        f"Verified acceptance {uuid4()}",
+    )
+    adapter = TestCaptureAdapter()
+    invitation = create_invitation(
+        session,
+        organization.id,
+        AuthenticatedPrincipal(owner.id, owner.auth_version),
+        recipient.email,
+        "test-source",
+        adapter,
+    )
+    _set_verification_state(session, recipient, state)
+    audit_count = len(
+        session.exec(
+            select(OrganizationAuditEvent).where(
+                OrganizationAuditEvent.organization_id == organization.id
+            )
+        ).all()
+    )
+
+    with pytest.raises(ServiceError):
+        accept_invitation(
+            session,
+            adapter.messages[0].token,
+            AuthenticatedPrincipal(recipient.id, recipient.auth_version),
+        )
+
+    session.refresh(invitation)
+    assert invitation.state == "pending"
+    assert (
+        session.exec(
+            select(OrganizationMembershipEpisode).where(
+                OrganizationMembershipEpisode.organization_id == organization.id,
+                OrganizationMembershipEpisode.user_id == recipient.id,
+            )
+        ).all()
+        == []
+    )
+    assert (
+        len(
+            session.exec(
+                select(OrganizationAuditEvent).where(
+                    OrganizationAuditEvent.organization_id == organization.id
+                )
+            ).all()
+        )
+        == audit_count
+    )
 
 
 def test_role_change_preserves_generation_and_owner_transfer_is_atomic(session: Session):
@@ -356,6 +619,84 @@ def test_concurrent_invitation_acceptance_is_single_use(test_engine):
         assert len(episodes) == 1
 
 
+def test_invitation_rechecks_owner_email_verification_after_account_lock_wait(test_engine):
+    owner_id = uuid4()
+    adapter = TestCaptureAdapter()
+    with Session(test_engine) as setup:
+        owner = _user(setup, "locked-invitation-owner")
+        recipient = _user(setup, "locked-invitation-recipient")
+        owner_id = owner.id
+        organization = create_organization(
+            setup,
+            AuthenticatedPrincipal(owner.id, owner.auth_version),
+            OrganizationType.ACADEMIC,
+            f"Locked invitation {uuid4()}",
+        )
+        organization_id = organization.id
+        owner_version = owner.auth_version
+        recipient_email = recipient.email
+
+    worker_started = Event()
+    worker_pid: list[int] = []
+
+    def issue_invitation() -> str:
+        with Session(test_engine) as worker:
+            worker_pid.append(worker.exec(text("SELECT pg_backend_pid()")).one()[0])
+            worker_started.set()
+            try:
+                create_invitation(
+                    worker,
+                    organization_id,
+                    AuthenticatedPrincipal(owner_id, owner_version),
+                    recipient_email,
+                    "test-source",
+                    adapter,
+                )
+            except ForbiddenError:
+                return "rejected"
+            return "created"
+
+    with Session(test_engine) as blocker:
+        blocker_pid = blocker.exec(text("SELECT pg_backend_pid()")).one()[0]
+        locked_owner = blocker.exec(
+            select(User)
+            .where(User.id == owner_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        ).one()
+        locked_owner.email_verification_state = EmailVerificationState.LEGACY_UNVERIFIED
+        locked_owner.email_verified_at = None
+        blocker.flush()
+
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            future = executor.submit(issue_invitation)
+            assert worker_started.wait(timeout=3), "invitation worker did not start"
+            _wait_for_database_blocker(test_engine, blocker_pid, worker_pid[0])
+            blocker.commit()
+            assert future.result(timeout=8) == "rejected"
+
+    with Session(test_engine) as verify:
+        assert (
+            verify.exec(
+                select(OrganizationInvitation).where(
+                    OrganizationInvitation.organization_id == organization_id
+                )
+            ).all()
+            == []
+        )
+        assert (
+            len(
+                verify.exec(
+                    select(OrganizationAuditEvent).where(
+                        OrganizationAuditEvent.organization_id == organization_id
+                    )
+                ).all()
+            )
+            == 1
+        )
+    assert adapter.messages == []
+
+
 def test_pre_registration_invitation_claim_creates_verified_member_atomically(session: Session):
     owner = _user(session, "org-owner")
     organization = create_organization(
@@ -390,6 +731,235 @@ def test_pre_registration_invitation_claim_creates_verified_member_atomically(se
         .role
         == OrganizationRole.MEMBER
     )
+
+
+def test_pre_registration_invitation_claim_resets_existing_pending_account(session: Session):
+    owner = _user(session, "pending-claim-inviter")
+    organization = create_organization(
+        session,
+        AuthenticatedPrincipal(owner.id, owner.auth_version),
+        OrganizationType.ACADEMIC,
+        f"Pending invitation claim {uuid4()}",
+    )
+    email = f"pending-invitee-{uuid4()}@example.test"
+    adapter = TestCaptureAdapter()
+    invitation = create_invitation(
+        session,
+        organization.id,
+        AuthenticatedPrincipal(owner.id, owner.auth_version),
+        email,
+        "test-source",
+        adapter,
+    )
+    pending = User(
+        email=email,
+        password_hash="possibly-attacker-selected-password-hash",
+        is_active=True,
+        email_verification_state=EmailVerificationState.PENDING_CLAIM,
+        email_verified_at=None,
+    )
+    session.add(pending)
+    session.commit()
+    session.refresh(pending)
+    old_auth_version = pending.auth_version
+
+    episode = claim_invitation(
+        session, adapter.messages[0].token, email, "Mailbox-owner-selected-password-2026!"
+    )
+
+    session.refresh(pending)
+    assert episode.user_id == pending.id
+    assert pending.email_verification_state == EmailVerificationState.VERIFIED
+    assert pending.email_verified_at is not None
+    assert pending.password_hash != "possibly-attacker-selected-password-hash"
+    assert pending.auth_version == old_auth_version + 1
+    assert session.get(OrganizationInvitation, invitation.id).state == "accepted"
+    assert episode.role == OrganizationRole.MEMBER
+    assert (
+        len(
+            session.exec(
+                select(OrganizationAuditEvent).where(
+                    OrganizationAuditEvent.organization_id == organization.id,
+                    OrganizationAuditEvent.event_type == OrganizationAuditType.INVITATION_ACCEPTED,
+                )
+            ).all()
+        )
+        == 1
+    )
+
+
+def test_invitation_can_bind_existing_pending_recipient_for_mailbox_claim(session: Session):
+    owner = _user(session, "pending-recipient-inviter")
+    recipient = User(
+        email=f"pending-before-invite-{uuid4()}@example.test",
+        password_hash="possibly-attacker-selected-password-hash",
+        is_active=True,
+        email_verification_state=EmailVerificationState.PENDING_CLAIM,
+        email_verified_at=None,
+    )
+    session.add(recipient)
+    session.commit()
+    session.refresh(recipient)
+    organization = create_organization(
+        session,
+        AuthenticatedPrincipal(owner.id, owner.auth_version),
+        OrganizationType.CORPORATE,
+        f"Pending recipient organization {uuid4()}",
+    )
+    adapter = TestCaptureAdapter()
+    invitation = create_invitation(
+        session,
+        organization.id,
+        AuthenticatedPrincipal(owner.id, owner.auth_version),
+        recipient.email,
+        "test-source",
+        adapter,
+    )
+    assert invitation.recipient_user_id == recipient.id
+
+    episode = claim_invitation(
+        session,
+        adapter.messages[0].token,
+        recipient.email,
+        "Mailbox-owner-selected-password-2026!",
+    )
+
+    session.refresh(recipient)
+    assert episode.user_id == recipient.id
+    assert recipient.email_verification_state == EmailVerificationState.VERIFIED
+    assert recipient.password_hash != "possibly-attacker-selected-password-hash"
+    assert session.get(OrganizationInvitation, invitation.id).state == "accepted"
+
+
+def test_pre_registration_claim_rechecks_pending_account_after_lock_wait(test_engine):
+    email = f"pending-race-{uuid4()}@example.test"
+    with Session(test_engine) as setup:
+        owner = _user(setup, "pending-claim-race-owner")
+        organization = create_organization(
+            setup,
+            AuthenticatedPrincipal(owner.id, owner.auth_version),
+            OrganizationType.ACADEMIC,
+            f"Pending claim lock race {uuid4()}",
+        )
+        adapter = TestCaptureAdapter()
+        invitation = create_invitation(
+            setup,
+            organization.id,
+            AuthenticatedPrincipal(owner.id, owner.auth_version),
+            email,
+            "test-source",
+            adapter,
+        )
+        pending = User(
+            email=email,
+            password_hash="pre-claim-password-hash",
+            is_active=True,
+            email_verification_state=EmailVerificationState.PENDING_CLAIM,
+            email_verified_at=None,
+        )
+        setup.add(pending)
+        setup.commit()
+        organization_id = organization.id
+        invitation_id = invitation.id
+        pending_id = pending.id
+        token = adapter.messages[0].token
+
+    worker_started = Event()
+    worker_pid: list[int] = []
+
+    def claim() -> str:
+        with Session(test_engine) as worker:
+            worker_pid.append(worker.exec(text("SELECT pg_backend_pid()")).one()[0])
+            worker_started.set()
+            try:
+                claim_invitation(worker, token, email, "Mailbox-owner-selected-password-2026!")
+            except ConflictError:
+                return "rejected"
+            return "claimed"
+
+    with Session(test_engine) as blocker:
+        blocker_pid = blocker.exec(text("SELECT pg_backend_pid()")).one()[0]
+        pending_account = blocker.exec(
+            select(User)
+            .where(User.id == pending_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        ).one()
+        pending_account.email_verification_state = EmailVerificationState.LEGACY_UNVERIFIED
+        blocker.flush()
+
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            future = executor.submit(claim)
+            assert worker_started.wait(timeout=3), "claim worker did not start"
+            _wait_for_database_blocker(test_engine, blocker_pid, worker_pid[0])
+            blocker.commit()
+            assert future.result(timeout=8) == "rejected"
+
+    with Session(test_engine) as verify:
+        current = verify.get(User, pending_id)
+        assert current.email_verification_state == EmailVerificationState.LEGACY_UNVERIFIED
+        assert current.password_hash == "pre-claim-password-hash"
+        assert verify.get(OrganizationInvitation, invitation_id).state == "pending"
+        assert (
+            verify.exec(
+                select(OrganizationMembershipEpisode).where(
+                    OrganizationMembershipEpisode.organization_id == organization_id,
+                    OrganizationMembershipEpisode.user_id == pending_id,
+                )
+            ).all()
+            == []
+        )
+        assert (
+            verify.exec(
+                select(OrganizationAuditEvent).where(
+                    OrganizationAuditEvent.organization_id == organization_id,
+                    OrganizationAuditEvent.event_type == OrganizationAuditType.INVITATION_ACCEPTED,
+                )
+            ).all()
+            == []
+        )
+
+
+def test_pre_registration_claim_cannot_replace_existing_legacy_account(session: Session):
+    owner = _user(session, "claim-owner")
+    organization = create_organization(
+        session,
+        AuthenticatedPrincipal(owner.id, owner.auth_version),
+        OrganizationType.ACADEMIC,
+        f"Claim legacy account {uuid4()}",
+    )
+    email = f"existing-legacy-{uuid4()}@example.test"
+    adapter = TestCaptureAdapter()
+    invitation = create_invitation(
+        session,
+        organization.id,
+        AuthenticatedPrincipal(owner.id, owner.auth_version),
+        email,
+        "test-source",
+        adapter,
+    )
+    legacy = User(
+        email=email,
+        password_hash="legacy-test-hash",
+        is_active=True,
+        email_verification_state=EmailVerificationState.LEGACY_UNVERIFIED,
+        email_verified_at=None,
+    )
+    session.add(legacy)
+    session.commit()
+    session.refresh(legacy)
+
+    with pytest.raises(ServiceError, match="authenticated account resolution"):
+        claim_invitation(session, adapter.messages[0].token, email, "New-test-password-2026!")
+
+    session.refresh(invitation)
+    assert invitation.state == "pending"
+    assert session.exec(
+        select(OrganizationMembershipEpisode).where(
+            OrganizationMembershipEpisode.organization_id == organization.id,
+            OrganizationMembershipEpisode.user_id == legacy.id,
+        )
+    ).all() == []
 
 
 def test_cross_tenant_team_department_association_is_rejected(session: Session):
