@@ -31,6 +31,7 @@ from backend.app.models import (
     OrganizationMembership,
     OrganizationMembershipEpisode,
     OrganizationMembershipState,
+    OrganizationRole,
     PlatformSecurityApproval,
     PlatformSecurityCase,
     PlatformSecurityGovernance,
@@ -46,6 +47,7 @@ from backend.app.project_access import (
     lock_current_organization_membership,
     lock_project_organization,
     project_membership_tenant_current,
+    structural_organization_owner_id,
 )
 from backend.app.security_audit import PlatformAuditType, append_platform_security_event
 from backend.app.services import ConflictError, ForbiddenError, NotFoundError, _atomic
@@ -288,6 +290,18 @@ def _eligible_project_account(account: User, membership: Membership) -> bool:
     )
 
 
+def _require_successor_expansion_authority(
+    session: Session, project: Project, actor_id: UUID, owner: User | None
+) -> None:
+    if project.organization_id is None:
+        return
+    current = lock_current_organization_membership(session, project, actor_id)
+    if current is not None and current[1].role == OrganizationRole.ADMIN and (
+        owner is None or owner.security_held_at is not None
+    ):
+        raise ForbiddenError("Organization is limited to containment operations")
+
+
 def _require_successor_actor(
     session: Session, account: User, membership: Membership | None
 ) -> Membership:
@@ -400,7 +414,13 @@ def designate_project_successor(
         linked = is_organization_project(session, project)
         if not linked and project.archived_at is not None:
             raise ConflictError("Archived projects cannot be modified")
-        accounts = _lock_accounts(session, {actor_user_id, nominee_user_id})
+        owner_id = (
+            structural_organization_owner_id(session, project.organization_id)
+            if project.organization_id is not None else None
+        )
+        accounts = _lock_accounts(
+            session, {actor_user_id, nominee_user_id, *({owner_id} if owner_id else set())}
+        )
         principal = current_principal(session)
         if principal is not None and (
             principal.user_id != actor_user_id
@@ -414,6 +434,9 @@ def designate_project_successor(
         nominee = memberships.get(nominee_user_id)
         if linked:
             _require_successor_actor(session, accounts[actor_user_id], leader)
+            _require_successor_expansion_authority(
+                session, project, actor_user_id, accounts.get(owner_id) if owner_id else None
+            )
             if project.archived_at is not None:
                 raise ConflictError("Archived projects cannot be modified")
         if (
@@ -486,14 +509,21 @@ def _change_consent(
                 Membership.left_at.is_(None),
             )
         ).first()
-        accounts = _lock_accounts(
-            session, {actor_user_id, *({leader_preview} if leader_preview else set())}
+        owner_id = (
+            structural_organization_owner_id(session, project.organization_id)
+            if action == "accept" and project.organization_id is not None else None
         )
+        account_ids = {actor_user_id, *({leader_preview} if leader_preview else set())}
+        accounts = _lock_accounts(session, account_ids | ({owner_id} if owner_id else set()))
         user = accounts[actor_user_id]
         memberships = _lock_project_memberships(
             session, project_id, {actor_user_id, *({leader_preview} if leader_preview else set())}
         )
         membership = _require_successor_actor(session, user, memberships.get(actor_user_id))
+        if action == "accept":
+            _require_successor_expansion_authority(
+                session, project, actor_user_id, accounts.get(owner_id) if owner_id else None
+            )
         structural_leader = memberships.get(leader_preview) if leader_preview else None
         frozen = bool(
             structural_leader is None

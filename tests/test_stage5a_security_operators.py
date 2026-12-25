@@ -631,12 +631,23 @@ def test_emergency_hold_does_not_require_target_identity_proof(session, monkeypa
     from backend.app.models import OrganizationAuditEvent, OrganizationRole, OrganizationType
     from backend.app.organization_services import (
         accept_invitation,
+        cancel_invitation,
         change_member,
+        create_department,
         create_invitation,
         create_organization,
+        update_organization,
     )
-    from backend.app.schemas import ProjectCreate
-    from backend.app.services import NotFoundError, UnauthorizedError, create_project_with_leader
+    from backend.app.schemas import ProjectCreate, ProjectUpdate
+    from backend.app.services import (
+        ForbiddenError,
+        NotFoundError,
+        UnauthorizedError,
+        add_project_member,
+        create_project_with_leader,
+        get_project_for_member,
+        update_project,
+    )
 
     first_id, second_id, target_id = uuid4(), uuid4(), uuid4()
     first = _verified_user(first_id)
@@ -673,6 +684,22 @@ def test_emergency_hold_does_not_require_target_identity_proof(session, monkeypa
         ProjectCreate(name="Before owner hold", organization_id=organization_id),
     )
     assert linked_project.organization_id == organization_id
+    linked_project_id = linked_project.id
+    member, invitee = (_verified_user(uuid4()) for _ in range(2))
+    session.add_all([member, invitee])
+    session.commit()
+    member_id, invitee_id = member.id, invitee.id
+    member_principal = AuthenticatedPrincipal(member_id, member.auth_version)
+    invitee_principal = AuthenticatedPrincipal(invitee_id, invitee.auth_version)
+    create_invitation(
+        session, organization_id, owner_principal, member.email, "hold-test", delivery
+    )
+    accept_invitation(session, delivery.messages[-1].token, member_principal)
+    add_project_member(session, leader.id, linked_project_id, member_id, ProjectRole.STUDENT)
+    pending = create_invitation(
+        session, organization_id, owner_principal, invitee.email, "hold-test", delivery
+    )
+    pending_id, pending_token = pending.id, delivery.messages[-1].token
     project = Project(name="Held membership remains historical", created_by_user_id=leader.id)
     session.add(project)
     session.flush()
@@ -747,6 +774,32 @@ def test_emergency_hold_does_not_require_target_identity_proof(session, monkeypa
     session.rollback()
     assert set(session.exec(audit_ids).all()) == audit_before
     assert session.exec(select(Project).where(Project.name == "During owner hold")).first() is None
+    suspended = change_member(session, organization_id, member_id, admin_principal, "suspend")
+    assert suspended.state == "suspended"
+    audit_after_suspension = set(session.exec(audit_ids).all())
+    for mutate in (
+        lambda: change_member(session, organization_id, member_id, admin_principal, "restore"),
+        lambda: create_department(session, organization_id, admin_principal, "Denied division"),
+        lambda: update_organization(session, organization_id, admin_principal, name="Denied"),
+        lambda: update_project(
+            session, admin_principal.user_id, linked_project_id, ProjectUpdate(name="Denied")
+        ),
+        lambda: create_invitation(
+            session, organization_id, admin_principal, invitee.email, "hold-test", delivery
+        ),
+    ):
+        with pytest.raises(ForbiddenError, match="containment"):
+            mutate()
+        session.rollback()
+    with pytest.raises(NotFoundError, match="Invitation not found"):
+        accept_invitation(session, pending_token, invitee_principal)
+    session.rollback()
+    with pytest.raises(NotFoundError):
+        get_project_for_member(session, linked_project_id, member_id)
+    session.rollback()
+    assert set(session.exec(audit_ids).all()) == audit_after_suspension
+    cancelled = cancel_invitation(session, organization_id, pending_id, admin_principal)
+    assert cancelled.state == "cancelled"
 
     with pytest.raises(UnauthorizedError):
         create_project_with_leader(

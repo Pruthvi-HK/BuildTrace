@@ -44,7 +44,10 @@ from backend.app.models import (
 from backend.app.models import (
     Membership as ProjectMembership,
 )
-from backend.app.project_access import organization_projects_supported
+from backend.app.project_access import (
+    organization_projects_supported,
+    structural_organization_owner_id,
+)
 from backend.app.security import AuthenticatedPrincipal, hash_password
 from backend.app.services import (
     ConflictError,
@@ -130,6 +133,19 @@ def _require_verified_email(user: User) -> None:
         raise ForbiddenError("Verified email is required")
 
 
+def _lock_owner_and_accounts(
+    session: Session, org: Organization, account_ids: set[UUID]
+) -> tuple[User | None, dict[UUID, User]]:
+    owner_id = structural_organization_owner_id(session, org.id)
+    accounts = lock_accounts(session, account_ids | ({owner_id} if owner_id is not None else set()))
+    return accounts.get(owner_id) if owner_id is not None else None, accounts
+
+
+def _require_unheld_owner(owner: User | None) -> None:
+    if owner is None or owner.security_held_at is not None:
+        raise ForbiddenError("Organization is limited to containment operations")
+
+
 def _lock_org(session: Session, organization_id: UUID, *, update: bool = False) -> Organization:
     _deadlines(session)
     statement = (
@@ -156,23 +172,23 @@ def _audit(
     *,
     target: OrganizationMembershipEpisode | None = None,
     metadata: dict[str, object] | None = None,
-) -> None:
-    session.add(
-        OrganizationAuditEvent(
-            organization_id=org.id,
-            actor_kind="member",
-            actor_user_id=actor_id,
-            actor_membership_episode_id=actor_episode.id,
-            actor_generation=actor_episode.generation,
-            event_type=event,
-            target_user_id=target.user_id if target else None,
-            target_membership_episode_id=target.id if target else None,
-            target_generation=target.generation if target else None,
-            correlation_id=uuid4(),
-            occurred_at=_now(session),
-            event_metadata=metadata or {},
-        )
+) -> OrganizationAuditEvent:
+    event_row = OrganizationAuditEvent(
+        organization_id=org.id,
+        actor_kind="member",
+        actor_user_id=actor_id,
+        actor_membership_episode_id=actor_episode.id,
+        actor_generation=actor_episode.generation,
+        event_type=event,
+        target_user_id=target.user_id if target else None,
+        target_membership_episode_id=target.id if target else None,
+        target_generation=target.generation if target else None,
+        correlation_id=uuid4(),
+        occurred_at=_now(session),
+        event_metadata=metadata or {},
     )
+    session.add(event_row)
+    return event_row
 
 
 def _commit(session: Session) -> None:
@@ -281,9 +297,40 @@ def update_organization(
     name: str | None = None,
     lifecycle: str | None = None,
 ) -> Organization:
+    org, _ = _update_organization(
+        session, organization_id, principal, name=name, lifecycle=lifecycle
+    )
+    return org
+
+
+def transition_organization(
+    session: Session,
+    organization_id: UUID,
+    principal: AuthenticatedPrincipal,
+    *,
+    lifecycle: str,
+    reason_code: str,
+) -> tuple[Organization, UUID]:
+    org, event_id = _update_organization(
+        session, organization_id, principal, lifecycle=lifecycle, reason_code=reason_code
+    )
+    assert event_id is not None
+    return org, event_id
+
+
+def _update_organization(
+    session: Session,
+    organization_id: UUID,
+    principal: AuthenticatedPrincipal,
+    *,
+    name: str | None = None,
+    lifecycle: str | None = None,
+    reason_code: str | None = None,
+) -> tuple[Organization, UUID | None]:
     org = _lock_org(session, organization_id, update=True)
     if lifecycle is None and org.state != OrganizationState.ACTIVE:
         raise ConflictError("Organization is not active")
+    owner, _ = _lock_owner_and_accounts(session, org, {principal.user_id})
     actor, _, episode = _authorize(
         session,
         org,
@@ -292,13 +339,13 @@ def update_organization(
         if lifecycle is None
         else {OrganizationRole.OWNER},
     )
+    _require_unheld_owner(owner)
     now = _now(session)
-    prior_state = org.state
+    prior_state = OrganizationState(org.state)
     if name is not None:
         normalized = name.strip()
         if not normalized or len(normalized) > 160:
             raise OrganizationInputError("Organization name is invalid")
-        org.name = normalized
     if lifecycle is not None:
         if lifecycle not in {"suspended", "active", "archived"}:
             raise OrganizationInputError("Organization lifecycle state is invalid")
@@ -307,30 +354,39 @@ def update_organization(
         ) or (org.state == OrganizationState.SUSPENDED and lifecycle in {"active", "archived"})
         if not valid:
             raise ConflictError("Organization lifecycle transition is invalid")
+        if lifecycle == "archived":
+            # Project writers acquire the organization lock before changing project
+            # state. Read under that lock without taking a project lock in reverse.
+            open_project = session.exec(
+                select(Project.id)
+                .where(Project.organization_id == org.id, Project.archived_at.is_(None))
+                .limit(1)
+            ).first()
+            if open_project is not None:
+                raise ConflictError("Archive active organization projects first")
         org.state = OrganizationState(lifecycle)
         org.suspended_at = now if lifecycle == "suspended" else None
         org.archived_at = now if lifecycle == "archived" else None
-        _audit(
-            session,
-            org,
-            actor.id,
-            episode,
-            OrganizationAuditType.LIFECYCLE_CHANGED,
-            metadata={"from_state": prior_state.value, "to_state": lifecycle},
-        )
+    if name is not None:
+        org.name = normalized
+    # Stage every field before audit construction can flush the archival update.
     org.updated_at = now
-    if name is not None and lifecycle is None:
-        _audit(
+    event_id = None
+    if lifecycle is not None or name is not None:
+        metadata = {"from_state": prior_state.value, "to_state": lifecycle or prior_state.value}
+        if reason_code is not None:
+            metadata["reason_code"] = reason_code
+        event_id = _audit(
             session,
             org,
             actor.id,
             episode,
             OrganizationAuditType.LIFECYCLE_CHANGED,
-            metadata={"from_state": org.state.value, "to_state": org.state.value},
-        )
+            metadata=metadata,
+        ).id
     _commit(session)
     session.refresh(org)
-    return org
+    return org, event_id
 
 
 def _member_for_update(
@@ -386,7 +442,7 @@ def change_member(
     role: OrganizationRole | None = None,
 ) -> OrganizationMembershipEpisode:
     org = _lock_org(session, organization_id, update=True)
-    lock_accounts(session, {principal.user_id, target_user_id})
+    owner, _ = _lock_owner_and_accounts(session, org, {principal.user_id, target_user_id})
     actor, _, actor_episode = _authorize(
         session, org, principal, {OrganizationRole.OWNER, OrganizationRole.ADMIN}
     )
@@ -397,6 +453,8 @@ def change_member(
         raise ConflictError("The accountable owner must be changed by ownership transfer")
     if actor_episode.role == OrganizationRole.ADMIN and old.role != OrganizationRole.MEMBER:
         raise ForbiddenError("Organization action is not permitted")
+    if action != "suspend" or old.role != OrganizationRole.MEMBER:
+        _require_unheld_owner(owner)
     now = _now(session)
     if action == "suspend":
         if old.state != OrganizationMembershipState.ACTIVE:
@@ -677,14 +735,19 @@ def transfer_owner(
 
 
 def _authorize_admin(
-    session: Session, org_id: UUID, principal: AuthenticatedPrincipal
+    session: Session, org_id: UUID, principal: AuthenticatedPrincipal, *, cancellation: bool = False
 ) -> tuple[Organization, User, OrganizationMembershipEpisode]:
     org = _lock_org(session, org_id, update=True)
-    if org.state != OrganizationState.ACTIVE:
+    owner, _ = _lock_owner_and_accounts(session, org, {principal.user_id})
+    if org.state != OrganizationState.ACTIVE and not (
+        cancellation and org.state == OrganizationState.SUSPENDED
+    ):
         raise ConflictError("Organization is not active")
     actor, _, episode = _authorize(
         session, org, principal, {OrganizationRole.OWNER, OrganizationRole.ADMIN}
     )
+    if not cancellation:
+        _require_unheld_owner(owner)
     return org, actor, episode
 
 
@@ -902,12 +965,13 @@ def change_division_membership(
     add: bool,
 ) -> DepartmentMembershipEpisode | TeamMembershipEpisode | None:
     org = _lock_org(session, org_id, update=True)
-    lock_accounts(session, {principal.user_id, target_user_id})
+    owner, _ = _lock_owner_and_accounts(session, org, {principal.user_id, target_user_id})
     if org.state != OrganizationState.ACTIVE:
         raise ConflictError("Organization is not active")
     actor, _, actor_episode = _authorize(
         session, org, principal, {OrganizationRole.OWNER, OrganizationRole.ADMIN}
     )
+    _require_unheld_owner(owner)
     model = (
         DepartmentMembershipEpisode
         if kind == "department"
@@ -1107,11 +1171,12 @@ def create_invitation(
     ids = {principal.user_id}
     if recipient is not None:
         ids.add(recipient.id)
-    lock_accounts(session, ids)
+    owner, _ = _lock_owner_and_accounts(session, org, ids)
     actor, _, actor_episode = _authorize(
         session, org, principal, {OrganizationRole.OWNER, OrganizationRole.ADMIN}
     )
     _require_verified_email(actor)
+    _require_unheld_owner(owner)
     if recipient is not None:
         recipient = session.exec(
             select(User).where(User.id == recipient.id).execution_options(populate_existing=True)
@@ -1216,7 +1281,7 @@ def cancel_invitation(
     session: Session, org_id: UUID, invitation_id: UUID, principal: AuthenticatedPrincipal
 ) -> OrganizationInvitation:
 
-    org, actor, episode = _authorize_admin(session, org_id, principal)
+    org, actor, episode = _authorize_admin(session, org_id, principal, cancellation=True)
     _require_verified_email(actor)
     row = session.exec(
         select(OrganizationInvitation)
@@ -1263,12 +1328,14 @@ def accept_invitation(
     if candidate is None:
         raise NotFoundError("Invitation not found")
     org = _lock_org(session, candidate)
-    lock_accounts(session, {principal.user_id})
+    owner, _ = _lock_owner_and_accounts(session, org, {principal.user_id})
     try:
         actor = require_account_eligible(session, principal.user_id, principal=principal)
     except AccountAuthorizationFailure:
         raise UnauthorizedError("Invalid or expired access token") from None
     _require_verified_email(actor)
+    if owner is None or owner.security_held_at is not None:
+        raise NotFoundError("Invitation not found")
     row = session.exec(
         select(OrganizationInvitation)
         .where(
@@ -1395,9 +1462,14 @@ def claim_invitation(
     org = _lock_org(session, organization_id, update=True)
     if org.state != OrganizationState.ACTIVE:
         raise NotFoundError("Invitation not found")
+    owner, accounts = _lock_owner_and_accounts(
+        session, org, {account_id} if account_id is not None else set()
+    )
+    if owner is None or owner.security_held_at is not None:
+        raise NotFoundError("Invitation not found")
     account = None
     if account_id is not None:
-        account = lock_accounts(session, {account_id}).get(account_id)
+        account = accounts.get(account_id)
         if account is not None and canonical_email(account.email) != normalized:
             account = None
     key_version, key = ensure_email_identity_key(session)

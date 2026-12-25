@@ -1,5 +1,5 @@
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager
 from threading import Event
 from uuid import uuid4
@@ -16,7 +16,8 @@ from backend.app.account_security import AccountSecurityUnavailable, require_v2
 
 
 def _wait_until_relation_blocked_by(
-    engine, blocker_pid: int, schema: str, relation_name: str, timeout: float = 3.0
+    engine, blocker_pid: int, schema: str, relation_name: str, timeout: float = 3.0,
+    *, waiter_pid: int | None = None,
 ) -> None:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -27,9 +28,13 @@ def _wait_until_relation_blocked_by(
                     "JOIN pg_class relation ON relation.oid=waiting.relation "
                     "JOIN pg_namespace namespace ON namespace.oid=relation.relnamespace "
                     "WHERE NOT waiting.granted AND :blocker_pid=ANY(pg_blocking_pids(waiting.pid)) "
-                    "AND namespace.nspname=:schema AND relation.relname=:relation)"
+                    "AND namespace.nspname=:schema AND relation.relname=:relation "
+                    "AND waiting.pid=COALESCE(:waiter_pid, waiting.pid))"
                 ),
-                {"blocker_pid": blocker_pid, "schema": schema, "relation": relation_name},
+                {
+                    "blocker_pid": blocker_pid, "schema": schema, "relation": relation_name,
+                    "waiter_pid": waiter_pid,
+                },
             ).scalar_one()
         if blocked:
             return
@@ -204,46 +209,41 @@ def test_upgrade_first_serializes_before_v2_registration_and_commits_complete_cl
             connect_args={"options": f"-csearch_path={schema}"},
         )
         email = f"migration-first-registration-{uuid4()}@example.edu"
+        password_hash = hash_password("v2-migration-registration-password")
         upgrade_holds_locks, release_upgrade = Event(), Event()
-        registration_started = Event()
-        migration_pid: list[int] = []
+        migration_pid, registration_pid = Future(), Future()
         executor = ThreadPoolExecutor(max_workers=2)
 
         def upgrade():
             with schema_engine.connect() as connection:
-                migration_pid.append(
+                migration_pid.set_result(
                     connection.execute(text("SELECT pg_backend_pid()")).scalar_one()
                 )
                 connection.commit()
-
-                def pause_after_table_lock(_conn, _cursor, statement, _params, _context, _many):
-                    if statement.startswith("LOCK TABLE projects, users,"):
-                        upgrade_holds_locks.set()
-                        if not release_upgrade.wait(8):
-                            raise TimeoutError("migration lock holder was not released")
-
-                event.listen(connection, "after_cursor_execute", pause_after_table_lock)
-                try:
+                # Observe the real protocol lock before commit, without charging registration
+                # for all the migrations between revision 0010 and head.
+                with connection.begin():
                     command.upgrade(_config(connection), "head")
-                    connection.commit()
-                finally:
-                    event.remove(connection, "after_cursor_execute", pause_after_table_lock)
+                    upgrade_holds_locks.set()
+                    if not release_upgrade.wait(8):
+                        raise TimeoutError("migration lock holder was not released")
 
         def register_after_upgrade():
-            registration_started.set()
             with Session(schema_engine) as session:
-                return register_user(
-                    session, email, hash_password("v2-migration-registration-password")
+                registration_pid.set_result(
+                    session.execute(text("SELECT pg_backend_pid()")).scalar_one()
                 )
+                return register_user(session, email, password_hash)
 
         migration = executor.submit(upgrade)
         registration = None
         try:
-            assert upgrade_holds_locks.wait(8)
+            assert upgrade_holds_locks.wait(30), "upgrade did not reach the pre-commit boundary"
             registration = executor.submit(register_after_upgrade)
-            assert registration_started.wait(5)
+            blocker, waiter = migration_pid.result(timeout=2), registration_pid.result(timeout=2)
+            assert blocker != waiter
             _wait_until_relation_blocked_by(
-                schema_engine, migration_pid[0], schema, "security_protocol_state"
+                schema_engine, blocker, schema, "security_protocol_state", waiter_pid=waiter
             )
             release_upgrade.set()
             migration.result(timeout=15)

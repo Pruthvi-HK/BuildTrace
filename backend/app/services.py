@@ -53,6 +53,7 @@ from backend.app.project_access import (
     lock_project_organization,
     organization_projects_supported,
     project_membership_tenant_current,
+    structural_organization_owner_id,
 )
 from backend.app.schemas import (
     EvidenceFileRead,
@@ -218,8 +219,9 @@ def _lock_project(
     # everyone else. Only add_project_member inspects their old grant, after
     # authorizing the leader. Actor and assignee checks always use extras.
     accounts = extras | ({grant_recipient_id} if grant_recipient_id is not None else set())
+    owner_id = structural_organization_owner_id(session, organization.id) if organization else None
     locked_accounts, leader_membership = _lock_project_authority_accounts(
-        session, project_id, accounts
+        session, project_id, accounts | ({owner_id} if owner_id is not None else set())
     )
     if linked:
         if actor_id is None:
@@ -252,6 +254,12 @@ def _lock_project(
                 session, project, user_id, current, tenant[user_id]
             ):
                 raise NotFoundError("Project not found")
+        actor_tenant = tenant[actor_id]
+        owner = locked_accounts.get(owner_id) if owner_id is not None else None
+        if actor_tenant is not None and actor_tenant[1].role == OrganizationRole.ADMIN and (
+            owner is None or owner.security_held_at is not None
+        ):
+            raise ForbiddenError("Organization is limited to containment operations")
         if leader_membership is not None and (
             tenant.get(leader_membership.user_id) is None
             or not project_membership_tenant_current(

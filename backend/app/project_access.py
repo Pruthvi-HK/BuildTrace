@@ -1,5 +1,7 @@
 """Capability-aware project access boundary for the pre-Phase-6 tenant gap."""
 
+from uuid import UUID
+
 from sqlalchemy import text
 from sqlmodel import Session, select
 
@@ -9,9 +11,30 @@ from backend.app.models import (
     OrganizationMembership,
     OrganizationMembershipEpisode,
     OrganizationMembershipState,
+    OrganizationRole,
     OrganizationState,
     Project,
 )
+
+
+def structural_organization_owner_id(session: Session, organization_id: UUID) -> UUID | None:
+    """Resolve the accountable owner under the caller's organization lock."""
+    return session.exec(
+        select(OrganizationMembership.user_id)
+        .join(
+            OrganizationMembershipEpisode,
+            OrganizationMembershipEpisode.membership_id == OrganizationMembership.id,
+        )
+        .where(
+            OrganizationMembership.organization_id == organization_id,
+            OrganizationMembershipEpisode.role == OrganizationRole.OWNER,
+            OrganizationMembershipEpisode.generation
+            == OrganizationMembership.authorization_generation,
+            OrganizationMembershipEpisode.state.in_(
+                [OrganizationMembershipState.ACTIVE, OrganizationMembershipState.SUSPENDED]
+            ),
+        )
+    ).one_or_none()
 
 
 def organization_projects_supported(session: Session) -> bool:

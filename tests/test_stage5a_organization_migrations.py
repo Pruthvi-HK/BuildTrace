@@ -180,7 +180,8 @@ def test_0019_downgrade_refuses_persistent_cleanup_history(test_engine):
                 "INSERT INTO organization_lifecycle_operations "
                 "(id,organization_id,organization_membership_id,target_generation,state,"
                 "available_at,created_at,updated_at) VALUES "
-                "(:id,:org,:membership,1,'pending',clock_timestamp(),clock_timestamp(),clock_timestamp())"
+                "(:id,:org,:membership,1,'pending',statement_timestamp(),"
+                "statement_timestamp(),statement_timestamp())"
             ),
             {"id": uuid4(), "org": organization_id, "membership": membership_id},
         )

@@ -73,6 +73,7 @@ from backend.app.organization_services import (
     list_organizations,
     list_teams,
     transfer_owner,
+    transition_organization,
     update_division,
     update_organization,
 )
@@ -128,7 +129,9 @@ from backend.app.schemas import (
     OrganizationInvitationClaim,
     OrganizationInvitationCreate,
     OrganizationInvitationRead,
+    OrganizationLifecycleAction,
     OrganizationLifecycleRequest,
+    OrganizationLifecycleResult,
     OrganizationMemberRead,
     OrganizationRead,
     OrganizationRoleChange,
@@ -898,6 +901,26 @@ def organization_lifecycle(
 ) -> OrganizationRead:
     org = update_organization(session, organization_id, user, lifecycle=data.state.value)
     return OrganizationRead.model_validate(org).model_copy(update={"current_role": None})
+
+
+@router.post("/organizations/{organization_id}/restore", response_model=OrganizationLifecycleResult)
+def organization_restore(
+    organization_id: UUID, data: OrganizationLifecycleAction, user: CurrentUser, session: SessionDep
+) -> OrganizationLifecycleResult:
+    org, event_id = transition_organization(
+        session, organization_id, user, lifecycle="active", reason_code=data.reason_code
+    )
+    return OrganizationLifecycleResult(state=org.state, event_id=event_id)
+
+
+@router.post("/organizations/{organization_id}/archive", response_model=OrganizationLifecycleResult)
+def organization_archive(
+    organization_id: UUID, data: OrganizationLifecycleAction, user: CurrentUser, session: SessionDep
+) -> OrganizationLifecycleResult:
+    org, event_id = transition_organization(
+        session, organization_id, user, lifecycle="archived", reason_code=data.reason_code
+    )
+    return OrganizationLifecycleResult(state=org.state, event_id=event_id)
 
 
 @router.get("/organizations/{organization_id}/members", response_model=list[OrganizationMemberRead])

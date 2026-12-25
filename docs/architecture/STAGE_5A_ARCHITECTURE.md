@@ -55,6 +55,8 @@ Administrators may perform only containment operations allowed by the permission
 
 An organization can transition active → suspended → active through an authorized restoration, and active or suspended → archived. Archived is terminal initially. Suspension denies ordinary project reads and writes. Archival denies writes but permits historical reads only to members satisfying the current account, organization generation and project membership predicates. Archival requires responsibility resolution and safe cleanup/fencing; it does not delete project or membership history.
 
+The archive operation rejects an organization with any unarchived linked project. It checks under the organization lock without taking project locks in reverse order. An organization archive fences ordinary access immediately. Existing cleanup operations can continue under their existing generation and lease fences. Archiving an organization does not drain cleanup workers or change historical assignments.
+
 ## 5. Organization permission matrix
 
 | Actor/state | Workspace settings and divisions | Ordinary membership/invitation | Owner/admin management | Project discovery/content | Organization audit |
@@ -320,6 +322,8 @@ Recovery, claiming, email-change and Phase 2.5 account-lifecycle routes in this 
 | Invitation create/resend/cancel/accept | Org-scoped request `{email,member_role}`; authenticated accept `{token}` → safe invitation/membership state, `201`/`200`/`204` | Recipient and email generation bound; Organization → Account → identity → Invitation; one use; no project membership. Generic invalid/cancelled/expired result. |
 | Offboarding/status/retry | Offboard target membership/reason; `GET` operation status; authorized retry command → operation ID/state, `202`/`200`/`409` | Owner/admin within scope; immediate generation fence and audit; bounded idempotent cleanup. Retry allowed only to authorized operator with safe failure status. |
 | Organization restore/archive | `POST /api/v1/organizations/{id}/restore` or `/archive`, `{reason_code}` → state/event ID, `200`/`409` | Owner-only normal workflow; archive terminal and responsibility-safe; restoration only from suspended. Org-first, audit atomic. |
+
+The restore/archive response uses `state` and `event_id`. Reason codes are `member_request`, `policy`, `security`, and `organization_closure`. The existing `POST /api/v1/organizations/{id}/lifecycle` accepts `{state}` and returns the organization representation. Both endpoint styles use the same authorization, transition and audit transaction.
 | Platform command `account-hold` / `account-restore` | Target UUID, global/tenant scope, action, case ID, expected state/version → operation state only | Controlled host, strong authentication, append-only audit, no project data. Urgent hold may be single-operator with mandatory second-person review; restore requires dual approval. |
 | Platform command `independent-project-emergency-transfer` | Project UUID, recorded eligible nominee, case ID and dual approval → operation state only | Project-first; nominated current eligible Student only; rejects absent/ineligible nominee; no arbitrary successor or private-content access. |
 
@@ -397,6 +401,8 @@ Migration `0012_account_lifecycle` adds the v3 schema capability, the reactivati
 **Phase 7:** integrated multi-session races, account/tenant generations, project creation/offboarding, evidence/download/review authorization, archived/suspended semantics, migrations, timeouts and all Stage 1–5 regressions. Use the fail-closed dedicated DB guard, real PostgreSQL sessions, bounded deterministic synchronization and sequential suites.
 
 **Phase 8:** independent acceptance, remediation, documentation and approved Git workflow. No phase may weaken earlier accepted tests.
+
+**Stage 5A acceptance record.** Phase 7 passed integrated authorization and lifecycle checks. Phase 8 independently reviewed the implementation and resolved the archival, held-owner containment and lifecycle API findings. Four targeted tests passed, and the guarded backend ledger covered 841 tests with 836 passes, five verified platform skips and zero failures or errors. The retained prefix and resumed batches passed guarded postflight. Alembic head remains `0019_project_tenant_integrity` with no schema drift. Protocol activation and Stage 5B remain separate.
 
 ## 35. Activation gates and exclusions
 

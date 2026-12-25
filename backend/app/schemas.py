@@ -80,6 +80,20 @@ class OrganizationLifecycleRequest(SQLModel):
     state: OrganizationState
 
 
+OrganizationLifecycleReason = Literal[
+    "member_request", "policy", "security", "organization_closure"
+]
+
+
+class OrganizationLifecycleAction(SQLModel):
+    reason_code: OrganizationLifecycleReason
+
+
+class OrganizationLifecycleResult(SQLModel):
+    state: OrganizationState
+    event_id: UUID
+
+
 class OrganizationRead(SQLModel):
     id: UUID
     organization_type: OrganizationType

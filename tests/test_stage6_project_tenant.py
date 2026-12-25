@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
+from fastapi.testclient import TestClient
 from sqlalchemy import event, text
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
@@ -13,13 +14,16 @@ from sqlmodel import Session, select
 from backend.app import organization_services, project_access, services
 from backend.app.account_lifecycle import process_cleanup_operation
 from backend.app.authorization import bind_principal
+from backend.app.dependencies import get_session
 from backend.app.email_delivery import TestCaptureAdapter
+from backend.app.main import app
 from backend.app.models import (
     AccountLifecycleOperation,
     EmailVerificationState,
     EvidenceSubmission,
     Membership,
     Milestone,
+    Organization,
     OrganizationAuditEvent,
     OrganizationAuditType,
     OrganizationLifecycleOperation,
@@ -40,12 +44,13 @@ from backend.app.organization_services import (
     create_invitation,
     create_organization,
     process_organization_lifecycle_operation,
+    update_organization,
 )
 from backend.app.project_emergency import (
     get_project_successor_designation,
 )
 from backend.app.schemas import ProjectCreate, ProjectUpdate, TaskCreate
-from backend.app.security import AuthenticatedPrincipal
+from backend.app.security import AuthenticatedPrincipal, create_access_token
 from backend.app.services import (
     ConflictError,
     ForbiddenError,
@@ -337,6 +342,207 @@ def test_indirect_project_resource_identifiers_fail_closed_for_org_admin(session
             ),
         )
     ).all()
+
+
+def test_linked_project_http_access_tracks_organization_lifecycle(session, monkeypatch):
+    owner = _user(session, "lifecycle-owner")
+    principal = AuthenticatedPrincipal(owner.id, owner.auth_version)
+    org = create_organization(
+        session, principal, OrganizationType.ACADEMIC, f"Lifecycle tenant {uuid4()}"
+    )
+    project, _ = create_project_with_leader(
+        session, owner, ProjectCreate(name="Lifecycle project", organization_id=org.id)
+    )
+    task = create_task(
+        session, owner.id, project.id,
+        TaskCreate(title="Historical task", assignee_user_id=owner.id),
+    )
+    submission = EvidenceSubmission(
+        project_id=project.id, task_id=task.id, submitted_by_user_id=owner.id,
+        explanation="Historical evidence",
+    )
+    session.add(submission)
+    session.commit()
+    org_id, project_id = org.id, project.id
+    base = f"/api/v1/projects/{project_id}"
+    reads = (
+        base,
+        f"{base}/tasks/{task.id}/submissions",
+        f"{base}/submissions/{submission.id}/reviews",
+        f"{base}/review-queue",
+    )
+    headers = {"Authorization": f"Bearer {create_access_token(owner.id, owner.auth_version)}"}
+    engine = session.get_bind()
+    session.rollback()
+
+    def request_session():
+        with Session(bind=engine) as request:
+            yield request
+
+    monkeypatch.setitem(app.dependency_overrides, get_session, request_session)
+    client = TestClient(app)
+    org_url = f"/api/v1/organizations/{org_id}"
+    renamed = client.patch(org_url, headers=headers, json={"name": "Renamed lifecycle tenant"})
+    assert renamed.status_code == 200
+    assert renamed.json()["name"] == "Renamed lifecycle tenant"
+    event_ids = {}
+    assert client.post(
+        f"{org_url}/restore", headers=headers, json={"reason_code": "bad"}
+    ).status_code == 422
+    assert client.post(
+        f"{org_url}/restore", headers=headers, json={"reason_code": "policy"}
+    ).status_code == 409
+    for state, expected_read in (
+        (None, 200), ("suspended", 404), ("active", 200), ("archived", 200),
+    ):
+        if state == "archived":
+            for route, body in (
+                ("lifecycle", {"state": "archived"}),
+                ("archive", {"reason_code": "organization_closure"}),
+            ):
+                rejected = client.post(f"{org_url}/{route}", headers=headers, json=body)
+                assert rejected.status_code == 409
+            assert client.get(org_url, headers=headers).json()["state"] == "active"
+            assert client.get(base, headers=headers).json()["archived_at"] is None
+            archived_project = client.post(f"{base}/archive", headers=headers)
+            assert archived_project.status_code == 200
+            assert archived_project.json()["archived_at"] is not None
+        if state == "suspended":
+            transitioned = client.post(
+                f"{org_url}/lifecycle", headers=headers, json={"state": state}
+            )
+            assert transitioned.status_code == 200
+            assert transitioned.json()["state"] == state
+        elif state in {"active", "archived"}:
+            route, reason = (
+                ("restore", "policy") if state == "active"
+                else ("archive", "organization_closure")
+            )
+            transitioned = client.post(
+                f"{org_url}/{route}", headers=headers, json={"reason_code": reason}
+            )
+            assert transitioned.status_code == 200
+            assert transitioned.json()["state"] == state
+            event_ids[state] = transitioned.json()["event_id"]
+        for path in reads:
+            assert client.get(path, headers=headers).status_code == expected_read, (state, path)
+        listed = client.get("/api/v1/projects", headers=headers)
+        assert listed.status_code == 200
+        assert (str(project_id) in {row["id"] for row in listed.json()}) == (expected_read == 200)
+        if state in {"suspended", "archived"}:
+            blocked = client.patch(base, headers=headers, json={"name": "Forbidden change"})
+            assert blocked.status_code == 404
+    assert client.get(base, headers=headers).json()["name"] == "Lifecycle project"
+    transitions = session.exec(
+        select(OrganizationAuditEvent)
+        .where(
+            OrganizationAuditEvent.organization_id == org_id,
+            OrganizationAuditEvent.event_type == OrganizationAuditType.LIFECYCLE_CHANGED,
+        )
+        .order_by(OrganizationAuditEvent.occurred_at, OrganizationAuditEvent.id)
+    ).all()
+    assert [event.event_metadata for event in transitions] == [
+        {"from_state": "active", "to_state": "active"},
+        {"from_state": "active", "to_state": "suspended"},
+        {"from_state": "suspended", "to_state": "active", "reason_code": "policy"},
+        {"from_state": "active", "to_state": "archived", "reason_code": "organization_closure"},
+    ]
+    assert str(transitions[2].id) == event_ids["active"]
+    assert str(transitions[3].id) == event_ids["archived"]
+
+
+@pytest.mark.usefixtures("session")
+@pytest.mark.parametrize("creation_first", [True, False], ids=["create-first", "archive-first"])
+def test_organization_archival_serializes_with_linked_creation(
+    test_engine, monkeypatch, creation_first
+):
+    with Session(test_engine) as setup:
+        owner = _user(setup, "archive-race-owner")
+        principal = AuthenticatedPrincipal(owner.id, owner.auth_version)
+        org_id = create_organization(
+            setup, principal, OrganizationType.ACADEMIC, f"Archive race {uuid4()}"
+        ).id
+
+    reached, release = Event(), Event()
+    create_pid, archive_pid = Future(), Future()
+    original_membership = services.lock_current_organization_membership_for_org
+    original_org_lock = organization_services._lock_org
+
+    def wait_at_first_lock():
+        reached.set()
+        assert release.wait(8), "archive/creation lock boundary was not released"
+
+    def observe_creation(session, organization_id, actor_id):
+        current = original_membership(session, organization_id, actor_id)
+        if creation_first and organization_id == org_id:
+            wait_at_first_lock()
+        return current
+
+    def observe_archival(session, organization_id, *, update=False):
+        org = original_org_lock(session, organization_id, update=update)
+        if not creation_first and update and organization_id == org_id:
+            wait_at_first_lock()
+        return org
+
+    monkeypatch.setattr(services, "lock_current_organization_membership_for_org", observe_creation)
+    monkeypatch.setattr(organization_services, "_lock_org", observe_archival)
+
+    def create():
+        with Session(test_engine) as worker:
+            create_pid.set_result(worker.execute(text("SELECT pg_backend_pid()")).scalar_one())
+            data = ProjectCreate(name="Concurrent linked project", organization_id=org_id)
+            if creation_first:
+                create_project_with_leader(worker, principal, data)
+            else:
+                with pytest.raises(NotFoundError, match="Organization not found"):
+                    create_project_with_leader(worker, principal, data)
+
+    def archive():
+        with Session(test_engine) as worker:
+            archive_pid.set_result(worker.execute(text("SELECT pg_backend_pid()")).scalar_one())
+            if creation_first:
+                with pytest.raises(ConflictError, match="Archive active organization projects"):
+                    update_organization(worker, org_id, principal, lifecycle="archived")
+            else:
+                update_organization(worker, org_id, principal, lifecycle="archived")
+
+    first, second = ((create, create_pid), (archive, archive_pid))
+    if not creation_first:
+        first, second = second, first
+    failures = []
+    workers = []
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        try:
+            workers.append(executor.submit(first[0]))
+            assert reached.wait(5), "first operation did not reach its locked boundary"
+            workers.append(executor.submit(second[0]))
+            blocker, waiter = first[1].result(timeout=2), second[1].result(timeout=2)
+            assert blocker != waiter
+            _wait_for_blocker(test_engine, blocker, waiter)
+        except BaseException as exc:
+            failures.append(exc)
+        finally:
+            release.set()
+        for worker in workers:
+            try:
+                worker.result(timeout=8)
+            except BaseException as exc:
+                failures.append(exc)
+    if failures:
+        raise BaseExceptionGroup("Linked creation and organization archival race failed", failures)
+
+    with Session(test_engine) as verify:
+        expected_state = "active" if creation_first else "archived"
+        assert verify.get(Organization, org_id).state == expected_state
+        projects = verify.exec(select(Project).where(Project.organization_id == org_id)).all()
+        assert len(projects) == int(creation_first)
+        events = verify.exec(
+            select(OrganizationAuditEvent).where(
+                OrganizationAuditEvent.organization_id == org_id,
+                OrganizationAuditEvent.event_type == OrganizationAuditType.LIFECYCLE_CHANGED,
+            )
+        ).all()
+        assert len(events) == int(not creation_first)
 
 
 def test_offboarding_revokes_immediately_and_cleanup_cannot_close_rejoined_grant(
