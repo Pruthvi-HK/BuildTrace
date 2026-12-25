@@ -77,7 +77,7 @@ def _config(connection):
     return config
 
 
-def _upgrade(connection, revision="head"):
+def _upgrade(connection, revision="0019_project_tenant_integrity"):
     command.upgrade(_config(connection), revision)
     connection.commit()
 
@@ -438,9 +438,9 @@ def _wait_blocked(engine, pid: int, relation: str, schema: str):
 def test_emergency_security_upgrade_is_additive_and_keeps_protocol_prepared(test_engine):
     with _isolated_schema(test_engine) as connection:
         _upgrade(connection, "0012_account_lifecycle")
-        _upgrade(connection)
+        _upgrade(connection, "head")
         command.check(_config(connection))
-        assert _revision(connection) == "0019_project_tenant_integrity"
+        assert _revision(connection) == "0020_task_collaboration"
         assert connection.execute(
             text(
                 "SELECT schema_capability, state FROM security_protocol_state WHERE singleton_id=1"

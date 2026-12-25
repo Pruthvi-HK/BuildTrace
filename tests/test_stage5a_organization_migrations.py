@@ -36,7 +36,7 @@ def _config(connection):
     return config
 
 
-def _upgrade(connection, revision="head"):
+def _upgrade(connection, revision="0019_project_tenant_integrity"):
     command.upgrade(_config(connection), revision)
     connection.commit()
 
@@ -115,6 +115,8 @@ def test_0019_project_tenant_schema_upgrade_and_empty_downgrade(test_engine):
                 "'trg_project_membership_tenant_generation') AND NOT tgisinternal"
             )
         ).scalar_one() == 3
+        # Autogenerate compares with the current application metadata, at head.
+        _upgrade(connection, "head")
         command.check(_config(connection))
         _downgrade(connection, "0018_invitation_integrity")
         assert (

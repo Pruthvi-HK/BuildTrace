@@ -50,6 +50,8 @@ The database and filesystem cannot commit as one transaction. Upload reception a
 
 ## Stage 5A acceptance
 
+Stage 5B task collaboration passed guarded acceptance at revision `0020_task_collaboration`. The backend ledger recorded 846 passes and five verified platform skips across 851 tests. See the [Stage 5B architecture](docs/architecture/STAGE_5B_ARCHITECTURE.md) for the API, membership rules, and additive migration. The Stage 6 frontend remains separate.
+
 All eight Stage 5A phases have completed local acceptance and independent review. The final guarded backend ledger recorded 836 passes and five verified platform skips across 841 tests. Phase 8 added responsibility-safe organization archival, held-owner containment, and audited organization restore and archive endpoints. The legacy lifecycle endpoint remains available. See [PROJECT_PROGRESS.md](PROJECT_PROGRESS.md) for verification evidence and production prerequisites.
 
 Phase 6 implementation is in progress on additive migration `0019_project_tenant_integrity`. The current work adds explicit tenant-bound project membership provenance, organization/division project associations, and generation-scoped bounded offboarding cleanup. Organization, department, and team roles do not grant project access; linked projects require a current eligible account, both authorization generations, a current organization episode, and explicit project membership. Independent-project behavior remains supported. The temporary blanket denial is being replaced only on schema `0019` with capability `account_security_v4`; linked projects remain denied on older compatibility schemas.

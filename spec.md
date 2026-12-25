@@ -615,6 +615,8 @@ Existing project-scoped project-first serialization and Stage 5 review ordering 
 
 Stage 5B is approved to plan for subtasks, checklists, same-project task dependencies with cycle prevention, collaborators, watchers, comments, mentions, start dates, activity history, and basic task/project templates. Preserve one accountable task assignee. Collaborators receive only explicitly defined permissions; watchers receive authorized notifications and no mutation permissions. Neither automatically receives evidence submission rights: submission remains restricted to an eligible current assignee under existing rules. Comments and mentions require project authorization. Dependencies stay within one project unless a separately approved cross-project design exists. Recurring tasks, advanced templates, Gantt views, and advanced resource planning are optional later capabilities.
 
+The Stage 5B backend uses additive migration `0020_task_collaboration` and allows checklist and discussion participation without changing existing evidence eligibility. Dependencies use project-scoped locks and cycle detection. Task templates create fresh task identities under an explicit assignee. The [Stage 5B architecture](docs/architecture/STAGE_5B_ARCHITECTURE.md) specifies authorization, dates, archival, and API contracts. Guarded acceptance passed with 846 passes and five verified platform skips out of 851 collected tests, and Gate E found no schema drift.
+
 Specify interaction with assignment changes, task completion, archival, and evidence history before implementation. Activity history must reflect actual events.
 
 ## 27. EVIDENCE, APPROVALS, REPORTS, AND INTEGRATIONS

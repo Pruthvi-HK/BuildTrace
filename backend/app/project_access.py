@@ -42,7 +42,7 @@ def organization_projects_supported(session: Session) -> bool:
     if schema_capability(session) != "account_security_v4":
         return False
     revision = session.execute(text("SELECT version_num FROM alembic_version")).scalar_one_or_none()
-    return revision == "0019_project_tenant_integrity"
+    return revision in {"0019_project_tenant_integrity", "0020_task_collaboration"}
 
 
 def is_organization_project(session: Session, project: Project) -> bool:

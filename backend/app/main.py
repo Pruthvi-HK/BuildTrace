@@ -9,6 +9,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlmodel import Session, select
 
 from backend.app.authorization import AccountAuthorizationFailure
+from backend.app.collaboration_routes import router as collaboration_router
 from backend.app.config import get_settings
 from backend.app.db import engine
 from backend.app.evidence_db import is_evidence_database_timeout
@@ -23,6 +24,7 @@ SUPPORTED_DATABASE_REVISIONS = frozenset(
         "0017_invitation_rate_limits",
         "0018_invitation_integrity",
         "0019_project_tenant_integrity",
+        "0020_task_collaboration",
     }
 )
 REQUIRED_PHASE6_DATABASE_REVISION = "0019_project_tenant_integrity"
@@ -80,7 +82,7 @@ def validate_security_compatibility() -> str:
             raise RuntimeError("Database security protocol is unavailable or unsupported")
         if (
             schema_capability == "account_security_v4"
-            and revision != REQUIRED_PHASE6_DATABASE_REVISION
+            and revision not in {REQUIRED_PHASE6_DATABASE_REVISION, "0020_task_collaboration"}
         ):
             raise RuntimeError("Database security protocol is unavailable or unsupported")
         if schema_capability in {
@@ -120,6 +122,7 @@ app.add_middleware(
     allow_headers=["Authorization", "Content-Type"],
 )
 app.include_router(router)
+app.include_router(collaboration_router)
 
 
 @app.exception_handler(ServiceError)

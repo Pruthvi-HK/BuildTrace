@@ -187,6 +187,7 @@ def _lock_project(
     actor_id: UUID | None = None,
     *,
     grant_recipient_id: UUID | None = None,
+    require_actor_membership: bool = False,
 ) -> Project:
     settings = get_settings()
     apply_request_deadlines(
@@ -223,6 +224,11 @@ def _lock_project(
     locked_accounts, leader_membership = _lock_project_authority_accounts(
         session, project_id, accounts | ({owner_id} if owner_id is not None else set())
     )
+    if not linked and require_actor_membership:
+        if actor_id is None:
+            raise NotFoundError("Project not found")
+        _account_authz(session, actor_id)
+        _lock_active_member(session, project_id, actor_id)
     if linked:
         if actor_id is None:
             raise NotFoundError("Project not found")
@@ -1259,55 +1265,62 @@ def _validate_task_milestone(
     return milestone
 
 
+def _create_task_locked(
+    session: Session, project: Project, actor_id: UUID, data: TaskCreate
+) -> Task:
+    project_id = project.id
+    _validate_task_milestone(session, project_id, data.milestone_id, TaskStatus.TODO)
+    task = Task(
+        project_id=project_id,
+        milestone_id=data.milestone_id,
+        title=data.title,
+        description=data.description,
+        priority=data.priority,
+        due_date=data.due_date,
+        assignee_user_id=data.assignee_user_id,
+        created_by_user_id=actor_id,
+        status=TaskStatus.TODO,
+    )
+    session.add(task)
+    session.flush()
+    _add_task_activity(
+        session,
+        task,
+        actor_id,
+        TaskActivityType.CREATED,
+        {},
+        _task_snapshot(
+            task,
+            (
+                "title",
+                "description",
+                "status",
+                "priority",
+                "due_date",
+                "assignee_user_id",
+                "milestone_id",
+            ),
+        ),
+    )
+    session.flush()
+    _organization_project_audit(
+        session,
+        project,
+        actor_id,
+        OrganizationAuditType.PROJECT_CHANGED,
+        target_user_id=data.assignee_user_id,
+        metadata={"resource_kind": "task", "resource_state": "created"},
+    )
+    return task
+
+
 def create_task(session: Session, actor_id: UUID, project_id: UUID, data: TaskCreate) -> TaskRead:
     with _atomic(session):
         project = _lock_project(session, project_id, {data.assignee_user_id}, actor_id=actor_id)
         _require_active_leader(session, project_id, actor_id)
         _require_writable(project)
         _require_eligible_assignee(session, project_id, data.assignee_user_id)
-        _validate_task_milestone(session, project_id, data.milestone_id, TaskStatus.TODO)
-        task = Task(
-            project_id=project_id,
-            milestone_id=data.milestone_id,
-            title=data.title,
-            description=data.description,
-            priority=data.priority,
-            due_date=data.due_date,
-            assignee_user_id=data.assignee_user_id,
-            created_by_user_id=actor_id,
-            status=TaskStatus.TODO,
-        )
-        session.add(task)
-        session.flush()
-        _add_task_activity(
-            session,
-            task,
-            actor_id,
-            TaskActivityType.CREATED,
-            {},
-            _task_snapshot(
-                task,
-                (
-                    "title",
-                    "description",
-                    "status",
-                    "priority",
-                    "due_date",
-                    "assignee_user_id",
-                    "milestone_id",
-                ),
-            ),
-        )
-        session.flush()
-        _organization_project_audit(
-            session,
-            project,
-            actor_id,
-            OrganizationAuditType.PROJECT_CHANGED,
-            target_user_id=data.assignee_user_id,
-            metadata={"resource_kind": "task", "resource_state": "created"},
-        )
-        response = _task_response(task)
+        response = _task_response(_create_task_locked(session, project, actor_id, data))
     return response
 
 

@@ -72,7 +72,7 @@ def _config(connection):
     return config
 
 
-def _upgrade(connection, revision="head"):
+def _upgrade(connection, revision="0019_project_tenant_integrity"):
     command.upgrade(_config(connection), revision)
     connection.commit()
 
@@ -154,7 +154,7 @@ def test_0010_registration_first_serializes_before_upgrade_and_preserves_account
 
                 event.listen(connection, "before_cursor_execute", observe_request)
                 try:
-                    command.upgrade(_config(connection), "head")
+                    command.upgrade(_config(connection), "0019_project_tenant_integrity")
                     connection.commit()
                 finally:
                     event.remove(connection, "before_cursor_execute", observe_request)
@@ -223,7 +223,7 @@ def test_upgrade_first_serializes_before_v2_registration_and_commits_complete_cl
                 # Observe the real protocol lock before commit, without charging registration
                 # for all the migrations between revision 0010 and head.
                 with connection.begin():
-                    command.upgrade(_config(connection), "head")
+                    command.upgrade(_config(connection), "0019_project_tenant_integrity")
                     upgrade_holds_locks.set()
                     if not release_upgrade.wait(8):
                         raise TimeoutError("migration lock holder was not released")

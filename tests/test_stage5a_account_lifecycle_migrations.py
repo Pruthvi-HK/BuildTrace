@@ -40,7 +40,7 @@ def _config(connection):
     return config
 
 
-def _upgrade(connection, revision="head"):
+def _upgrade(connection, revision="0019_project_tenant_integrity"):
     command.upgrade(_config(connection), revision)
     connection.commit()
 

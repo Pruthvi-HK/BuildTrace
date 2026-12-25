@@ -25,6 +25,7 @@ SUPPORTED_SCHEMA_REVISIONS = frozenset(
         "0017_invitation_rate_limits",
         "0018_invitation_integrity",
         "0019_project_tenant_integrity",
+        "0020_task_collaboration",
     }
 )
 REQUIRED_CAPABILITY = "account_security_v4"
