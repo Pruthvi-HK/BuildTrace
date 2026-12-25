@@ -7,7 +7,7 @@ import secrets
 from datetime import datetime, timedelta
 from uuid import UUID, uuid4
 
-from sqlalchemy import func, text, update
+from sqlalchemy import func, or_, text, update
 from sqlmodel import Session, select
 
 from backend.app.authorization import (
@@ -22,12 +22,12 @@ from backend.app.models import (
     DepartmentMembershipEpisode,
     EmailIdentityGeneration,
     EmailVerificationState,
-    Membership,
     Organization,
     OrganizationAuditEvent,
     OrganizationAuditType,
     OrganizationInvitation,
     OrganizationInvitationState,
+    OrganizationLifecycleOperation,
     OrganizationMembership,
     OrganizationMembershipEpisode,
     OrganizationMembershipState,
@@ -35,10 +35,16 @@ from backend.app.models import (
     OrganizationState,
     OrganizationType,
     Project,
+    ProjectRole,
+    Task,
     Team,
     TeamMembershipEpisode,
     User,
 )
+from backend.app.models import (
+    Membership as ProjectMembership,
+)
+from backend.app.project_access import organization_projects_supported
 from backend.app.security import AuthenticatedPrincipal, hash_password
 from backend.app.services import (
     ConflictError,
@@ -419,16 +425,36 @@ def change_member(
         )
         result = old
     elif action == "offboard":
-        linked = session.exec(
-            select(Project.id)
-            .join(Membership, Membership.project_id == Project.id)
-            .where(Project.organization_id == org.id, Membership.user_id == target_user_id)
+        if not organization_projects_supported(session):
+            raise ConflictError("Permanent offboarding is unavailable on this prepared schema")
+        grants_query = (
+            select(ProjectMembership.project_id, ProjectMembership.id, ProjectMembership.role)
+            .join(Project, Project.id == ProjectMembership.project_id)
+            .where(
+                Project.organization_id == org.id,
+                ProjectMembership.user_id == target_user_id,
+                ProjectMembership.left_at.is_(None),
+            )
+        )
+        if organization_projects_supported(session):
+            grants_query = grants_query.where(
+                ProjectMembership.organization_id == org.id,
+                ProjectMembership.organization_membership_id == identity.id,
+                ProjectMembership.organization_authorization_generation == old.generation,
+            )
+        active_grants = session.exec(
+            grants_query.order_by(ProjectMembership.project_id, ProjectMembership.id)
+        ).all()
+        if any(grant.role == ProjectRole.LEADER for grant in active_grants):
+            raise ConflictError("Transfer project leadership before offboarding this member")
+        assigned = session.exec(
+            select(Task.id)
+            .join(Project, Project.id == Task.project_id)
+            .where(Project.organization_id == org.id, Task.assignee_user_id == target_user_id)
             .limit(1)
         ).first()
-        if linked is not None:
-            raise ConflictError(
-                "Organization membership offboarding requires Phase 6 project cleanup"
-            )
+        if assigned is not None:
+            raise ConflictError("Reassign project tasks before offboarding this member")
         old.state = OrganizationMembershipState.OFFBOARDED
         old.offboarded_at = now
         old.updated_at = now
@@ -443,6 +469,29 @@ def change_member(
                 association.ended_at = now
         identity.authorization_generation += 1
         identity.updated_at = now
+        session.add(
+            OrganizationLifecycleOperation(
+                organization_id=org.id,
+                organization_membership_id=identity.id,
+                target_generation=old.generation,
+                available_at=now,
+                created_at=now,
+                updated_at=now,
+            )
+        )
+        invitations = session.exec(
+            select(OrganizationInvitation)
+            .where(
+                OrganizationInvitation.organization_id == org.id,
+                OrganizationInvitation.recipient_user_id == target_user_id,
+                OrganizationInvitation.state == OrganizationInvitationState.PENDING,
+            )
+            .order_by(OrganizationInvitation.id)
+            .with_for_update()
+        ).all()
+        for invitation in invitations:
+            invitation.state = OrganizationInvitationState.CANCELLED
+            invitation.cancelled_at = now
         _audit(
             session,
             org,
@@ -451,6 +500,25 @@ def change_member(
             OrganizationAuditType.MEMBER_OFFBOARDED,
             target=old,
             metadata={"reason_code": "administrator_offboarding"},
+        )
+        if invitations:
+            _audit(
+                session,
+                org,
+                actor.id,
+                actor_episode,
+                OrganizationAuditType.INVITATION_CANCELLED,
+                target=old,
+                metadata={"reason_code": "recipient_offboarded"},
+            )
+        _audit(
+            session,
+            org,
+            actor.id,
+            actor_episode,
+            OrganizationAuditType.PROJECT_CLEANUP,
+            target=old,
+            metadata={"resource_kind": "project_memberships", "resource_state": "pending"},
         )
         result = old
     elif action == "role":
@@ -1260,7 +1328,17 @@ def accept_invitation(
                 OrganizationMembershipEpisode.membership_id == current.id,
                 OrganizationMembershipEpisode.generation == current.authorization_generation,
             )
+            # Role changes leave terminal episodes at the same generation.
+            # Prefer a live episode so a duplicate invitation cannot fall
+            # through to generation advancement based on ended history.
+            .order_by(
+                (OrganizationMembershipEpisode.offboarded_at.is_not(None)).asc(),
+                OrganizationMembershipEpisode.offboarded_at.desc().nulls_last(),
+                OrganizationMembershipEpisode.created_at.desc(),
+                OrganizationMembershipEpisode.id.desc(),
+            )
             .with_for_update()
+            .execution_options(populate_existing=True)
         ).first()
         if old is not None and old.state in {
             OrganizationMembershipState.ACTIVE,
@@ -1313,9 +1391,7 @@ def claim_invitation(
     ).first()
     if organization_id is None:
         raise NotFoundError("Invitation not found")
-    account_id = session.exec(
-        select(User.id).where(func.lower(User.email) == normalized)
-    ).first()
+    account_id = session.exec(select(User.id).where(func.lower(User.email) == normalized)).first()
     org = _lock_org(session, organization_id, update=True)
     if org.state != OrganizationState.ACTIVE:
         raise NotFoundError("Invitation not found")
@@ -1365,9 +1441,7 @@ def claim_invitation(
     # identity row. Only a pending-claim account may be completed here; legacy,
     # verified, held, inactive, or historical accounts require their own path.
     if account is None:
-        appeared = session.exec(
-            select(User.id).where(func.lower(User.email) == normalized)
-        ).first()
+        appeared = session.exec(select(User.id).where(func.lower(User.email) == normalized)).first()
         if appeared is not None:
             raise ConflictError("Invitation recipient changed; retry claim")
         user = User(
@@ -1382,11 +1456,14 @@ def claim_invitation(
     else:
         from backend.app.account_security import has_protected_history
 
-        has_organization_history = session.exec(
-            select(OrganizationMembershipEpisode.id)
-            .where(OrganizationMembershipEpisode.user_id == account.id)
-            .limit(1)
-        ).first() is not None
+        has_organization_history = (
+            session.exec(
+                select(OrganizationMembershipEpisode.id)
+                .where(OrganizationMembershipEpisode.user_id == account.id)
+                .limit(1)
+            ).first()
+            is not None
+        )
         if (
             account.email_verification_state != EmailVerificationState.PENDING_CLAIM
             or not account.is_active
@@ -1437,3 +1514,303 @@ def claim_invitation(
     _commit(session)
     session.refresh(episode)
     return episode
+
+
+def claim_organization_lifecycle_operation(
+    session: Session, *, lease_seconds: int = 30
+) -> tuple[UUID, UUID] | None:
+    """Claim one due cleanup operation with a finite PostgreSQL-time lease."""
+    if not 1 <= lease_seconds <= 120:
+        raise OrganizationInputError("Cleanup lease duration is invalid")
+    if not organization_projects_supported(session):
+        session.rollback()
+        return None
+    _deadlines(session)
+    operation = session.exec(
+        select(OrganizationLifecycleOperation)
+        .where(
+            or_(
+                (
+                    OrganizationLifecycleOperation.state.in_(["pending", "retry"])
+                    & (OrganizationLifecycleOperation.available_at <= func.clock_timestamp())
+                ),
+                (
+                    (OrganizationLifecycleOperation.state == "leased")
+                    & (OrganizationLifecycleOperation.lease_expires_at <= func.clock_timestamp())
+                ),
+            )
+        )
+        .order_by(
+            OrganizationLifecycleOperation.available_at,
+            OrganizationLifecycleOperation.created_at,
+            OrganizationLifecycleOperation.id,
+        )
+        .with_for_update(skip_locked=True)
+        .execution_options(populate_existing=True)
+    ).first()
+    if operation is None:
+        session.rollback()
+        return None
+    now = _now(session)
+    if operation.attempt_count >= 32:
+        operation.state = "terminal"
+        operation.safe_failure_code = "attempts_exhausted"
+        operation.lease_token = None
+        operation.lease_expires_at = None
+        operation.updated_at = now
+        _commit(session)
+        return None
+    token = uuid4()
+    operation.state = "leased"
+    operation.lease_token = token
+    operation.lease_expires_at = now + timedelta(seconds=lease_seconds)
+    operation.attempt_count += 1
+    operation.safe_failure_code = None
+    operation.updated_at = now
+    operation.available_at = now
+    operation.completed_at = None
+    operation_id = operation.id
+    _commit(session)
+    return operation_id, token
+
+
+def process_organization_lifecycle_operation(
+    session: Session, operation_id: UUID, lease_token: UUID
+) -> bool:
+    """Close obsolete project grants for at most one project per transaction.
+
+    A crashed worker leaves a finite lease that can be reclaimed. The lease token
+    and target generation are revalidated after the project and tenant locks.
+    """
+    if not organization_projects_supported(session):
+        session.rollback()
+        raise OrganizationInputError("Organization project cleanup is unavailable")
+    _deadlines(session)
+    snapshot = session.exec(
+        select(OrganizationLifecycleOperation).where(
+            OrganizationLifecycleOperation.id == operation_id
+        )
+    ).first()
+    if snapshot is None:
+        raise NotFoundError("Cleanup operation not found")
+    if snapshot.state != "leased" or snapshot.lease_token != lease_token:
+        session.rollback()
+        raise ConflictError("Cleanup lease is stale")
+
+    candidates = (
+        select(Project.id)
+        .join(ProjectMembership, ProjectMembership.project_id == Project.id)
+        .where(
+            Project.organization_id == snapshot.organization_id,
+            ProjectMembership.organization_id == snapshot.organization_id,
+            ProjectMembership.organization_membership_id == snapshot.organization_membership_id,
+            ProjectMembership.organization_authorization_generation == snapshot.target_generation,
+            ProjectMembership.left_at.is_(None),
+        )
+    )
+    if snapshot.cursor_project_id is not None:
+        candidates = candidates.where(Project.id > snapshot.cursor_project_id)
+    candidate = session.exec(candidates.order_by(Project.id).limit(1)).first()
+    if candidate is not None:
+        project = session.exec(
+            select(Project)
+            .where(Project.id == candidate)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        ).first()
+        if project is None or project.organization_id != snapshot.organization_id:
+            session.rollback()
+            raise ConflictError("Cleanup project tenant changed")
+        org = _lock_org(session, snapshot.organization_id)
+        account_ids = session.exec(
+            select(OrganizationMembership.user_id).where(
+                OrganizationMembership.id == snapshot.organization_membership_id,
+                OrganizationMembership.organization_id == snapshot.organization_id,
+            )
+        ).first()
+        if account_ids is None:
+            session.rollback()
+            raise ConflictError("Cleanup membership identity is missing")
+        lock_accounts(session, {account_ids})
+        identity = session.exec(
+            select(OrganizationMembership)
+            .where(
+                OrganizationMembership.id == snapshot.organization_membership_id,
+                OrganizationMembership.organization_id == snapshot.organization_id,
+            )
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        ).first()
+        historical_episode = session.exec(
+            select(OrganizationMembershipEpisode)
+            .where(
+                OrganizationMembershipEpisode.membership_id == snapshot.organization_membership_id,
+                OrganizationMembershipEpisode.generation == snapshot.target_generation,
+                OrganizationMembershipEpisode.state == OrganizationMembershipState.OFFBOARDED,
+            )
+            .order_by(
+                OrganizationMembershipEpisode.offboarded_at.desc(),
+                OrganizationMembershipEpisode.created_at.desc(),
+                OrganizationMembershipEpisode.id.desc(),
+            )
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        ).first()
+        rows = session.exec(
+            select(ProjectMembership)
+            .where(
+                ProjectMembership.project_id == project.id,
+                ProjectMembership.organization_id == snapshot.organization_id,
+                ProjectMembership.organization_membership_id == snapshot.organization_membership_id,
+                ProjectMembership.organization_authorization_generation
+                == snapshot.target_generation,
+                ProjectMembership.left_at.is_(None),
+            )
+            .order_by(ProjectMembership.id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        ).all()
+        operation = session.exec(
+            select(OrganizationLifecycleOperation)
+            .where(OrganizationLifecycleOperation.id == operation_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        ).first()
+        now = _now(session)
+        if (
+            identity is None
+            or identity.authorization_generation <= snapshot.target_generation
+            or historical_episode is None
+            or operation is None
+            or operation.state != "leased"
+            or operation.lease_token != lease_token
+            or operation.lease_expires_at is None
+            or operation.lease_expires_at <= now
+        ):
+            session.rollback()
+            raise ConflictError("Cleanup fencing validation failed")
+        for row in rows:
+            row.left_at = now
+        if rows:
+            session.add(
+                OrganizationAuditEvent(
+                    organization_id=org.id,
+                    actor_kind="system",
+                    actor_user_id=None,
+                    actor_membership_episode_id=None,
+                    actor_generation=None,
+                    event_type=OrganizationAuditType.PROJECT_CLEANUP,
+                    target_user_id=historical_episode.user_id,
+                    target_membership_episode_id=historical_episode.id,
+                    target_generation=historical_episode.generation,
+                    correlation_id=uuid4(),
+                    occurred_at=now,
+                    event_metadata={
+                        "project_id": str(project.id),
+                        "resource_kind": "project_memberships",
+                        "resource_state": "closed",
+                    },
+                )
+            )
+        operation.cursor_project_id = project.id
+        operation.updated_at = now
+        operation.lease_expires_at = now + timedelta(seconds=30)
+        _commit(session)
+        return False
+
+    org = _lock_org(session, snapshot.organization_id)
+    operation = session.exec(
+        select(OrganizationLifecycleOperation)
+        .where(OrganizationLifecycleOperation.id == operation_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    ).first()
+    now = _now(session)
+    if (
+        operation is None
+        or operation.state != "leased"
+        or operation.lease_token != lease_token
+        or operation.lease_expires_at is None
+        or operation.lease_expires_at <= now
+    ):
+        session.rollback()
+        raise ConflictError("Cleanup lease is stale")
+    operation.state = "completed"
+    operation.completed_at = now
+    operation.updated_at = now
+    operation.lease_token = None
+    operation.lease_expires_at = None
+    operation.safe_failure_code = None
+    session.add(
+        OrganizationAuditEvent(
+            organization_id=org.id,
+            actor_kind="system",
+            actor_user_id=None,
+            actor_membership_episode_id=None,
+            actor_generation=None,
+            event_type=OrganizationAuditType.PROJECT_CLEANUP,
+            target_user_id=None,
+            target_membership_episode_id=None,
+            target_generation=None,
+            correlation_id=uuid4(),
+            occurred_at=now,
+            event_metadata={"resource_kind": "cleanup_operation", "resource_state": "completed"},
+        )
+    )
+    _commit(session)
+    return True
+
+
+def release_organization_lifecycle_operation_for_retry(
+    session: Session, operation_id: UUID, lease_token: UUID
+) -> None:
+    """Record a sanitized retry state after a worker rolls back project work."""
+    if not organization_projects_supported(session):
+        session.rollback()
+        raise OrganizationInputError("Organization project cleanup is unavailable")
+    _deadlines(session)
+    operation = session.exec(
+        select(OrganizationLifecycleOperation)
+        .where(OrganizationLifecycleOperation.id == operation_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    ).first()
+    if operation is None or operation.state != "leased" or operation.lease_token != lease_token:
+        session.rollback()
+        raise ConflictError("Cleanup lease is stale")
+    now = _now(session)
+    if operation.lease_expires_at is None or operation.lease_expires_at <= now:
+        session.rollback()
+        raise ConflictError("Cleanup lease is stale")
+    if operation.attempt_count >= 32:
+        operation.state = "terminal"
+        operation.safe_failure_code = "attempts_exhausted"
+    else:
+        operation.state = "retry"
+        operation.safe_failure_code = "retryable_failure"
+        delay = min(300, 2 ** min(operation.attempt_count, 8))
+        operation.available_at = now + timedelta(seconds=delay)
+    operation.lease_token = None
+    operation.lease_expires_at = None
+    operation.updated_at = now
+    session.add(
+        OrganizationAuditEvent(
+            organization_id=operation.organization_id,
+            actor_kind="system",
+            actor_user_id=None,
+            actor_membership_episode_id=None,
+            actor_generation=None,
+            event_type=OrganizationAuditType.PROJECT_CLEANUP,
+            target_user_id=None,
+            target_membership_episode_id=None,
+            target_generation=None,
+            correlation_id=uuid4(),
+            occurred_at=now,
+            event_metadata={
+                "resource_kind": "cleanup_operation",
+                "resource_state": operation.state,
+                "reason_code": operation.safe_failure_code,
+            },
+        )
+    )
+    _commit(session)

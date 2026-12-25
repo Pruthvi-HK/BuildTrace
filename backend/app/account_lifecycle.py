@@ -28,6 +28,13 @@ from backend.app.models import (
     EmailIdentityGeneration,
     EmailVerificationState,
     Membership,
+    Organization,
+    OrganizationAuditEvent,
+    OrganizationAuditType,
+    OrganizationMembership,
+    OrganizationMembershipEpisode,
+    OrganizationMembershipState,
+    OrganizationRole,
     PlatformSecurityOperator,
     Project,
     ProjectRole,
@@ -36,6 +43,7 @@ from backend.app.models import (
     User,
     utc_now,
 )
+from backend.app.project_access import organization_projects_supported
 from backend.app.security import AuthenticatedPrincipal, hash_password, verify_password
 from backend.app.security_audit import AccountAuditType, append_account_security_event
 
@@ -119,7 +127,7 @@ def _has_active_operator_episode(session: Session, user_id: UUID) -> bool:
 
 
 def unresolved_responsibility(session: Session, user_id: UUID) -> bool:
-    """Check independent-project duties without taking a project lock.
+    """Check tenant and project duties without taking organization/project locks.
 
     Structural Leader membership blocks regardless of epoch. Assigned tasks in
     non-archived projects block regardless of task status. Historical creation,
@@ -137,6 +145,23 @@ def unresolved_responsibility(session: Session, user_id: UUID) -> bool:
         .limit(1)
     ).first()
     if leader is not None:
+        return True
+    accountable_owner = session.exec(
+        select(OrganizationMembershipEpisode.id)
+        .join(
+            OrganizationMembership,
+            OrganizationMembership.id == OrganizationMembershipEpisode.membership_id,
+        )
+        .where(
+            OrganizationMembership.user_id == user_id,
+            OrganizationMembershipEpisode.role == OrganizationRole.OWNER,
+            OrganizationMembershipEpisode.generation
+            == OrganizationMembership.authorization_generation,
+            OrganizationMembershipEpisode.state == OrganizationMembershipState.ACTIVE,
+        )
+        .limit(1)
+    ).first()
+    if accountable_owner is not None:
         return True
     assigned = session.exec(
         select(Task.id)
@@ -693,6 +718,18 @@ def process_cleanup_operation(session: Session, operation_id: UUID, fence: UUID)
         if project is None:
             session.rollback()
             continue
+        organization = None
+        tenant_history: dict[tuple[UUID, int], OrganizationMembershipEpisode] = {}
+        if project.organization_id is not None:
+            organization = session.exec(
+                select(Organization)
+                .where(Organization.id == project.organization_id)
+                .execution_options(populate_existing=True)
+                .with_for_update()
+            ).first()
+            if organization is None:
+                session.rollback()
+                return _retry_cleanup(session, operation_id, fence, "cleanup_invariant", attempts)
         leader_ids = session.exec(
             select(Membership.user_id).where(
                 Membership.project_id == project_id,
@@ -711,6 +748,56 @@ def process_cleanup_operation(session: Session, operation_id: UUID, fence: UUID)
         if len(locked_accounts) != len(lock_ids):
             session.rollback()
             return _retry_cleanup(session, operation_id, fence, "cleanup_invariant", attempts)
+        if organization is not None and organization_projects_supported(session):
+            provenance = session.exec(
+                select(
+                    Membership.organization_membership_id,
+                    Membership.organization_authorization_generation,
+                )
+                .where(
+                    Membership.project_id == project_id,
+                    Membership.user_id == user_id,
+                    Membership.left_at.is_(None),
+                    Membership.user_membership_epoch < target_epoch,
+                    Membership.organization_id == organization.id,
+                )
+                .order_by(Membership.organization_membership_id)
+            ).all()
+            for identity_id, generation in provenance:
+                if identity_id is None or generation is None:
+                    session.rollback()
+                    return _retry_cleanup(
+                        session, operation_id, fence, "cleanup_invariant", attempts
+                    )
+                identity = session.exec(
+                    select(OrganizationMembership)
+                    .where(
+                        OrganizationMembership.id == identity_id,
+                        OrganizationMembership.organization_id == organization.id,
+                        OrganizationMembership.user_id == user_id,
+                    )
+                    .order_by(OrganizationMembership.id)
+                    .execution_options(populate_existing=True)
+                    .with_for_update()
+                ).first()
+                episode = session.exec(
+                    select(OrganizationMembershipEpisode)
+                    .where(
+                        OrganizationMembershipEpisode.membership_id == identity_id,
+                        OrganizationMembershipEpisode.generation == generation,
+                        OrganizationMembershipEpisode.organization_id == organization.id,
+                        OrganizationMembershipEpisode.user_id == user_id,
+                    )
+                    .order_by(OrganizationMembershipEpisode.id)
+                    .execution_options(populate_existing=True)
+                    .with_for_update()
+                ).first()
+                if identity is None or episode is None:
+                    session.rollback()
+                    return _retry_cleanup(
+                        session, operation_id, fence, "cleanup_invariant", attempts
+                    )
+                tenant_history[(identity_id, generation)] = episode
         memberships_to_close = session.exec(
             select(Membership)
             .where(
@@ -728,8 +815,41 @@ def process_cleanup_operation(session: Session, operation_id: UUID, fence: UUID)
         ):
             session.rollback()
             return _retry_cleanup(session, operation_id, fence, "leader_responsibility", attempts)
+        now = _database_now(session)
         for membership in memberships_to_close:
             membership.left_at = now
+            if organization is not None and organization_projects_supported(session):
+                episode = tenant_history.get(
+                    (
+                        membership.organization_membership_id,
+                        membership.organization_authorization_generation,
+                    )
+                )
+                if episode is None:
+                    session.rollback()
+                    return _retry_cleanup(
+                        session, operation_id, fence, "cleanup_invariant", attempts
+                    )
+                session.add(
+                    OrganizationAuditEvent(
+                        organization_id=organization.id,
+                        actor_kind="system",
+                        actor_user_id=None,
+                        actor_membership_episode_id=None,
+                        actor_generation=None,
+                        event_type=OrganizationAuditType.PROJECT_CLEANUP,
+                        target_user_id=user_id,
+                        target_membership_episode_id=episode.id,
+                        target_generation=episode.generation,
+                        correlation_id=operation_id,
+                        occurred_at=now,
+                        event_metadata={
+                            "project_id": str(project.id),
+                            "resource_kind": "project_memberships",
+                            "resource_state": "closed",
+                        },
+                    )
+                )
         if not _lock_live_cleanup_operation(session, operation_id, fence, now):
             session.rollback()
             return False

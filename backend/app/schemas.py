@@ -15,6 +15,7 @@ from backend.app.models import (
     OrganizationState,
     OrganizationType,
     ProjectRole,
+    ProjectType,
     TaskActivityType,
     TaskPriority,
     TaskStatus,
@@ -258,6 +259,10 @@ class LifecycleReceipt(SQLModel):
 class ProjectCreate(SQLModel):
     name: str = Field(min_length=1, max_length=160)
     description: str = Field(default="", max_length=5000)
+    organization_id: UUID | None = None
+    project_type: ProjectType = ProjectType.ACADEMIC
+    department_id: UUID | None = None
+    team_id: UUID | None = None
 
     @field_validator("name")
     @classmethod
@@ -274,6 +279,10 @@ class ProjectRead(SQLModel):
     created_by_user_id: UUID
     created_at: datetime
     archived_at: datetime | None
+    organization_id: UUID | None = None
+    project_type: ProjectType = ProjectType.ACADEMIC
+    department_id: UUID | None = None
+    team_id: UUID | None = None
     current_membership_id: UUID
 
 

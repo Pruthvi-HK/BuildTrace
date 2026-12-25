@@ -173,7 +173,7 @@ def test_0010_registration_first_serializes_before_upgrade_and_preserves_account
                 )
                 assert (
                     verify.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
-                    == "0018_invitation_integrity"
+                    == "0019_project_tenant_integrity"
                 )
                 assert verify.execute(
                     text("SELECT count(*) FROM account_recovery_tokens WHERE user_id=:id"),
@@ -254,7 +254,7 @@ def test_upgrade_first_serializes_before_v2_registration_and_commits_complete_cl
                 assert persisted.email_verification_state == EmailVerificationState.PENDING_CLAIM
                 assert (
                     verify.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
-                    == "0018_invitation_integrity"
+                    == "0019_project_tenant_integrity"
                 )
                 token = verify.exec(
                     select(AccountRecoveryToken).where(
@@ -405,7 +405,7 @@ def test_writer_first_token_insert_blocks_downgrade_and_preserves_state(test_eng
             future.result(timeout=8)
             # The 0012 downgrade and the refused 0011 downgrade are one
             # transactional Alembic operation; the refusal restores 0012.
-            assert _revision(migration) == "0018_invitation_integrity"
+            assert _revision(migration) == "0019_project_tenant_integrity"
             assert (
                 migration.execute(
                     text("SELECT issued_auth_version FROM account_recovery_tokens WHERE id=:id"),

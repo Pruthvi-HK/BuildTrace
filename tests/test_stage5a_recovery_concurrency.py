@@ -55,6 +55,7 @@ from backend.app.services import (
 )
 
 
+@pytest.mark.usefixtures("session")
 def test_concurrent_email_identity_initialization_is_single_generation(test_engine):
     address = f"identity-race-{uuid4()}@example.edu"
     initialized = Event()
@@ -641,6 +642,7 @@ def test_claim_eligibility_requires_membership_before_task_or_evidence_writer(
     ).all()
 
 
+@pytest.mark.usefixtures("session")
 def test_concurrent_source_admission_enforces_exact_minute_limit(test_engine):
     source = "192.0.2.42"
     instant = datetime.now(UTC)
@@ -798,6 +800,7 @@ def test_concurrent_failed_redemption_reservations_enforce_exact_limit(
         executor.shutdown(wait=True, cancel_futures=True)
 
 
+@pytest.mark.usefixtures("session")
 def test_source_hour_limit_and_failed_redemption_hour_limit_boundaries(test_engine):
     source = f"hour-boundary-{uuid4()}"
     hour_start, hour_end = _window(datetime.now(UTC), 3600)
@@ -864,6 +867,7 @@ def test_source_hour_limit_and_failed_redemption_hour_limit_boundaries(test_engi
 
 
 @pytest.mark.parametrize("scope", ["source_hour", "redeem_hour"])
+@pytest.mark.usefixtures("session")
 def test_concurrent_hourly_limit_admits_exact_remaining_capacity(test_engine, scope):
     now = datetime.now(UTC)
     source = f"concurrent-hour-boundary-{scope}-{uuid4()}"
@@ -968,6 +972,7 @@ def test_concurrent_hourly_limit_admits_exact_remaining_capacity(test_engine, sc
         executor.shutdown(wait=True, cancel_futures=True)
 
 
+@pytest.mark.usefixtures("session")
 def test_interrupted_redemption_reservation_remains_bounded_until_expiry(test_engine):
     source = f"interrupted-reservation-{uuid4()}"
     current = datetime.now(UTC)
@@ -1013,6 +1018,7 @@ def test_interrupted_redemption_reservation_remains_bounded_until_expiry(test_en
         recovered.rollback()
 
 
+@pytest.mark.usefixtures("session")
 def test_successful_redemption_settlement_releases_without_failure_count(test_engine):
     source = f"successful-reservation-{uuid4()}"
     with Session(test_engine) as worker:

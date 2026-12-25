@@ -1,9 +1,9 @@
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import UTC, date, datetime
-from uuid import UUID
+from datetime import date, datetime
+from uuid import UUID, uuid4
 
-from sqlalchemy import func, text, true
+from sqlalchemy import exists, func, or_, text, true
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlmodel import Session, select
 
@@ -18,6 +18,7 @@ from backend.app.authorization import (
 from backend.app.config import get_settings
 from backend.app.evidence_db import configure_evidence_transaction, is_evidence_database_timeout
 from backend.app.models import (
+    Department,
     EvidenceFile,
     EvidenceReview,
     EvidenceReviewDecision,
@@ -26,6 +27,14 @@ from backend.app.models import (
     Membership,
     Milestone,
     MilestoneStatus,
+    Organization,
+    OrganizationAuditEvent,
+    OrganizationAuditType,
+    OrganizationMembership,
+    OrganizationMembershipEpisode,
+    OrganizationMembershipState,
+    OrganizationRole,
+    OrganizationState,
     Project,
     ProjectRole,
     Task,
@@ -33,9 +42,18 @@ from backend.app.models import (
     TaskActivityType,
     TaskPriority,
     TaskStatus,
+    Team,
     User,
 )
-from backend.app.project_access import is_organization_project, organization_projects_supported
+from backend.app.project_access import (
+    current_project_membership_provenance,
+    is_organization_project,
+    lock_current_organization_membership,
+    lock_current_organization_membership_for_org,
+    lock_project_organization,
+    organization_projects_supported,
+    project_membership_tenant_current,
+)
 from backend.app.schemas import (
     EvidenceFileRead,
     EvidenceReviewCreate,
@@ -125,6 +143,11 @@ def _is_duplicate_evidence_review_error(error: IntegrityError) -> bool:
     return sqlstate == "23505" and constraint_name == "uq_evidence_reviews_submission"
 
 
+def _database_now(session: Session) -> datetime:
+    """Capture authoritative PostgreSQL time after the service's lock boundary."""
+    return session.execute(text("SELECT clock_timestamp()")).scalar_one()
+
+
 def _evidence_review_exists(session: Session, submission_id: UUID) -> bool:
     return (
         session.exec(
@@ -160,6 +183,9 @@ def _lock_project(
     project_id: UUID,
     extra_account_ids: set[UUID] | None = None,
     task_id: UUID | None = None,
+    actor_id: UUID | None = None,
+    *,
+    grant_recipient_id: UUID | None = None,
 ) -> Project:
     settings = get_settings()
     apply_request_deadlines(
@@ -175,59 +201,70 @@ def _lock_project(
     ).first()
     if project is None:
         raise NotFoundError("Project not found")
-    if is_organization_project(session, project):
+    linked = is_organization_project(session, project)
+    organization = lock_project_organization(session, project)
+    if linked and organization is None:
         raise NotFoundError("Project not found")
     extras = set(extra_account_ids or ())
+    if actor_id is not None:
+        extras.add(actor_id)
     if task_id is not None:
         assigned_user_id = session.exec(
             select(Task.assignee_user_id).where(Task.project_id == project_id, Task.id == task_id)
         ).first()
         if assigned_user_id is not None:
             extras.add(assigned_user_id)
-    _lock_project_authority_accounts(session, project_id, extras)
-    return project
-
-
-def _account_authz(session: Session, user_id: UUID) -> User:
-    try:
-        return require_account_eligible(session, user_id)
-    except AccountAuthorizationFailure as exc:
-        if exc.authentication:
-            raise UnauthorizedError("Invalid or expired access token") from None
-        raise NotFoundError("Project not found") from None
-
-
-def _lock_project_authority_accounts(
-    session: Session, project_id: UUID, extra_account_ids: set[UUID] | None = None
-) -> tuple[User, Membership | None]:
-    leader_membership = current_leader_membership(session, project_id)
-    principal = current_principal(session)
-    account_ids = set(extra_account_ids or ())
-    if principal is not None:
-        account_ids.add(principal.user_id)
-    if leader_membership is not None:
-        account_ids.add(leader_membership.user_id)
-    accounts = lock_accounts(session, account_ids)
-    actor = principal.user_id if principal is not None else None
-    if actor is not None and actor not in accounts:
-        raise UnauthorizedError("Invalid or expired access token")
-    for account_id in sorted(account_ids, key=str):
-        user = accounts.get(account_id)
-        if user is None:
-            continue
-        if actor == account_id:
-            try:
-                require_account_eligible(session, account_id, principal=principal)
-            except AccountAuthorizationFailure:
-                raise UnauthorizedError("Invalid or expired access token") from None
-        elif (
-            not user.is_active
-            or user.security_held_at is not None
-            or user.anonymized_at is not None
+    # A grant recipient needs account and tenant locks in the same order as
+    # everyone else. Only add_project_member inspects their old grant, after
+    # authorizing the leader. Actor and assignee checks always use extras.
+    accounts = extras | ({grant_recipient_id} if grant_recipient_id is not None else set())
+    locked_accounts, leader_membership = _lock_project_authority_accounts(
+        session, project_id, accounts
+    )
+    if linked:
+        if actor_id is None:
+            raise NotFoundError("Project not found")
+        actor = _account_authz(session, actor_id)
+        tenant_users = set(accounts)
+        if leader_membership is not None:
+            tenant_users.add(leader_membership.user_id)
+        tenant = {}
+        for user_id in sorted(tenant_users, key=str):
+            tenant[user_id] = lock_current_organization_membership(session, project, user_id)
+        if any(tenant[user_id] is None for user_id in accounts):
+            raise NotFoundError("Project not found")
+        for user_id in sorted(extras, key=str):
+            current = session.exec(
+                select(Membership)
+                .where(
+                    Membership.project_id == project_id,
+                    Membership.user_id == user_id,
+                    Membership.left_at.is_(None),
+                )
+                .execution_options(populate_existing=True)
+                .with_for_update(read=True)
+            ).first()
+            if user_id == actor_id and (
+                current is None or current.user_membership_epoch != actor.membership_epoch
+            ):
+                raise NotFoundError("Project not found")
+            if current is not None and not project_membership_tenant_current(
+                session, project, user_id, current, tenant[user_id]
+            ):
+                raise NotFoundError("Project not found")
+        if leader_membership is not None and (
+            tenant.get(leader_membership.user_id) is None
+            or not project_membership_tenant_current(
+                session,
+                project,
+                leader_membership.user_id,
+                leader_membership,
+                tenant[leader_membership.user_id],
+            )
         ):
-            continue
+            raise ConflictError("Project governance is temporarily frozen")
     if leader_membership is not None:
-        leader = accounts.get(leader_membership.user_id)
+        leader = locked_accounts.get(leader_membership.user_id)
         if (
             leader is None
             or not leader.is_active
@@ -237,7 +274,78 @@ def _lock_project_authority_accounts(
             or leader_membership.user_membership_epoch != leader.membership_epoch
         ):
             raise ConflictError("Project governance is temporarily frozen")
-    return accounts.get(actor) if actor is not None else None, leader_membership
+    return project
+
+
+def _account_authz(session: Session, user_id: UUID) -> User:
+    principal = current_principal(session)
+    if principal is not None and principal.user_id != user_id:
+        raise NotFoundError("Project not found")
+    try:
+        return require_account_eligible(session, user_id, principal=principal)
+    except AccountAuthorizationFailure as exc:
+        if exc.authentication:
+            raise UnauthorizedError("Invalid or expired access token") from None
+        raise NotFoundError("Project not found") from None
+
+
+def _organization_project_audit(
+    session: Session,
+    project: Project,
+    actor_id: UUID,
+    event_type: OrganizationAuditType,
+    *,
+    target_user_id: UUID | None = None,
+    metadata: dict[str, object] | None = None,
+) -> None:
+    """Append bounded organization audit in the current project transaction."""
+    if not is_organization_project(session, project):
+        return
+    actor_current = lock_current_organization_membership(session, project, actor_id)
+    if actor_current is None:
+        raise NotFoundError("Project not found")
+    target_current = (
+        lock_current_organization_membership(session, project, target_user_id)
+        if target_user_id is not None
+        else None
+    )
+    if target_user_id is not None and target_current is None:
+        raise NotFoundError("Project not found")
+    _organization, actor_episode = actor_current
+    target_episode = target_current[1] if target_current is not None else None
+    occurred_at = session.execute(text("SELECT clock_timestamp()")).scalar_one()
+    session.add(
+        OrganizationAuditEvent(
+            organization_id=project.organization_id,
+            actor_kind="member",
+            actor_user_id=actor_id,
+            actor_membership_episode_id=actor_episode.id,
+            actor_generation=actor_episode.generation,
+            event_type=event_type,
+            target_user_id=target_episode.user_id if target_episode else None,
+            target_membership_episode_id=target_episode.id if target_episode else None,
+            target_generation=target_episode.generation if target_episode else None,
+            correlation_id=uuid4(),
+            occurred_at=occurred_at,
+            event_metadata=metadata or {},
+        )
+    )
+
+
+def _lock_project_authority_accounts(
+    session: Session, project_id: UUID, extra_account_ids: set[UUID] | None = None
+) -> tuple[dict[UUID, User], Membership | None]:
+    leader_membership = current_leader_membership(session, project_id)
+    principal = current_principal(session)
+    account_ids = set(extra_account_ids or ())
+    if principal is not None:
+        account_ids.add(principal.user_id)
+    if leader_membership is not None:
+        account_ids.add(leader_membership.user_id)
+    accounts = lock_accounts(session, account_ids)
+    if principal is not None:
+        _account_authz(session, principal.user_id)
+    return accounts, leader_membership
 
 
 def _project_for_active_member(
@@ -261,21 +369,51 @@ def _project_for_active_member(
     ).first()
     if project is None:
         raise NotFoundError("Project not found")
-    if is_organization_project(session, project):
+    linked = is_organization_project(session, project)
+    organization = lock_project_organization(session, project, allow_archived=True)
+    if linked and organization is None:
         raise NotFoundError("Project not found")
-    lock_accounts(session, {actor_id, *(extra_account_ids or set())})
+    locked_accounts = lock_accounts(session, {actor_id, *(extra_account_ids or set())})
     actor = _account_authz(session, actor_id)
-    membership = session.exec(
+    tenant_context = {}
+    if linked:
+        for user_id in sorted({actor_id, *(extra_account_ids or set())}, key=str):
+            tenant_context[user_id] = lock_current_organization_membership(
+                session, project, user_id
+            )
+        if any(current is None for current in tenant_context.values()):
+            raise NotFoundError("Project not found")
+    tenant = tenant_context.get(actor_id) if linked else None
+    if linked and tenant is None:
+        raise NotFoundError("Project not found")
+    memberships = session.exec(
         select(Membership)
         .where(
             Membership.project_id == project_id,
-            Membership.user_id == actor_id,
+            Membership.user_id.in_({actor_id, *(extra_account_ids or set())}),
             Membership.left_at.is_(None),
         )
+        .order_by(Membership.user_id, Membership.id)
         .with_for_update(read=True)
-    ).first()
-    if membership is None or membership.user_membership_epoch != actor.membership_epoch:
+    ).all()
+    membership_by_user = {row.user_id: row for row in memberships}
+    membership = membership_by_user.get(actor_id)
+    if (
+        membership is None
+        or membership.user_membership_epoch != actor.membership_epoch
+        or not project_membership_tenant_current(session, project, actor_id, membership, tenant)
+    ):
         raise NotFoundError("Project not found")
+    if linked:
+        for user_id in sorted(set(extra_account_ids or ()) - {actor_id}, key=str):
+            extra_membership = membership_by_user.get(user_id)
+            if extra_membership is not None and (
+                extra_membership.user_membership_epoch != locked_accounts[user_id].membership_epoch
+                or not project_membership_tenant_current(
+                    session, project, user_id, extra_membership, tenant_context[user_id]
+                )
+            ):
+                raise NotFoundError("Project not found")
     return project, membership
 
 
@@ -307,6 +445,13 @@ def _lock_active_member(session: Session, project_id: UUID, user_id: UUID) -> Me
     ).first()
     if user is None or membership.user_membership_epoch != user.membership_epoch:
         raise NotFoundError("Project not found")
+    project = session.exec(
+        select(Project).where(Project.id == project_id).execution_options(populate_existing=True)
+    ).first()
+    if project is None or not project_membership_tenant_current(
+        session, project, user_id, membership
+    ):
+        raise NotFoundError("Project not found")
     return membership
 
 
@@ -334,6 +479,13 @@ def _require_eligible_assignee(session: Session, project_id: UUID, user_id: UUID
         .with_for_update(of=Membership)
     ).first()
     if membership is None:
+        raise NotFoundError("Eligible active project assignee not found")
+    project = session.exec(
+        select(Project).where(Project.id == project_id).execution_options(populate_existing=True)
+    ).first()
+    if project is None or not project_membership_tenant_current(
+        session, project, user_id, membership
+    ):
         raise NotFoundError("Eligible active project assignee not found")
     if membership.role not in {ProjectRole.LEADER, ProjectRole.STUDENT}:
         raise ConflictError("Task assignees must be active Leaders or Students")
@@ -456,6 +608,13 @@ def _lock_active_membership(session: Session, project_id: UUID, user_id: UUID) -
     ).first()
     if user is None or membership.user_membership_epoch != user.membership_epoch:
         raise NotFoundError("Active project membership not found")
+    project = session.exec(
+        select(Project).where(Project.id == project_id).execution_options(populate_existing=True)
+    ).first()
+    if project is None or not project_membership_tenant_current(
+        session, project, user_id, membership
+    ):
+        raise NotFoundError("Active project membership not found")
     return membership
 
 
@@ -558,22 +717,157 @@ def create_project_with_leader(
 ) -> tuple[Project, Membership]:
     """Create a project and its initial leader membership atomically."""
     actor_id = actor.id if isinstance(actor, User) else actor.user_id
-    account = _account_authz(session, actor_id)
-    project = Project(
+    bound = current_principal(session)
+    principal = actor if isinstance(actor, AuthenticatedPrincipal) else bound
+    if bound is not None and (bound.user_id != actor_id or bound != principal):
+        if data.organization_id is not None:
+            raise NotFoundError("Organization not found")
+        raise UnauthorizedError("Invalid or expired access token")
+    phase6_schema = organization_projects_supported(session)
+    if (
+        data.organization_id is not None
+        or data.department_id is not None
+        or data.team_id is not None
+    ) and not phase6_schema:
+        raise NotFoundError("Organization project not found")
+    organization = None
+    organization_episode = None
+    if data.organization_id is not None:
+        settings = get_settings()
+        apply_request_deadlines(
+            session,
+            lock_ms=settings.evidence_db_lock_timeout_ms,
+            statement_ms=settings.evidence_db_statement_timeout_ms,
+        )
+        organization = session.exec(
+            select(Organization)
+            .where(Organization.id == data.organization_id)
+            .execution_options(populate_existing=True)
+            .with_for_update()
+        ).first()
+        if organization is None or organization.state != OrganizationState.ACTIVE:
+            raise NotFoundError("Organization not found")
+        # The organization lock stabilizes structural ownership. Lock the
+        # owner and creator accounts together so a hold cannot race onboarding.
+        owner_id = session.exec(
+            select(OrganizationMembership.user_id)
+            .join(
+                OrganizationMembershipEpisode,
+                OrganizationMembershipEpisode.membership_id == OrganizationMembership.id,
+            )
+            .where(
+                OrganizationMembership.organization_id == organization.id,
+                OrganizationMembershipEpisode.role == OrganizationRole.OWNER,
+                OrganizationMembershipEpisode.generation
+                == OrganizationMembership.authorization_generation,
+                OrganizationMembershipEpisode.state.in_(
+                    [OrganizationMembershipState.ACTIVE, OrganizationMembershipState.SUSPENDED]
+                ),
+            )
+        ).one_or_none()
+        if owner_id is None:
+            raise NotFoundError("Organization not found")
+        locked = lock_accounts(session, {actor_id, owner_id})
+        owner = locked.get(owner_id)
+        if owner is None or owner.security_held_at is not None:
+            raise NotFoundError("Organization not found")
+        try:
+            account = require_account_eligible(session, actor_id, principal=principal)
+        except AccountAuthorizationFailure:
+            raise NotFoundError("Organization not found") from None
+        if account.email_verification_state != "verified":
+            raise ForbiddenError("Verified email is required")
+        org_current = lock_current_organization_membership_for_org(
+            session, organization.id, actor_id
+        )
+        if org_current is None or org_current[1].role not in {
+            OrganizationRole.OWNER,
+            OrganizationRole.ADMIN,
+        }:
+            raise NotFoundError("Organization not found")
+        organization_episode = org_current[1]
+        if data.department_id is not None:
+            department = session.exec(
+                select(Department).where(
+                    Department.id == data.department_id,
+                    Department.organization_id == organization.id,
+                    Department.state == "active",
+                )
+            ).first()
+            if department is None:
+                raise NotFoundError("Organization division not found")
+        if data.team_id is not None:
+            team = session.exec(
+                select(Team).where(
+                    Team.id == data.team_id,
+                    Team.organization_id == organization.id,
+                    Team.state == "active",
+                )
+            ).first()
+            if team is None:
+                raise NotFoundError("Organization division not found")
+            if (
+                data.department_id is not None
+                and team.department_id is not None
+                and team.department_id != data.department_id
+            ):
+                raise ConflictError("Project division associations do not match")
+    else:
+        account = _account_authz(session, actor_id)
+        if principal is not None and principal.auth_version != account.auth_version:
+            raise UnauthorizedError("Invalid or expired access token")
+    project_values = dict(
         name=data.name,
         description=data.description,
         created_by_user_id=account.id,
+        organization_id=data.organization_id,
+        project_type=data.project_type,
     )
+    if phase6_schema:
+        project_values.update(department_id=data.department_id, team_id=data.team_id)
+    project = Project(**project_values)
     try:
+        now = session.execute(text("SELECT clock_timestamp()")).scalar_one()
+        project.created_at = now
         session.add(project)
         session.flush()
-        membership = Membership(
+        membership_values = dict(
             project_id=project.id,
             user_id=account.id,
             role=ProjectRole.LEADER,
             user_membership_epoch=account.membership_epoch,
+            joined_at=now,
         )
+        if phase6_schema:
+            membership_values.update(
+                organization_id=organization.id if organization else None,
+                organization_membership_id=org_current[0].id if organization is not None else None,
+                organization_authorization_generation=(
+                    org_current[0].authorization_generation if organization is not None else None
+                ),
+            )
+        membership = Membership(**membership_values)
         session.add(membership)
+        if organization is not None and organization_episode is not None:
+            session.add(
+                OrganizationAuditEvent(
+                    organization_id=organization.id,
+                    actor_kind="member",
+                    actor_user_id=account.id,
+                    actor_membership_episode_id=organization_episode.id,
+                    actor_generation=organization_episode.generation,
+                    event_type=OrganizationAuditType.PROJECT_CREATED,
+                    target_user_id=None,
+                    target_membership_episode_id=None,
+                    target_generation=None,
+                    correlation_id=uuid4(),
+                    occurred_at=now,
+                    event_metadata={
+                        "project_id": str(project.id),
+                        "project_type": str(data.project_type),
+                    },
+                )
+            )
         session.commit()
     except Exception:
         session.rollback()
@@ -590,13 +884,41 @@ def list_projects_for_user(session: Session, user_id: UUID) -> list[Project]:
         lock_ms=settings.evidence_db_lock_timeout_ms,
         statement_ms=settings.evidence_db_statement_timeout_ms,
     )
-    candidate_statement = (
-        select(Project.id)
-        .join(Membership, Membership.project_id == Project.id)
-        .where(Membership.user_id == user_id, Membership.left_at.is_(None))
-    )
+    candidate_statement = select(Project.id).join(Membership, Membership.project_id == Project.id)
     if organization_projects_supported(session):
-        candidate_statement = candidate_statement.where(Project.organization_id.is_(None))
+        current_tenant = exists(
+            select(1)
+            .select_from(Organization)
+            .join(
+                OrganizationMembership,
+                OrganizationMembership.organization_id == Organization.id,
+            )
+            .join(
+                OrganizationMembershipEpisode,
+                OrganizationMembershipEpisode.membership_id == OrganizationMembership.id,
+            )
+            .where(
+                Organization.id == Project.organization_id,
+                Organization.state.in_([OrganizationState.ACTIVE, OrganizationState.ARCHIVED]),
+                OrganizationMembership.user_id == user_id,
+                OrganizationMembership.id == Membership.organization_membership_id,
+                OrganizationMembership.authorization_generation
+                == Membership.organization_authorization_generation,
+                OrganizationMembershipEpisode.generation
+                == Membership.organization_authorization_generation,
+                OrganizationMembershipEpisode.state == OrganizationMembershipState.ACTIVE,
+                Membership.organization_id == Project.organization_id,
+            )
+        )
+        candidate_statement = candidate_statement.where(
+            or_(Project.organization_id.is_(None), current_tenant)
+        )
+    candidate_statement = candidate_statement.where(
+        Membership.user_id == user_id,
+        Membership.left_at.is_(None),
+        Membership.user_membership_epoch
+        == select(User.membership_epoch).where(User.id == user_id).scalar_subquery(),
+    )
     candidate_ids = list(session.exec(candidate_statement.order_by(Project.id)).all())
     projects: dict[UUID, Project] = {}
     for project_id in sorted(set(candidate_ids), key=str):
@@ -607,10 +929,45 @@ def list_projects_for_user(session: Session, user_id: UUID) -> list[Project]:
             .with_for_update(read=True)
         ).first()
         if project is not None:
-            if is_organization_project(session, project):
-                continue
             projects[project_id] = project
+    if organization_projects_supported(session):
+        organization_ids = sorted(
+            {project.organization_id for project in projects.values() if project.organization_id},
+            key=str,
+        )
+        organizations = (
+            session.exec(
+                select(Organization)
+                .where(Organization.id.in_(organization_ids))
+                .order_by(Organization.id)
+                .execution_options(populate_existing=True)
+                .with_for_update(read=True)
+            ).all()
+            if organization_ids
+            else []
+        )
+        active_organization_ids = {
+            org.id
+            for org in organizations
+            if org.state in {OrganizationState.ACTIVE, OrganizationState.ARCHIVED}
+        }
+        projects = {
+            project_id: project
+            for project_id, project in projects.items()
+            if project.organization_id is None or project.organization_id in active_organization_ids
+        }
     actor = _account_authz(session, user_id)
+    tenant_context: dict[UUID, object] = {}
+    for organization_id in sorted(
+        {project.organization_id for project in projects.values() if project.organization_id},
+        key=str,
+    ):
+        project = next(
+            project for project in projects.values() if project.organization_id == organization_id
+        )
+        tenant_context[organization_id] = lock_current_organization_membership(
+            session, project, user_id
+        )
     memberships = (
         list(
             session.exec(
@@ -627,11 +984,15 @@ def list_projects_for_user(session: Session, user_id: UUID) -> list[Project]:
         if projects
         else []
     )
-    authorized = {
-        membership.project_id: membership.id
-        for membership in memberships
-        if membership.user_membership_epoch == actor.membership_epoch
-    }
+    authorized: dict[UUID, UUID] = {}
+    by_project = {membership.project_id: membership for membership in memberships}
+    for project_id, project in projects.items():
+        membership = by_project.get(project_id)
+        if membership is None or membership.user_membership_epoch != actor.membership_epoch:
+            continue
+        tenant = tenant_context.get(project.organization_id) if project.organization_id else None
+        if project_membership_tenant_current(session, project, user_id, membership, tenant):
+            authorized[project_id] = membership.id
     session.info["authorized_project_memberships"] = authorized
     return sorted(
         (projects[project_id] for project_id in authorized),
@@ -661,7 +1022,9 @@ def list_active_project_members(session: Session, project_id: UUID, actor_id: UU
     ).first()
     if project is None:
         raise NotFoundError("Project not found")
-    if is_organization_project(session, project):
+    linked = is_organization_project(session, project)
+    organization = lock_project_organization(session, project, allow_archived=True)
+    if linked and organization is None:
         raise NotFoundError("Project not found")
     user_ids = list(
         session.exec(
@@ -672,39 +1035,52 @@ def list_active_project_members(session: Session, project_id: UUID, actor_id: UU
     )
     accounts = lock_accounts(session, [*user_ids, actor_id])
     principal = current_principal(session)
+    if principal is not None and principal.user_id != actor_id:
+        raise NotFoundError("Project not found")
     try:
         actor = require_account_eligible(session, actor_id, principal=principal)
     except AccountAuthorizationFailure:
         raise UnauthorizedError("Invalid or expired access token") from None
-    actor_membership = session.exec(
+    tenant = {}
+    if linked:
+        for user_id in sorted(set(user_ids), key=str):
+            tenant[user_id] = lock_current_organization_membership(session, project, user_id)
+        if tenant.get(actor_id) is None:
+            raise NotFoundError("Project not found")
+    rows = session.exec(
         select(Membership)
-        .where(
-            Membership.project_id == project_id,
-            Membership.user_id == actor_id,
-            Membership.left_at.is_(None),
-        )
-        .with_for_update(read=True)
-    ).first()
-    if actor_membership is None or actor_membership.user_membership_epoch != actor.membership_epoch:
-        raise NotFoundError("Project not found")
-    statement = (
-        select(Membership, User)
-        .join(User, User.id == Membership.user_id)
         .where(Membership.project_id == project_id, Membership.left_at.is_(None))
         .order_by(Membership.user_id, Membership.id)
-        .with_for_update(read=True, of=Membership)
-    )
+        .with_for_update(read=True)
+        .execution_options(populate_existing=True)
+    ).all()
+    actor_membership = next((row for row in rows if row.user_id == actor_id), None)
+    if (
+        actor_membership is None
+        or actor_membership.user_membership_epoch != actor.membership_epoch
+        or not project_membership_tenant_current(
+            session, project, actor_id, actor_membership, tenant.get(actor_id)
+        )
+    ):
+        raise NotFoundError("Project not found")
     return [
-        (membership, user)
-        for membership, user in session.exec(statement).all()
-        if (account := accounts.get(user.id)) is not None
-        and account.is_active
-        and account.security_held_at is None
-        and account.anonymized_at is None
-        and str(account.email_verification_state) not in {"pending_claim", "manual_review_required"}
-        and membership.user_membership_epoch == account.membership_epoch
+        (membership, accounts[membership.user_id])
+        for membership in rows
+        if membership.user_id in accounts
+        and accounts[membership.user_id].is_active
+        and accounts[membership.user_id].security_held_at is None
+        and accounts[membership.user_id].anonymized_at is None
+        and str(accounts[membership.user_id].email_verification_state)
+        not in {"pending_claim", "manual_review_required"}
+        and membership.user_membership_epoch == accounts[membership.user_id].membership_epoch
+        and project_membership_tenant_current(
+            session,
+            project,
+            membership.user_id,
+            membership,
+            tenant.get(membership.user_id),
+        )
     ]
-
 
 def list_membership_history(session: Session, project_id: UUID, actor_id: UUID):
     get_project_for_member(session, project_id, actor_id)
@@ -743,7 +1119,7 @@ def create_milestone(
     session: Session, actor_id: UUID, project_id: UUID, data: MilestoneCreate
 ) -> MilestoneRead:
     with _atomic(session):
-        project = _lock_project(session, project_id)
+        project = _lock_project(session, project_id, actor_id=actor_id)
         _require_active_leader(session, project_id, actor_id)
         _require_writable(project)
         milestone = Milestone(
@@ -757,6 +1133,13 @@ def create_milestone(
         )
         session.add(milestone)
         session.flush()
+        _organization_project_audit(
+            session,
+            project,
+            actor_id,
+            OrganizationAuditType.PROJECT_CHANGED,
+            metadata={"resource_kind": "milestone", "resource_state": "created"},
+        )
         response = _milestone_response(milestone)
     return response
 
@@ -769,7 +1152,7 @@ def update_milestone(
     data: MilestoneUpdate,
 ) -> MilestoneRead:
     with _atomic(session):
-        project = _lock_project(session, project_id)
+        project = _lock_project(session, project_id, actor_id=actor_id)
         _require_active_leader(session, project_id, actor_id)
         _require_writable(project)
         milestone = _lock_milestone(session, project_id, milestone_id)
@@ -791,8 +1174,15 @@ def update_milestone(
                 raise ConflictError("All milestone tasks must be completed first")
         for field, value in changes.items():
             setattr(milestone, field, value)
-        milestone.updated_at = datetime.now(UTC)
+        milestone.updated_at = _database_now(session)
         session.flush()
+        _organization_project_audit(
+            session,
+            project,
+            actor_id,
+            OrganizationAuditType.PROJECT_CHANGED,
+            metadata={"resource_kind": "milestone", "resource_state": "updated"},
+        )
         response = _milestone_response(milestone)
     return response
 
@@ -801,16 +1191,23 @@ def archive_milestone(
     session: Session, actor_id: UUID, project_id: UUID, milestone_id: UUID
 ) -> MilestoneRead:
     with _atomic(session):
-        project = _lock_project(session, project_id)
+        project = _lock_project(session, project_id, actor_id=actor_id)
         _require_active_leader(session, project_id, actor_id)
         _require_writable(project)
         milestone = _lock_milestone(session, project_id, milestone_id)
         if milestone.archived_at is not None:
             raise ConflictError("Milestone is already archived")
-        archived_at = datetime.now(UTC)
+        archived_at = _database_now(session)
         milestone.archived_at = archived_at
         milestone.updated_at = archived_at
         session.flush()
+        _organization_project_audit(
+            session,
+            project,
+            actor_id,
+            OrganizationAuditType.PROJECT_CHANGED,
+            metadata={"resource_kind": "milestone", "resource_state": "archived"},
+        )
         response = _milestone_response(milestone)
     return response
 
@@ -856,7 +1253,7 @@ def _validate_task_milestone(
 
 def create_task(session: Session, actor_id: UUID, project_id: UUID, data: TaskCreate) -> TaskRead:
     with _atomic(session):
-        project = _lock_project(session, project_id, {data.assignee_user_id})
+        project = _lock_project(session, project_id, {data.assignee_user_id}, actor_id=actor_id)
         _require_active_leader(session, project_id, actor_id)
         _require_writable(project)
         _require_eligible_assignee(session, project_id, data.assignee_user_id)
@@ -894,6 +1291,14 @@ def create_task(session: Session, actor_id: UUID, project_id: UUID, data: TaskCr
             ),
         )
         session.flush()
+        _organization_project_audit(
+            session,
+            project,
+            actor_id,
+            OrganizationAuditType.PROJECT_CHANGED,
+            target_user_id=data.assignee_user_id,
+            metadata={"resource_kind": "task", "resource_state": "created"},
+        )
         response = _task_response(task)
     return response
 
@@ -1058,6 +1463,7 @@ def update_task(
             project_id,
             {data.assignee_user_id} if data.assignee_user_id is not None else set(),
             task_id=task_id,
+            actor_id=actor_id,
         )
         membership = _lock_active_member(session, project_id, actor_id)
         _require_writable(project)
@@ -1093,6 +1499,7 @@ def update_task(
                 if current_milestone_id is not None
                 else None
             )
+        transition_time = _database_now(session)
 
         auto_reopened_milestone: Milestone | None = None
         if (
@@ -1103,7 +1510,7 @@ def update_task(
             and target_milestone.status == MilestoneStatus.COMPLETED
         ):
             target_milestone.status = MilestoneStatus.IN_PROGRESS
-            target_milestone.updated_at = datetime.now(UTC)
+            target_milestone.updated_at = transition_time
             auto_reopened_milestone = target_milestone
         elif (
             target_milestone is not None
@@ -1115,7 +1522,7 @@ def update_task(
         for field, value in changes.items():
             setattr(task, field, value)
         if requested_status == TaskStatus.COMPLETED and old_status != TaskStatus.COMPLETED:
-            task.completed_at = datetime.now(UTC)
+            task.completed_at = transition_time
         elif old_status == TaskStatus.COMPLETED and requested_status == TaskStatus.IN_PROGRESS:
             task.completed_at = None
 
@@ -1129,7 +1536,7 @@ def update_task(
         if old_snapshot["completed_at"] != _task_snapshot_value(task.completed_at):
             changed_fields.add("completed_at")
         if changed_fields:
-            task.updated_at = datetime.now(UTC)
+            task.updated_at = transition_time
             session.flush()
             new_snapshot = _task_snapshot(task, _TASK_ACTIVITY_FIELDS)
             if "status" in changed_fields:
@@ -1187,6 +1594,14 @@ def update_task(
                     {field: new_snapshot[field] for field in fields},
                 )
         session.flush()
+        _organization_project_audit(
+            session,
+            project,
+            actor_id,
+            OrganizationAuditType.PROJECT_CHANGED,
+            target_user_id=task.assignee_user_id,
+            metadata={"resource_kind": "task", "resource_state": "updated"},
+        )
         response = _task_response(task)
     return response
 
@@ -1305,7 +1720,7 @@ def create_evidence_submission(
 
     try:
         configure_evidence_transaction(session)
-        project = _lock_project(session, project_id, task_id=task_id)
+        project = _lock_project(session, project_id, task_id=task_id, actor_id=actor_id)
         # The actor id may come from a direct service caller without a JWT
         # principal bound to the Session. Revalidate the authoritative account
         # state here so a held account cannot submit evidence through that path.
@@ -1347,6 +1762,14 @@ def create_evidence_submission(
         ]
         session.add_all(files)
         session.flush()
+        _organization_project_audit(
+            session,
+            project,
+            actor_id,
+            OrganizationAuditType.PROJECT_CHANGED,
+            target_user_id=actor_id,
+            metadata={"resource_kind": "evidence", "resource_state": "submitted"},
+        )
         response = _evidence_submission_response(submission, files)
     except Exception as exc:
         session.rollback()
@@ -1396,7 +1819,10 @@ def _active_review_actor(session: Session, actor_id: UUID) -> User:
         or account.security_held_at is not None
         or account.anonymized_at is not None
         or str(account.email_verification_state) in {"pending_claim", "manual_review_required"}
-        or (principal is not None and principal.auth_version != account.auth_version)
+        or (
+            principal is not None
+            and (principal.user_id != actor_id or principal.auth_version != account.auth_version)
+        )
     ):
         raise UnauthorizedError("An active account is required")
     return account
@@ -1405,31 +1831,9 @@ def _active_review_actor(session: Session, actor_id: UUID) -> User:
 def _review_read_scope(
     session: Session, project_id: UUID, actor_id: UUID
 ) -> tuple[Project, Membership]:
-    """Authorize reads in the project → account → membership lock order."""
+    """Use the same tenant-aware boundary for review reads and queue access."""
     configure_evidence_transaction(session)
-    project = session.exec(
-        select(Project)
-        .where(Project.id == project_id)
-        .execution_options(populate_existing=True)
-        .with_for_update(read=True)
-    ).first()
-    if project is None:
-        raise NotFoundError("Project not found")
-    if is_organization_project(session, project):
-        raise NotFoundError("Project not found")
-    account = _account_authz(session, actor_id)
-    membership = session.exec(
-        select(Membership)
-        .where(
-            Membership.project_id == project_id,
-            Membership.user_id == actor_id,
-            Membership.left_at.is_(None),
-        )
-        .with_for_update(read=True)
-    ).first()
-    if membership is None or membership.user_membership_epoch != account.membership_epoch:
-        raise NotFoundError("Project not found")
-    return project, membership
+    return _project_for_active_member(session, project_id, actor_id)
 
 
 def list_evidence_submissions(
@@ -1516,7 +1920,7 @@ def create_evidence_review(
     try:
         configure_evidence_transaction(session)
         _active_review_actor(session, actor_id)
-        project = _lock_project(session, project_id, {actor_id})
+        project = _lock_project(session, project_id, {actor_id}, actor_id=actor_id)
         account = session.exec(
             select(User)
             .where(User.id == actor_id)
@@ -1560,6 +1964,13 @@ def create_evidence_review(
         )
         session.add(review)
         session.flush()
+        _organization_project_audit(
+            session,
+            project,
+            actor_id,
+            OrganizationAuditType.PROJECT_CHANGED,
+            metadata={"resource_kind": "evidence_review", "resource_state": "created"},
+        )
         response = _review_response(review)
         session.commit()
         return response
@@ -1745,22 +2156,36 @@ def update_project(
     session: Session, actor_id: UUID, project_id: UUID, data: ProjectUpdate
 ) -> tuple[Project, UUID]:
     with _atomic(session):
-        project = _lock_project(session, project_id)
+        project = _lock_project(session, project_id, actor_id=actor_id)
         leader_membership = _require_active_leader(session, project_id, actor_id)
         _require_writable(project)
         leader_membership_id = leader_membership.id
         for field, value in data.model_dump(exclude_unset=True).items():
             setattr(project, field, value)
+        _organization_project_audit(
+            session,
+            project,
+            actor_id,
+            OrganizationAuditType.PROJECT_CHANGED,
+            metadata={"resource_kind": "project", "resource_state": "updated"},
+        )
     session.refresh(project)
     return project, leader_membership_id
 
 
 def archive_project(session: Session, actor_id: UUID, project_id: UUID) -> Project:
     with _atomic(session):
-        project = _lock_project(session, project_id)
+        project = _lock_project(session, project_id, actor_id=actor_id)
         _require_active_leader(session, project_id, actor_id)
         _require_writable(project)
-        project.archived_at = datetime.now(UTC)
+        project.archived_at = _database_now(session)
+        _organization_project_audit(
+            session,
+            project,
+            actor_id,
+            OrganizationAuditType.PROJECT_CHANGED,
+            metadata={"resource_kind": "project", "resource_state": "archived"},
+        )
         from backend.app.project_emergency import invalidate_designation_for_membership_change
 
         leader = _require_active_leader(session, project_id, actor_id)
@@ -1775,6 +2200,32 @@ def archive_project(session: Session, actor_id: UUID, project_id: UUID) -> Proje
     return project
 
 
+def _obsolete_recipient_grant(
+    grant: Membership,
+    project: Project,
+    actor_id: UUID,
+    recipient_id: UUID,
+    identity: OrganizationMembership,
+    episode: OrganizationMembershipEpisode,
+) -> bool:
+    """Recognize replaceable history only. Never use this to authorize project access."""
+    generation = grant.organization_authorization_generation
+    return (
+        actor_id != recipient_id
+        and grant.project_id == project.id
+        and grant.user_id == identity.user_id == episode.user_id == recipient_id
+        and project.organization_id is not None
+        and grant.organization_id == project.organization_id == identity.organization_id
+        and episode.organization_id == project.organization_id
+        and grant.organization_membership_id == identity.id == episode.membership_id
+        and episode.state == OrganizationMembershipState.ACTIVE
+        and generation is not None
+        and 0 < generation < identity.authorization_generation == episode.generation
+        and grant.role != ProjectRole.LEADER
+        and grant.left_at is None
+    )
+
+
 def add_project_member(
     session: Session,
     actor_id: UUID,
@@ -1785,7 +2236,9 @@ def add_project_member(
     if role == ProjectRole.LEADER:
         raise ConflictError("A Leader can only be appointed through leadership transfer")
     with _atomic(session):
-        project = _lock_project(session, project_id, {user_id})
+        project = _lock_project(
+            session, project_id, actor_id=actor_id, grant_recipient_id=user_id
+        )
         _require_active_leader(session, project_id, actor_id)
         _require_writable(project)
         user = session.exec(
@@ -1807,13 +2260,21 @@ def add_project_member(
                 Membership.left_at.is_(None),
             )
             .with_for_update()
+            .execution_options(populate_existing=True)
         ).first()
         if current is not None:
             if current.role == ProjectRole.LEADER:
                 raise ConflictError(
                     "A structurally current Leader cannot be replaced by member creation"
                 )
-            if current.user_membership_epoch == user.membership_epoch:
+            current_tenant = project_membership_tenant_current(session, project, user_id, current)
+            if not current_tenant:
+                tenant = lock_current_organization_membership(session, project, user_id)
+                if tenant is None or not _obsolete_recipient_grant(
+                    current, project, actor_id, user_id, *tenant
+                ):
+                    raise NotFoundError("Project not found")
+            if current.user_membership_epoch == user.membership_epoch and current_tenant:
                 raise ConflictError("User is already an active project member")
             from backend.app.project_emergency import invalidate_designation_for_membership_change
 
@@ -1824,15 +2285,26 @@ def add_project_member(
                 actor_user_id=actor_id,
                 reason="membership_episode_replaced",
             )
-            current.left_at = datetime.now(UTC)
+            current.left_at = _database_now(session)
             session.flush()
         membership = Membership(
             project_id=project_id,
             user_id=user_id,
             role=role,
             user_membership_epoch=user.membership_epoch,
+            **current_project_membership_provenance(session, project, user_id),
         )
+        if project.organization_id is not None and membership.organization_membership_id is None:
+            raise NotFoundError("Project not found")
         session.add(membership)
+        _organization_project_audit(
+            session,
+            project,
+            actor_id,
+            OrganizationAuditType.PROJECT_MEMBER_CHANGED,
+            target_user_id=user_id,
+            metadata={"project_role": role.value},
+        )
     session.refresh(membership)
     return membership
 
@@ -1847,7 +2319,7 @@ def change_member_role(
     if role == ProjectRole.LEADER:
         raise ConflictError("Leadership can only be changed through leadership transfer")
     with _atomic(session):
-        project = _lock_project(session, project_id, {user_id})
+        project = _lock_project(session, project_id, {user_id}, actor_id=actor_id)
         _require_active_leader(session, project_id, actor_id)
         _require_writable(project)
         current = _lock_active_membership(session, project_id, user_id)
@@ -1866,7 +2338,7 @@ def change_member_role(
             actor_user_id=actor_id,
             reason="membership_role_changed",
         )
-        changed_at = datetime.now(UTC)
+        changed_at = _database_now(session)
         current.left_at = changed_at
         session.flush()
         updated = Membership(
@@ -1875,8 +2347,17 @@ def change_member_role(
             role=role,
             user_membership_epoch=current.user_membership_epoch,
             joined_at=changed_at,
+            **current_project_membership_provenance(session, project, user_id),
         )
         session.add(updated)
+        _organization_project_audit(
+            session,
+            project,
+            actor_id,
+            OrganizationAuditType.PROJECT_MEMBER_CHANGED,
+            target_user_id=user_id,
+            metadata={"project_role": role.value},
+        )
     session.refresh(updated)
     return updated
 
@@ -1885,7 +2366,7 @@ def remove_project_member(
     session: Session, actor_id: UUID, project_id: UUID, user_id: UUID
 ) -> None:
     with _atomic(session):
-        project = _lock_project(session, project_id, {user_id})
+        project = _lock_project(session, project_id, {user_id}, actor_id=actor_id)
         _require_active_leader(session, project_id, actor_id)
         _require_writable(project)
         current = _lock_active_membership(session, project_id, user_id)
@@ -1901,7 +2382,15 @@ def remove_project_member(
             actor_user_id=actor_id,
             reason="membership_ended",
         )
-        current.left_at = datetime.now(UTC)
+        current.left_at = _database_now(session)
+        _organization_project_audit(
+            session,
+            project,
+            actor_id,
+            OrganizationAuditType.PROJECT_MEMBER_CHANGED,
+            target_user_id=user_id,
+            metadata={"resource_state": "removed"},
+        )
 
 
 def transfer_project_leadership(
@@ -1913,7 +2402,7 @@ def transfer_project_leadership(
     if actor_id == successor_user_id:
         raise ConflictError("The current Leader is already the project Leader")
     with _atomic(session):
-        project = _lock_project(session, project_id, {successor_user_id})
+        project = _lock_project(session, project_id, {successor_user_id}, actor_id=actor_id)
         current_leader = _require_active_leader(session, project_id, actor_id)
         _require_writable(project)
         successor = _lock_active_membership(session, project_id, successor_user_id)
@@ -1940,7 +2429,7 @@ def transfer_project_leadership(
             reason="nominee_membership_episode_replaced",
         )
 
-        changed_at = datetime.now(UTC)
+        changed_at = _database_now(session)
         current_leader.left_at = changed_at
         successor.left_at = changed_at
         session.flush()
@@ -1951,6 +2440,7 @@ def transfer_project_leadership(
             role=ProjectRole.LEADER,
             user_membership_epoch=successor.user_membership_epoch,
             joined_at=changed_at,
+            **current_project_membership_provenance(session, project, successor_user_id),
         )
         outgoing_leader_membership = Membership(
             project_id=project_id,
@@ -1958,9 +2448,18 @@ def transfer_project_leadership(
             role=ProjectRole.STUDENT,
             user_membership_epoch=current_leader.user_membership_epoch,
             joined_at=changed_at,
+            **current_project_membership_provenance(session, project, actor_id),
         )
         session.add_all([new_leader_membership, outgoing_leader_membership])
         session.flush()
+        _organization_project_audit(
+            session,
+            project,
+            actor_id,
+            OrganizationAuditType.PROJECT_LEADERSHIP_TRANSFERRED,
+            target_user_id=successor_user_id,
+            metadata={"project_role": ProjectRole.LEADER.value},
+        )
 
     session.refresh(new_leader_membership)
     session.refresh(outgoing_leader_membership)

@@ -38,8 +38,11 @@ def _user(session: Session, suffix: str) -> User:
 
 
 def _client(session: Session) -> TestClient:
+    engine = session.get_bind()
+
     def override_session():
-        yield session
+        with Session(bind=engine) as request_session:
+            yield request_session
 
     app.dependency_overrides[get_session] = override_session
     return TestClient(app)

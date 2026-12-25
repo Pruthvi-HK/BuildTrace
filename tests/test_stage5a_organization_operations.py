@@ -16,6 +16,7 @@ from backend.app.models import (
     OrganizationAuditEvent,
     OrganizationAuditType,
     OrganizationInvitation,
+    OrganizationInvitationState,
     OrganizationMembership,
     OrganizationMembershipEpisode,
     OrganizationMembershipState,
@@ -567,6 +568,7 @@ def test_invitation_rotation_cancellation_and_expiry_fail_closed(session: Sessio
         )
 
 
+@pytest.mark.usefixtures("session")
 def test_concurrent_invitation_acceptance_is_single_use(test_engine):
     recipient_id = uuid4()
     barrier = Barrier(2)
@@ -619,6 +621,7 @@ def test_concurrent_invitation_acceptance_is_single_use(test_engine):
         assert len(episodes) == 1
 
 
+@pytest.mark.usefixtures("session")
 def test_invitation_rechecks_owner_email_verification_after_account_lock_wait(test_engine):
     owner_id = uuid4()
     adapter = TestCaptureAdapter()
@@ -780,7 +783,8 @@ def test_pre_registration_invitation_claim_resets_existing_pending_account(sessi
             session.exec(
                 select(OrganizationAuditEvent).where(
                     OrganizationAuditEvent.organization_id == organization.id,
-                    OrganizationAuditEvent.event_type == OrganizationAuditType.INVITATION_ACCEPTED,
+                    OrganizationAuditEvent.event_type
+                    == OrganizationAuditType.INVITATION_ACCEPTED,
                 )
             ).all()
         )
@@ -788,6 +792,72 @@ def test_pre_registration_invitation_claim_resets_existing_pending_account(sessi
     )
 
 
+def test_pending_claim_mandatory_audit_failure_rolls_back_claim_atomically(session: Session):
+    owner = _user(session, "pending-claim-audit-owner")
+    pending = User(
+        email=f"pending-claim-audit-{uuid4()}@example.test",
+        password_hash="protected-pre-claim-password-hash",
+        is_active=True,
+        email_verification_state=EmailVerificationState.PENDING_CLAIM,
+        email_verified_at=None,
+    )
+    session.add(pending)
+    session.commit()
+    session.refresh(pending)
+    owner_principal = AuthenticatedPrincipal(owner.id, owner.auth_version)
+    org = create_organization(
+        session,
+        owner_principal,
+        OrganizationType.CORPORATE,
+        f"Claim audit rollback {uuid4()}",
+    )
+    adapter = TestCaptureAdapter()
+    invitation = create_invitation(
+        session,
+        org.id,
+        owner_principal,
+        pending.email,
+        "test-source",
+        adapter,
+    )
+    original_password = pending.password_hash
+    original_auth_version = pending.auth_version
+    connection = session.connection()
+
+    def reject_accept_audit(_conn, _cursor, statement, _parameters, _context, _many):
+        if "INSERT INTO organization_audit_events" in statement:
+            raise RuntimeError("injected claim audit failure")
+
+    event.listen(connection, "before_cursor_execute", reject_accept_audit)
+    try:
+        with pytest.raises(RuntimeError, match="injected claim audit failure"):
+            claim_invitation(
+                session,
+                adapter.messages[0].token,
+                pending.email,
+                "Mailbox-owner-selected-password-2026!",
+            )
+    finally:
+        event.remove(connection, "before_cursor_execute", reject_accept_audit)
+
+    session.refresh(pending)
+    session.refresh(invitation)
+    assert pending.password_hash == original_password
+    assert pending.auth_version == original_auth_version
+    assert pending.email_verification_state == EmailVerificationState.PENDING_CLAIM
+    assert invitation.state == OrganizationInvitationState.PENDING
+    assert session.exec(
+        select(OrganizationMembershipEpisode).where(
+            OrganizationMembershipEpisode.organization_id == org.id,
+            OrganizationMembershipEpisode.user_id == pending.id,
+        )
+    ).all() == []
+    assert session.exec(
+        select(OrganizationAuditEvent).where(
+            OrganizationAuditEvent.organization_id == org.id,
+            OrganizationAuditEvent.event_type == OrganizationAuditType.INVITATION_ACCEPTED,
+        )
+    ).all() == []
 def test_invitation_can_bind_existing_pending_recipient_for_mailbox_claim(session: Session):
     owner = _user(session, "pending-recipient-inviter")
     recipient = User(
@@ -831,6 +901,7 @@ def test_invitation_can_bind_existing_pending_recipient_for_mailbox_claim(sessio
     assert session.get(OrganizationInvitation, invitation.id).state == "accepted"
 
 
+@pytest.mark.usefixtures("session")
 def test_pre_registration_claim_rechecks_pending_account_after_lock_wait(test_engine):
     email = f"pending-race-{uuid4()}@example.test"
     with Session(test_engine) as setup:

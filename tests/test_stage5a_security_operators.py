@@ -627,6 +627,17 @@ def test_bootstrap_requires_two_bound_custodians_and_is_atomic(session, monkeypa
 
 
 def test_emergency_hold_does_not_require_target_identity_proof(session, monkeypatch):
+    from backend.app.email_delivery import TestCaptureAdapter
+    from backend.app.models import OrganizationAuditEvent, OrganizationRole, OrganizationType
+    from backend.app.organization_services import (
+        accept_invitation,
+        change_member,
+        create_invitation,
+        create_organization,
+    )
+    from backend.app.schemas import ProjectCreate
+    from backend.app.services import NotFoundError, UnauthorizedError, create_project_with_leader
+
     first_id, second_id, target_id = uuid4(), uuid4(), uuid4()
     first = _verified_user(first_id)
     second = _verified_user(second_id)
@@ -643,6 +654,25 @@ def test_emergency_hold_does_not_require_target_identity_proof(session, monkeypa
         purpose=AccountRecoveryTokenPurpose.PASSWORD_RECOVERY,
     )
     session.commit()
+    owner_principal = AuthenticatedPrincipal(target.id, target.auth_version)
+    admin_principal = AuthenticatedPrincipal(leader.id, leader.auth_version)
+    organization = create_organization(
+        session, owner_principal, OrganizationType.ACADEMIC, f"Held owner {uuid4()}"
+    )
+    organization_id = organization.id
+    delivery = TestCaptureAdapter()
+    create_invitation(
+        session, organization_id, owner_principal, leader.email, "hold-test", delivery
+    )
+    accept_invitation(session, delivery.messages[0].token, admin_principal)
+    change_member(
+        session, organization_id, leader.id, owner_principal, "role", OrganizationRole.ADMIN
+    )
+    linked_project, _ = create_project_with_leader(
+        session, admin_principal,
+        ProjectCreate(name="Before owner hold", organization_id=organization_id),
+    )
+    assert linked_project.organization_id == organization_id
     project = Project(name="Held membership remains historical", created_by_user_id=leader.id)
     session.add(project)
     session.flush()
@@ -705,8 +735,18 @@ def test_emergency_hold_does_not_require_target_identity_proof(session, monkeypa
             target_id,
             principal=AuthenticatedPrincipal(user_id=target_id, auth_version=1),
         )
-    from backend.app.schemas import ProjectCreate
-    from backend.app.services import UnauthorizedError, create_project_with_leader
+    audit_ids = select(OrganizationAuditEvent.id).where(
+        OrganizationAuditEvent.organization_id == organization_id
+    )
+    audit_before = set(session.exec(audit_ids).all())
+    with pytest.raises(NotFoundError, match="Organization not found"):
+        create_project_with_leader(
+            session, admin_principal,
+            ProjectCreate(name="During owner hold", organization_id=organization_id),
+        )
+    session.rollback()
+    assert set(session.exec(audit_ids).all()) == audit_before
+    assert session.exec(select(Project).where(Project.name == "During owner hold")).first() is None
 
     with pytest.raises(UnauthorizedError):
         create_project_with_leader(
@@ -7571,8 +7611,8 @@ def test_successor_withdrawal_and_emergency_transfer_serialize_both_orders(
         statement_timings: list[tuple[int, str, float]] = []
         worker_thread_ids: list[int | None] = [None, None]
 
-        def synchronized_project_lock(worker_session, project_id):
-            result = original_lock_project(worker_session, project_id)
+        def synchronized_project_lock(worker_session, project_id, **lock_options):
+            result = original_lock_project(worker_session, project_id, **lock_options)
             if worker_session.info.get("phase26-race-holder"):
                 race_timing["first_project_lock_acquired"] = time.monotonic()
                 transaction_states[0].append(
@@ -7739,7 +7779,10 @@ def test_successor_withdrawal_and_emergency_transfer_serialize_both_orders(
                 detail = first_future.exception() if first_future.done() else "still running"
                 pytest.fail(f"first service did not hold project row; worker={detail!r}")
             second_future = executor.submit(invoke, 1, second)
-            assert second_requested.wait(timeout=2), "second service did not request project lock"
+            if not second_requested.wait(timeout=2):
+                detail = second_future.exception() if second_future.done() else "still running"
+                pytest.fail(f"second service did not request its lock; worker={detail!r}")
+            assert first_pid[0] != second_pid[0]
             race_timing["second_request_observed_by_main"] = time.monotonic()
             deadline = time.monotonic() + 1.5
             blockers: list[int] = []

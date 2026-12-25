@@ -50,7 +50,9 @@ def _downgrade(connection, revision="0011_account_recovery"):
     connection.commit()
 
 
-def _wait_blocked(engine, pid: int, relation_name: str, schema: str, timeout: float = 5.0):
+def _wait_blocked(
+    engine, pid: int, relation_name: str, schema: str, timeout: float = 5.0, *, waiter_pid=None
+):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         with engine.connect() as observer:
@@ -60,9 +62,10 @@ def _wait_blocked(engine, pid: int, relation_name: str, schema: str, timeout: fl
                     "JOIN pg_class relation ON relation.oid=waiting.relation "
                     "JOIN pg_namespace namespace ON namespace.oid=relation.relnamespace "
                     "WHERE NOT waiting.granted AND :pid=ANY(pg_blocking_pids(waiting.pid)) "
-                    "AND namespace.nspname=:schema AND relation.relname=:relation)"
+                    "AND namespace.nspname=:schema AND relation.relname=:relation "
+                    "AND waiting.pid=COALESCE(:waiter, waiting.pid))"
                 ),
-                {"pid": pid, "schema": schema, "relation": relation_name},
+                {"pid": pid, "schema": schema, "relation": relation_name, "waiter": waiter_pid},
             ).scalar_one()
         if blocked:
             return
@@ -160,7 +163,7 @@ def test_downgrade_refuses_completed_lifecycle_history_and_preserves_it(test_eng
         with pytest.raises(RuntimeError, match="meaningful account lifecycle state"):
             _downgrade(connection)
         connection.rollback()
-        assert _revision(connection) == "0018_invitation_integrity"
+        assert _revision(connection) == "0019_project_tenant_integrity"
         assert connection.execute(
             text("SELECT count(*) FROM account_lifecycle_operations WHERE user_id=:id"),
             {"id": user_id},
@@ -245,8 +248,9 @@ def test_deactivation_writer_first_serializes_before_downgrade_and_refuses(test_
 
                 def observe(_conn, _cursor, statement, _params, _context, _many):
                     if statement.startswith(
-                        "LOCK TABLE platform_security_governance, projects,"
-                    ) or statement.startswith("LOCK TABLE users,"):
+                        "LOCK TABLE platform_security_governance, "
+                        "security_protocol_state, projects,"
+                    ):
                         downgrade_requested.set()
 
                 event.listen(connection, "before_cursor_execute", observe)
@@ -262,8 +266,11 @@ def test_deactivation_writer_first_serializes_before_downgrade_and_refuses(test_
         try:
             assert ready.wait(8), "deactivation did not reach its durable operation write"
             migration_future = executor.submit(downgrade)
-            assert downgrade_requested.wait(5), "downgrade did not request users lock"
-            _wait_blocked(schema_engine, writer_pid[0], "projects", schema)
+            assert downgrade_requested.wait(5), "downgrade did not request the Phase 6 table locks"
+            assert migration_pid[0] != writer_pid[0]
+            _wait_blocked(
+                schema_engine, writer_pid[0], "projects", schema, waiter_pid=migration_pid[0]
+            )
             release.set()
             writer_future.result(timeout=12)
             migration_future.result(timeout=15)
@@ -274,7 +281,7 @@ def test_deactivation_writer_first_serializes_before_downgrade_and_refuses(test_
                 assert user is not None and not user.is_active and user.auth_version == 2
                 assert (
                     verify.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
-                    == "0018_invitation_integrity"
+                    == "0019_project_tenant_integrity"
                 )
                 assert verify.execute(
                     text("SELECT count(*) FROM account_lifecycle_operations WHERE user_id=:id"),

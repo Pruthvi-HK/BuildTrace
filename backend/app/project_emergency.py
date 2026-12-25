@@ -11,7 +11,7 @@ from sqlalchemy import func, text
 from sqlmodel import Session, select
 
 from backend.app.admin_auth import authenticate_emergency_custodian
-from backend.app.authorization import apply_request_deadlines
+from backend.app.authorization import apply_request_deadlines, current_principal
 from backend.app.config import get_settings
 from backend.app.emergency_security import (
     EmergencySecurityError,
@@ -26,6 +26,11 @@ from backend.app.models import (
     EmergencyCustodian,
     EmergencyOperationSnapshot,
     Membership,
+    OrganizationAuditEvent,
+    OrganizationAuditType,
+    OrganizationMembership,
+    OrganizationMembershipEpisode,
+    OrganizationMembershipState,
     PlatformSecurityApproval,
     PlatformSecurityCase,
     PlatformSecurityGovernance,
@@ -35,7 +40,13 @@ from backend.app.models import (
     ProjectSecurityEvent,
     User,
 )
-from backend.app.project_access import is_organization_project
+from backend.app.project_access import (
+    current_project_membership_provenance,
+    is_organization_project,
+    lock_current_organization_membership,
+    lock_project_organization,
+    project_membership_tenant_current,
+)
 from backend.app.security_audit import PlatformAuditType, append_platform_security_event
 from backend.app.services import ConflictError, ForbiddenError, NotFoundError, _atomic
 from backend.app.transaction_preflight import preflight_session
@@ -83,6 +94,52 @@ def _audit_project(
     session.flush()
 
 
+def _audit_organization_emergency_transfer(
+    session: Session, project: Project, successor: Membership, now: datetime
+) -> None:
+    if not is_organization_project(session, project):
+        return
+    episode = session.exec(
+        select(OrganizationMembershipEpisode)
+        .join(
+            OrganizationMembership,
+            OrganizationMembership.id == OrganizationMembershipEpisode.membership_id,
+        )
+        .where(
+            OrganizationMembership.organization_id == project.organization_id,
+            OrganizationMembership.user_id == successor.user_id,
+            OrganizationMembershipEpisode.generation
+            == OrganizationMembership.authorization_generation,
+            OrganizationMembershipEpisode.state == OrganizationMembershipState.ACTIVE,
+        )
+        .with_for_update(read=True)
+        .execution_options(populate_existing=True)
+    ).first()
+    if episode is None:
+        raise EmergencySecurityError("transfer_successor_tenant_authority_unavailable")
+    session.add(
+        OrganizationAuditEvent(
+            organization_id=project.organization_id,
+            actor_kind="system",
+            actor_user_id=None,
+            actor_membership_episode_id=None,
+            actor_generation=None,
+            event_type=OrganizationAuditType.PROJECT_LEADERSHIP_TRANSFERRED,
+            target_user_id=successor.user_id,
+            target_membership_episode_id=episode.id,
+            target_generation=episode.generation,
+            correlation_id=uuid4(),
+            occurred_at=now,
+            event_metadata={
+                "project_id": str(project.id),
+                "resource_kind": "leadership",
+                "resource_state": "emergency_transfer",
+            },
+        )
+    )
+    session.flush()
+
+
 def invalidate_designation_for_membership_change(
     session: Session,
     *,
@@ -97,9 +154,7 @@ def invalidate_designation_for_membership_change(
         .where(
             ProjectEmergencySuccessorDesignation.project_id == project_id,
             ProjectEmergencySuccessorDesignation.state.in_(("pending", "accepted")),
-            (
-                ProjectEmergencySuccessorDesignation.nominee_membership_id == membership_id
-            )
+            (ProjectEmergencySuccessorDesignation.nominee_membership_id == membership_id)
             | (
                 ProjectEmergencySuccessorDesignation.designating_leader_membership_id
                 == membership_id
@@ -125,9 +180,7 @@ def invalidate_designation_for_membership_change(
 
 def _account_epoch_hold_generation(session: Session, user_id: UUID) -> tuple[int, int]:
     user = session.exec(
-        select(User)
-        .where(User.id == user_id)
-        .execution_options(populate_existing=True)
+        select(User).where(User.id == user_id).execution_options(populate_existing=True)
     ).first()
     if user is None:
         raise NotFoundError("Project not found")
@@ -167,9 +220,7 @@ def _designation_is_current(
         or nominee.user_membership_epoch != designation.nominee_membership_epoch
     ):
         return False
-    _, latest_hold_generation = _account_epoch_hold_generation(
-        session, designation.nominee_user_id
-    )
+    _, latest_hold_generation = _account_epoch_hold_generation(session, designation.nominee_user_id)
     return (
         designation.designated_hold_generation == latest_hold_generation
         and designation.accepted_hold_generation is not None
@@ -177,7 +228,13 @@ def _designation_is_current(
     )
 
 
-def _lock_project(session: Session, project_id: UUID) -> Project:
+def _lock_project(
+    session: Session,
+    project_id: UUID,
+    *,
+    allow_archived_organization: bool = False,
+    allow_suspended_organization: bool = False,
+) -> Project:
     settings = get_settings()
     apply_request_deadlines(
         session,
@@ -192,7 +249,16 @@ def _lock_project(session: Session, project_id: UUID) -> Project:
     ).first()
     if project is None:
         raise NotFoundError("Project not found")
-    if is_organization_project(session, project):
+    if (
+        is_organization_project(session, project)
+        and lock_project_organization(
+            session,
+            project,
+            allow_archived=allow_archived_organization,
+            allow_suspended=allow_suspended_organization,
+        )
+        is None
+    ):
         raise NotFoundError("Project not found")
     return project
 
@@ -216,16 +282,42 @@ def _eligible_project_account(account: User, membership: Membership) -> bool:
         account.is_active
         and account.security_held_at is None
         and account.anonymized_at is None
-        and account.email_verification_state
-        not in {"pending_claim", "manual_review_required"}
+        and account.email_verification_state not in {"pending_claim", "manual_review_required"}
         and membership.left_at is None
         and membership.user_membership_epoch == account.membership_epoch
     )
 
 
+def _require_successor_actor(
+    session: Session, account: User, membership: Membership | None
+) -> Membership:
+    principal = current_principal(session)
+    if (
+        membership is None
+        or not _eligible_project_account(account, membership)
+        or (
+            principal is not None
+            and (principal.user_id != account.id or principal.auth_version != account.auth_version)
+        )
+    ):
+        raise NotFoundError("Project not found")
+    return membership
+
+
 def _lock_project_memberships(
     session: Session, project_id: UUID, user_ids: set[UUID]
 ) -> dict[UUID, Membership]:
+    project = session.exec(
+        select(Project).where(Project.id == project_id).execution_options(populate_existing=True)
+    ).first()
+    if project is None:
+        raise NotFoundError("Project not found")
+    tenant = {}
+    if is_organization_project(session, project):
+        for user_id in sorted(user_ids, key=str):
+            tenant[user_id] = lock_current_organization_membership(session, project, user_id)
+        if any(current is None for current in tenant.values()):
+            raise NotFoundError("Project not found")
     rows = session.exec(
         select(Membership)
         .where(
@@ -237,6 +329,14 @@ def _lock_project_memberships(
         .with_for_update()
         .execution_options(populate_existing=True)
     ).all()
+    if any(
+        project.organization_id is not None
+        and not project_membership_tenant_current(
+            session, project, row.user_id, row, tenant[row.user_id]
+        )
+        for row in rows
+    ):
+        raise NotFoundError("Project not found")
     return {row.user_id: row for row in rows}
 
 
@@ -279,13 +379,10 @@ def get_project_successor_designation(
     session: Session, *, project_id: UUID, actor_user_id: UUID
 ) -> ProjectEmergencySuccessorDesignation | None:
     with _atomic(session):
-        project = _lock_project(session, project_id)
+        project = _lock_project(session, project_id, allow_archived_organization=True)
         accounts = _lock_accounts(session, {actor_user_id})
         memberships = _lock_project_memberships(session, project_id, {actor_user_id})
-        if not memberships or not _eligible_project_account(
-            accounts[actor_user_id], memberships[actor_user_id]
-        ):
-            raise NotFoundError("Project not found")
+        _require_successor_actor(session, accounts[actor_user_id], memberships.get(actor_user_id))
         return _lock_open_designation(session, project.id)
 
 
@@ -300,14 +397,25 @@ def designate_project_successor(
         raise ConflictError("A Leader cannot nominate themselves")
     with _atomic(session):
         project = _lock_project(session, project_id)
-        if project.archived_at is not None:
+        linked = is_organization_project(session, project)
+        if not linked and project.archived_at is not None:
             raise ConflictError("Archived projects cannot be modified")
         accounts = _lock_accounts(session, {actor_user_id, nominee_user_id})
+        principal = current_principal(session)
+        if principal is not None and (
+            principal.user_id != actor_user_id
+            or principal.auth_version != accounts[actor_user_id].auth_version
+        ):
+            raise NotFoundError("Project not found")
         memberships = _lock_project_memberships(
             session, project_id, {actor_user_id, nominee_user_id}
         )
         leader = memberships.get(actor_user_id)
         nominee = memberships.get(nominee_user_id)
+        if linked:
+            _require_successor_actor(session, accounts[actor_user_id], leader)
+            if project.archived_at is not None:
+                raise ConflictError("Archived projects cannot be modified")
         if (
             leader is None
             or leader.role != ProjectRole.LEADER
@@ -332,9 +440,7 @@ def designate_project_successor(
                 event_type="successor_replaced",
             )
         now = _now(session)
-        _, nominee_hold_generation = _account_epoch_hold_generation(
-            session, nominee_user_id
-        )
+        _, nominee_hold_generation = _account_epoch_hold_generation(session, nominee_user_id)
         row = ProjectEmergencySuccessorDesignation(
             id=uuid4(),
             project_id=project.id,
@@ -387,15 +493,11 @@ def _change_consent(
         memberships = _lock_project_memberships(
             session, project_id, {actor_user_id, *({leader_preview} if leader_preview else set())}
         )
-        membership = memberships.get(actor_user_id)
-        if membership is None or not _eligible_project_account(user, membership):
-            raise NotFoundError("Project not found")
+        membership = _require_successor_actor(session, user, memberships.get(actor_user_id))
         structural_leader = memberships.get(leader_preview) if leader_preview else None
         frozen = bool(
             structural_leader is None
-            or not _eligible_project_account(
-                accounts[structural_leader.user_id], structural_leader
-            )
+            or not _eligible_project_account(accounts[structural_leader.user_id], structural_leader)
         )
         row = session.exec(
             select(ProjectEmergencySuccessorDesignation)
@@ -468,9 +570,7 @@ def _change_consent(
                 return row
             if row.state != "accepted":
                 raise ConflictError("Only accepted consent can be withdrawn")
-            _, latest_hold_generation = _account_epoch_hold_generation(
-                session, actor_user_id
-            )
+            _, latest_hold_generation = _account_epoch_hold_generation(session, actor_user_id)
             if row.accepted_hold_generation != latest_hold_generation:
                 raise ConflictError("Successor consent was permanently invalidated")
             # This is the sole frozen-project write exception in this service.
@@ -589,6 +689,9 @@ def request_emergency_leadership_transfer(
                 Membership.user_id == nominee_user_id,
             )
         ).first()
+    # Older supported downgrades lock users before memberships. End the
+    # membership preview before reading the outgoing account.
+    with preflight_session(session) as preflight:
         outgoing_auth_version = preflight.exec(
             select(User.auth_version).where(User.id == leader_user_id)
         ).one_or_none()
@@ -638,9 +741,7 @@ def request_emergency_leadership_transfer(
         user_ids.update(row.user_id for row in custodians)
         accounts = _locked_accounts(session, user_ids)
         eligible_humans = {
-            row.human_subject_id
-            for row in custodians
-            if _eligible(accounts[row.user_id])
+            row.human_subject_id for row in custodians if _eligible(accounts[row.user_id])
         }
         if len(eligible_humans) < 3:
             raise EmergencySecurityError("custodian_quorum_unavailable")
@@ -694,8 +795,7 @@ def request_emergency_leadership_transfer(
                 project=project,
             )
             or designation.designating_leader_user_id != leader_user_id
-            or designation.designating_leader_membership_id
-            != leader_membership_id
+            or designation.designating_leader_membership_id != leader_membership_id
             or designation.nominee_membership_id != nominee_membership_id
             or designation.state != "accepted"
         ):
@@ -789,8 +889,7 @@ def _append_transfer_audit(
     )
     actor_provider_id = getattr(identity, "provider_id", None) or identity.requester_provider_id
     actor_verification_event_id = (
-        getattr(identity, "verification_event_id", None)
-        or identity.requester_verification_event_id
+        getattr(identity, "verification_event_id", None) or identity.requester_verification_event_id
     )
     append_platform_security_event(
         session,
@@ -854,14 +953,15 @@ def execute_emergency_leadership_transfer(
                 EmergencyOperationSnapshot.operation_type == "emergency_transfer",
             )
         ).first()
-        nominee_user_id = (
-            preflight.exec(
-                select(Membership.user_id).where(Membership.id == snapshot_preview[2])
-            ).one_or_none()
-            if snapshot_preview is not None
-            else None
-        )
-    if preview_case is None or snapshot_preview is None or nominee_user_id is None:
+    if preview_case is None or snapshot_preview is None:
+        raise EmergencySecurityError("transfer_case_unavailable")
+    # Downgrade takes the memberships table lock before the case and snapshot
+    # table locks. Release the first preview's locks before reading memberships.
+    with preflight_session(session) as preflight:
+        nominee_user_id = preflight.exec(
+            select(Membership.user_id).where(Membership.id == snapshot_preview[2])
+        ).one_or_none()
+    if nominee_user_id is None:
         raise EmergencySecurityError("transfer_case_unavailable")
     approver = authenticate_emergency_custodian(
         custodian_id=approver_custodian_id,
@@ -888,10 +988,10 @@ def execute_emergency_leadership_transfer(
             .with_for_update()
             .execution_options(populate_existing=True)
         ).all()
-        project = _lock_project(session, snapshot_preview[0])
-        user_ids = {
-            row.user_id for row in custodians
-        } | {
+        project = _lock_project(
+            session, snapshot_preview[0], allow_suspended_organization=True
+        )
+        user_ids = {row.user_id for row in custodians} | {
             preview_case[1],
             approver.user_id,
             snapshot_preview[1],
@@ -899,9 +999,7 @@ def execute_emergency_leadership_transfer(
         }
         accounts = _locked_accounts(session, user_ids)
         eligible_humans = {
-            row.human_subject_id
-            for row in custodians
-            if _eligible(accounts[row.user_id])
+            row.human_subject_id for row in custodians if _eligible(accounts[row.user_id])
         }
         if len(eligible_humans) < 3:
             raise EmergencySecurityError("custodian_quorum_unavailable")
@@ -1052,8 +1150,10 @@ def execute_emergency_leadership_transfer(
             role=ProjectRole.LEADER,
             user_membership_epoch=nominee.user_membership_epoch,
             joined_at=now,
+            **current_project_membership_provenance(session, project, nominee.user_id),
         )
         session.add(nominee_leader)
+        _audit_organization_emergency_transfer(session, project, nominee_leader, now)
         designation.state = "consumed"
         designation.resolved_at = now
         case.state = "completed"

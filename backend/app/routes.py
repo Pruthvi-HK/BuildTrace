@@ -49,7 +49,14 @@ from backend.app.evidence_db import (
     is_evidence_database_timeout,
 )
 from backend.app.evidence_storage_admin import get_database_storage_identity
-from backend.app.models import EvidenceScanStatus, Membership, TaskPriority, TaskStatus, User
+from backend.app.models import (
+    EvidenceScanStatus,
+    Membership,
+    ProjectType,
+    TaskPriority,
+    TaskStatus,
+    User,
+)
 from backend.app.organization_services import (
     accept_invitation,
     archive_division,
@@ -75,6 +82,7 @@ from backend.app.organization_services import (
 from backend.app.organization_services import (
     list_members as list_organization_members,
 )
+from backend.app.project_access import organization_projects_supported
 from backend.app.project_emergency import (
     accept_project_successor,
     decline_project_successor,
@@ -1257,10 +1265,24 @@ def organization_invitation_cancel(
     )
 
 
+def _project_read_values(session: DatabaseSession, project) -> dict[str, object]:
+    values = project.model_dump(exclude={"department_id", "team_id", "project_type"})
+    values["project_type"] = ProjectType(project.project_type)
+    if organization_projects_supported(session):
+        values["department_id"] = project.department_id
+        values["team_id"] = project.team_id
+    else:
+        values["department_id"] = None
+        values["team_id"] = None
+    return values
+
+
 @router.post("/projects", response_model=ProjectRead, status_code=status.HTTP_201_CREATED)
 def create_project(data: ProjectCreate, user: CurrentUser, session: SessionDep) -> ProjectRead:
     project, membership = create_project_with_leader(session, user, data)
-    return ProjectRead(**project.model_dump(), current_membership_id=membership.id)
+    return ProjectRead(
+        **_project_read_values(session, project), current_membership_id=membership.id
+    )
 
 
 @router.get("/projects", response_model=list[ProjectRead])
@@ -1269,7 +1291,7 @@ def get_projects(user: CurrentUser, session: SessionDep) -> list[ProjectRead]:
     membership_ids = session.info.get("authorized_project_memberships", {})
     return [
         ProjectRead(
-            **project.model_dump(),
+            **_project_read_values(session, project),
             current_membership_id=membership_ids[project.id],
         )
         for project in projects
@@ -1279,7 +1301,9 @@ def get_projects(user: CurrentUser, session: SessionDep) -> list[ProjectRead]:
 @router.get("/projects/{project_id}", response_model=ProjectRead)
 def get_project_detail(project_id: UUID, user: CurrentUser, session: SessionDep) -> ProjectRead:
     project, membership = get_project_for_member(session, project_id, user.id)
-    return ProjectRead(**project.model_dump(), current_membership_id=membership.id)
+    return ProjectRead(
+        **_project_read_values(session, project), current_membership_id=membership.id
+    )
 
 
 @router.patch("/projects/{project_id}", response_model=ProjectRead)
@@ -1287,7 +1311,9 @@ def update_project_detail(
     project_id: UUID, data: ProjectUpdate, user: CurrentUser, session: SessionDep
 ) -> ProjectRead:
     project, leader_membership_id = update_project(session, user.id, project_id, data)
-    return ProjectRead(**project.model_dump(), current_membership_id=leader_membership_id)
+    return ProjectRead(
+        **_project_read_values(session, project), current_membership_id=leader_membership_id
+    )
 
 
 @router.post("/projects/{project_id}/archive", response_model=ProjectRead)
@@ -1300,7 +1326,9 @@ def archive_project_route(project_id: UUID, user: CurrentUser, session: SessionD
             Membership.left_at.is_(None),
         )
     ).first()
-    return ProjectRead(**project.model_dump(), current_membership_id=membership.id)
+    return ProjectRead(
+        **_project_read_values(session, project), current_membership_id=membership.id
+    )
 
 
 @router.get("/projects/{project_id}/members", response_model=list[ProjectMemberRead])

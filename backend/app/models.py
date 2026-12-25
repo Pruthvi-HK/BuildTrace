@@ -19,7 +19,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.dialects.postgresql import UUID as PGUUID
-from sqlalchemy.orm import deferred
+from sqlalchemy.orm import declared_attr, deferred
 from sqlmodel import Field, SQLModel
 
 _PLATFORM_SECURITY_EVENT_APPROVER_CUSTODIAN_ID_COLUMN = Column(PGUUID(as_uuid=True), nullable=True)
@@ -95,6 +95,11 @@ class OrganizationAuditType(StrEnum):
     INVITATION_CREATED = "organization.invitation.created"
     INVITATION_CANCELLED = "organization.invitation.cancelled"
     INVITATION_ACCEPTED = "organization.invitation.accepted"
+    PROJECT_CREATED = "organization.project.created"
+    PROJECT_CHANGED = "organization.project.changed"
+    PROJECT_MEMBER_CHANGED = "organization.project.member_changed"
+    PROJECT_LEADERSHIP_TRANSFERRED = "organization.project.leadership_transferred"
+    PROJECT_CLEANUP = "organization.project.cleanup"
 
 
 class OrganizationInvitationState(StrEnum):
@@ -272,6 +277,23 @@ class Project(SQLModel, table=True):
             "project_type IN ('academic', 'corporate')", name="ck_projects_valid_project_type"
         ),
         UniqueConstraint("id", "organization_id", name="uq_projects_id_organization_id"),
+        ForeignKeyConstraint(
+            ["organization_id", "department_id"],
+            ["departments.organization_id", "departments.id"],
+            name="fk_projects_department_tenant",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["organization_id", "team_id"],
+            ["teams.organization_id", "teams.id"],
+            name="fk_projects_team_tenant",
+            ondelete="RESTRICT",
+        ),
+        CheckConstraint(
+            "(organization_id IS NULL AND department_id IS NULL AND team_id IS NULL) OR "
+            "organization_id IS NOT NULL",
+            name="ck_projects_divisions_require_organization",
+        ),
         Index("ix_projects_organization_id", "organization_id"),
     )
 
@@ -288,8 +310,22 @@ class Project(SQLModel, table=True):
         default=ProjectType.ACADEMIC,
         sa_column=Column(String(16), nullable=False, server_default=text("'academic'")),
     )
+    department_id: UUID | None = Field(sa_column=Column(PGUUID(as_uuid=True), nullable=True))
+    team_id: UUID | None = Field(sa_column=Column(PGUUID(as_uuid=True), nullable=True))
     created_at: datetime = Field(default_factory=utc_now, nullable=False)
     archived_at: datetime | None = Field(default=None)
+
+    @declared_attr.directive
+    def __mapper_args__(cls):
+        # These Phase 6 columns are deferred so supported pre-0019 prepared
+        # schemas can still load independent Project rows without selecting
+        # columns that do not exist yet.
+        return {
+            "properties": {
+                "department_id": deferred(cls.__table__.c.department_id),
+                "team_id": deferred(cls.__table__.c.team_id),
+            }
+        }
 
 
 class Organization(SQLModel, table=True):
@@ -341,6 +377,7 @@ class OrganizationMembership(SQLModel, table=True):
             name="ck_organization_memberships_positive_generation",
         ),
         UniqueConstraint("organization_id", "user_id", name="uq_organization_memberships_org_user"),
+        UniqueConstraint("organization_id", "id", name="uq_organization_memberships_org_id"),
         UniqueConstraint(
             "organization_id", "id", "user_id", name="uq_organization_memberships_identity_binding"
         ),
@@ -449,7 +486,9 @@ class OrganizationAuditEvent(SQLModel, table=True):
             "'organization.member.offboarded', 'organization.owner.transferred', "
             "'organization.department.changed', 'organization.team.changed', "
             "'organization.invitation.created', 'organization.invitation.cancelled', "
-            "'organization.invitation.accepted')",
+            "'organization.invitation.accepted', 'organization.project.created', "
+            "'organization.project.changed', 'organization.project.member_changed', "
+            "'organization.project.leadership_transferred', 'organization.project.cleanup')",
             name="ck_organization_audit_events_valid_type",
         ),
         CheckConstraint(
@@ -471,7 +510,8 @@ class OrganizationAuditEvent(SQLModel, table=True):
             "jsonb_typeof(metadata) = 'object' AND octet_length(metadata::text) <= 4096 "
             "AND metadata - ARRAY['organization_type', 'from_state', 'to_state', 'from_role', "
             "'to_role', 'reason_code', 'old_generation', 'new_generation', 'resource_kind', "
-            "'resource_state', 'role']::text[] = '{}'::jsonb",
+            "'resource_state', 'role', 'project_type', 'project_role', 'project_id']::text[] "
+            "= '{}'::jsonb",
             name="ck_organization_audit_events_metadata_shape",
         ),
         ForeignKeyConstraint(
@@ -779,6 +819,13 @@ class Membership(SQLModel, table=True):
             unique=True,
             postgresql_where=text("left_at IS NULL AND role = 'leader'"),
         ),
+        Index(
+            "ix_memberships_org_generation",
+            "organization_id",
+            "organization_membership_id",
+            "organization_authorization_generation",
+            postgresql_where=text("organization_id IS NOT NULL AND left_at IS NULL"),
+        ),
         UniqueConstraint("project_id", "id", name="uq_memberships_project_id_id"),
         UniqueConstraint("project_id", "id", "user_id", name="uq_memberships_project_id_id_user"),
         UniqueConstraint(
@@ -787,6 +834,32 @@ class Membership(SQLModel, table=True):
             "user_id",
             "user_membership_epoch",
             name="uq_memberships_project_id_id_user_epoch",
+        ),
+        ForeignKeyConstraint(
+            ["project_id", "organization_id"],
+            ["projects.id", "projects.organization_id"],
+            name="fk_memberships_project_tenant",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["organization_id", "organization_membership_id", "user_id"],
+            [
+                "organization_memberships.organization_id",
+                "organization_memberships.id",
+                "organization_memberships.user_id",
+            ],
+            name="fk_memberships_org_identity",
+            ondelete="RESTRICT",
+        ),
+        CheckConstraint(
+            "(organization_id IS NULL AND organization_membership_id IS NULL AND "
+            "organization_authorization_generation IS NULL) OR "
+            "(organization_id IS NOT NULL AND ((organization_membership_id IS NULL AND "
+            "organization_authorization_generation IS NULL) OR "
+            "(organization_membership_id IS NOT NULL AND "
+            "organization_authorization_generation IS NOT NULL AND "
+            "organization_authorization_generation > 0)))",
+            name="ck_memberships_tenant_provenance_shape",
         ),
     )
 
@@ -800,8 +873,106 @@ class Membership(SQLModel, table=True):
         default=1,
         sa_column=Column(BigInteger, nullable=False, server_default=text("1")),
     )
+    organization_id: UUID | None = Field(sa_column=Column(PGUUID(as_uuid=True), nullable=True))
+    organization_membership_id: UUID | None = Field(
+        sa_column=Column(PGUUID(as_uuid=True), nullable=True)
+    )
+    organization_authorization_generation: int | None = Field(
+        sa_column=Column(BigInteger, nullable=True)
+    )
     joined_at: datetime = Field(default_factory=utc_now, nullable=False)
     left_at: datetime | None = Field(default=None)
+
+    @declared_attr.directive
+    def __mapper_args__(cls):
+        # Tenant provenance columns arrived in 0019. Keep them out of default
+        # ORM SELECTs on older, still-supported prepared schemas.
+        return {
+            "properties": {
+                "organization_id": deferred(cls.__table__.c.organization_id),
+                "organization_membership_id": deferred(
+                    cls.__table__.c.organization_membership_id
+                ),
+                "organization_authorization_generation": deferred(
+                    cls.__table__.c.organization_authorization_generation
+                ),
+            }
+        }
+
+
+class OrganizationLifecycleOperation(SQLModel, table=True):
+    """Durable generation-fenced cleanup of obsolete tenant project grants."""
+
+    __tablename__ = "organization_lifecycle_operations"
+    __table_args__ = (
+        CheckConstraint(
+            "state IN ('pending', 'leased', 'retry', 'completed', 'terminal')",
+            name="ck_org_lifecycle_state",
+        ),
+        CheckConstraint(
+            "target_generation > 0 AND attempt_count BETWEEN 0 AND 32",
+            name="ck_org_lifecycle_generation_attempts",
+        ),
+        CheckConstraint(
+            "updated_at >= created_at AND available_at >= created_at AND "
+            "(completed_at IS NULL OR completed_at >= created_at)",
+            name="ck_org_lifecycle_timestamps",
+        ),
+        CheckConstraint(
+            "(state = 'leased' AND lease_token IS NOT NULL AND lease_expires_at IS NOT NULL) OR "
+            "(state <> 'leased' AND lease_token IS NULL AND lease_expires_at IS NULL)",
+            name="ck_org_lifecycle_lease_shape",
+        ),
+        CheckConstraint(
+            "(state = 'completed' AND completed_at IS NOT NULL AND safe_failure_code IS NULL) OR "
+            "(state = 'terminal' AND completed_at IS NULL AND safe_failure_code IS NOT NULL) OR "
+            "(state = 'retry' AND completed_at IS NULL AND safe_failure_code IS NOT NULL) OR "
+            "(state IN ('pending', 'leased') AND completed_at IS NULL "
+            "AND safe_failure_code IS NULL)",
+            name="ck_org_lifecycle_terminal_shape",
+        ),
+        CheckConstraint(
+            "safe_failure_code IS NULL OR safe_failure_code IN "
+            "('invariant_violation', 'attempts_exhausted', 'retryable_failure')",
+            name="ck_org_lifecycle_failure_code",
+        ),
+        UniqueConstraint(
+            "organization_id",
+            "organization_membership_id",
+            "target_generation",
+            name="uq_org_lifecycle_generation",
+        ),
+        ForeignKeyConstraint(
+            ["organization_id", "organization_membership_id"],
+            ["organization_memberships.organization_id", "organization_memberships.id"],
+            name="fk_org_lifecycle_identity",
+            ondelete="RESTRICT",
+        ),
+        Index(
+            "ix_org_lifecycle_due",
+            "state",
+            "available_at",
+            "created_at",
+            "id",
+        ),
+    )
+
+    id: UUID = Field(default_factory=uuid4, primary_key=True)
+    organization_id: UUID = Field(nullable=False)
+    organization_membership_id: UUID = Field(nullable=False)
+    target_generation: int = Field(sa_column=Column(BigInteger, nullable=False))
+    state: str = Field(default="pending", max_length=16, nullable=False)
+    cursor_project_id: UUID | None = Field(default=None)
+    attempt_count: int = Field(
+        default=0, sa_column=Column(SmallInteger, nullable=False, server_default=text("0"))
+    )
+    available_at: datetime = Field(default_factory=utc_now, nullable=False)
+    lease_token: UUID | None = Field(default=None)
+    lease_expires_at: datetime | None = Field(default=None)
+    completed_at: datetime | None = Field(default=None)
+    safe_failure_code: str | None = Field(default=None, max_length=32)
+    created_at: datetime = Field(default_factory=utc_now, nullable=False)
+    updated_at: datetime = Field(default_factory=utc_now, nullable=False)
 
 
 class EmailIdentityGeneration(SQLModel, table=True):

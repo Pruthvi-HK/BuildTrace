@@ -227,6 +227,7 @@ def _truncate_test_data(test_engine):
                 text(
                     "TRUNCATE TABLE protocol_activation_attestations, "
                     "organization_audit_events, organization_invitations, "
+                    "organization_lifecycle_operations, "
                     "team_membership_episodes, department_membership_episodes, "
                     "teams, departments, organization_membership_episodes, "
                     "organization_memberships, organizations, projects, "

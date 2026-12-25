@@ -182,12 +182,12 @@ def test_organizations_support_both_types_multiple_memberships_and_independent_p
     assert session.get(Project, independent.id).project_type == ProjectType.ACADEMIC
     assert session.get(Project, independent_corporate.id).organization_id is None
     assert session.get(Project, independent_corporate.id).project_type == ProjectType.CORPORATE
-    assert (
-        session.exec(
-            select(OrganizationMembership).where(OrganizationMembership.user_id == external.id)
-        ).all()
-        == identities
-    )
+    actual_identities = session.exec(
+        select(OrganizationMembership)
+        .where(OrganizationMembership.user_id == external.id)
+        .order_by(OrganizationMembership.id)
+    ).all()
+    assert actual_identities == sorted(identities, key=lambda identity: identity.id)
     # Organization membership alone never manufactures project membership.
     assert session.exec(select(Membership).where(Membership.user_id == external.id)).all() == []
 
@@ -299,7 +299,6 @@ def test_linked_project_indirect_reads_and_mutations_are_denied_without_state_ch
             TaskCreate(title="blocked", assignee_user_id=project_only.id),
         ),
         lambda: add_project_member(session, actor_id, linked.id, project_only.id, "student"),
-        lambda: lock_emergency_project(session, linked.id),
         lambda: get_project_successor_designation(
             session, project_id=linked.id, actor_user_id=actor_id
         ),
@@ -314,6 +313,11 @@ def test_linked_project_indirect_reads_and_mutations_are_denied_without_state_ch
         with pytest.raises(NotFoundError, match="Project not found"):
             call()
         session.rollback()
+
+    # The internal lock helper acquires the structural row before membership
+    # checks. The authorized successor operations above must still deny access.
+    assert lock_emergency_project(session, linked.id).id == linked.id
+    session.rollback()
 
     persisted = session.exec(select(Project).where(Project.id == linked.id)).one()
     assert persisted.name == "Linked project"

@@ -124,7 +124,7 @@ def test_startup_accepts_only_supported_compatibility_states(
             return row
 
         def scalar_one_or_none(self):
-            return "0015_organization_foundation"
+            return "0019_project_tenant_integrity"
 
     class FakeSession:
         def __init__(self, _engine):
@@ -147,7 +147,7 @@ def test_startup_accepts_only_supported_compatibility_states(
                     return 1
 
                 def scalar_one_or_none(self):
-                    return "0015_organization_foundation"
+                    return "0019_project_tenant_integrity"
 
             return ScalarResult()
 
@@ -201,7 +201,7 @@ def test_startup_rejects_active_protocol_on_unsupported_schema_revision(monkeypa
         main.validate_security_compatibility()
 
 
-def test_startup_rejects_pre_phase3_schema_for_phase3_binary(monkeypatch):
+def test_startup_rejects_pre_phase6_schema_for_phase6_binary(monkeypatch):
     from backend.app import main
 
     row = SecurityProtocolState(
@@ -216,7 +216,7 @@ def test_startup_rejects_pre_phase3_schema_for_phase3_binary(monkeypatch):
             return row
 
         def scalar_one_or_none(self):
-            return "0015_organization_foundation"
+            return "0018_invitation_integrity"
 
     class FakeSession:
         def __init__(self, _engine):
@@ -234,6 +234,49 @@ def test_startup_rejects_pre_phase3_schema_for_phase3_binary(monkeypatch):
     monkeypatch.setattr(main, "Session", FakeSession)
     with pytest.raises(RuntimeError, match="unavailable or unsupported"):
         main.validate_security_compatibility()
+
+
+def test_startup_keeps_supported_v3_prepared_schema_compatible(monkeypatch):
+    from backend.app import main
+
+    class RevisionResult:
+        def scalar_one_or_none(self):
+            return "0018_invitation_integrity"
+
+    class ProtocolResult:
+        def first(self):
+            return SecurityProtocolState(
+                singleton_id=1,
+                protocol_version=1,
+                schema_capability="account_security_v3",
+                state="prepared",
+            )
+
+    class FakeSession:
+        def __init__(self, _engine):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return None
+
+        def exec(self, statement):
+            return RevisionResult() if "alembic_version" in str(statement) else ProtocolResult()
+
+        def execute(self, _statement):
+            class KeyVersion:
+                def scalar_one(self):
+                    return 1
+
+            return KeyVersion()
+
+        def rollback(self):
+            return None
+
+    monkeypatch.setattr(main, "Session", FakeSession)
+    assert main.validate_security_compatibility() == "prepared"
 
 
 @pytest.mark.parametrize(

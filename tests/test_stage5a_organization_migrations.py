@@ -1,4 +1,4 @@
-﻿from contextlib import contextmanager
+from contextlib import contextmanager
 from uuid import uuid4
 
 import pytest
@@ -51,7 +51,7 @@ def test_0016_0017_0018_upgrade_and_empty_downgrade_preserve_prepared_protocol(t
         _upgrade(connection)
         assert (
             connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
-            == "0018_invitation_integrity"
+            == "0019_project_tenant_integrity"
         )
         assert (
             connection.execute(
@@ -80,6 +80,121 @@ def test_0016_0017_0018_upgrade_and_empty_downgrade_preserve_prepared_protocol(t
             == "0015_organization_foundation"
         )
         assert connection.execute(text("SELECT to_regclass('departments')")).scalar_one() is None
+
+
+def test_0019_project_tenant_schema_upgrade_and_empty_downgrade(test_engine):
+    with _isolated_schema(test_engine) as (connection, _schema):
+        _upgrade(connection)
+        assert (
+            connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
+            == "0019_project_tenant_integrity"
+        )
+        columns = set(
+            connection.execute(
+                text(
+                    "SELECT column_name FROM information_schema.columns "
+                    "WHERE table_schema=current_schema() AND table_name='memberships'"
+                )
+            ).scalars()
+        )
+        assert {
+            "organization_id",
+            "organization_membership_id",
+            "organization_authorization_generation",
+        } <= columns
+        assert connection.execute(
+            text("SELECT to_regclass('organization_lifecycle_operations')")
+        ).scalar_one() == "organization_lifecycle_operations"
+        assert connection.execute(
+            text(
+                "SELECT count(*) FROM pg_trigger "
+                "JOIN pg_class ON pg_class.oid = tgrelid "
+                "JOIN pg_namespace ON pg_namespace.oid = pg_class.relnamespace "
+                "WHERE nspname = current_schema() AND tgname IN "
+                "('trg_project_division_association', 'trg_team_project_association', "
+                "'trg_project_membership_tenant_generation') AND NOT tgisinternal"
+            )
+        ).scalar_one() == 3
+        command.check(_config(connection))
+        _downgrade(connection, "0018_invitation_integrity")
+        assert (
+            connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
+            == "0018_invitation_integrity"
+        )
+        assert connection.execute(
+            text("SELECT to_regclass('organization_lifecycle_operations')")
+        ).scalar_one() is None
+
+
+def test_0019_downgrade_refuses_persistent_cleanup_history(test_engine):
+    with _isolated_schema(test_engine) as (connection, _schema):
+        _upgrade(connection)
+        user_id, organization_id, membership_id, episode_id = (
+            uuid4(),
+            uuid4(),
+            uuid4(),
+            uuid4(),
+        )
+        connection.execute(
+            text(
+                "INSERT INTO users (id,email,password_hash,is_active,auth_version,membership_epoch,"
+                "email_verification_state,email_verified_at,created_at) "
+                "VALUES (:id,:email,'hash',true,1,1,'verified',clock_timestamp(),clock_timestamp())"
+            ),
+            {"id": user_id, "email": f"phase6-migration-{user_id}@example.test"},
+        )
+        connection.execute(
+            text(
+                "INSERT INTO organizations "
+                "(id,organization_type,name,state,created_at,updated_at) "
+                "VALUES (:id,'academic','Phase 6 test','active', "
+                "clock_timestamp(),clock_timestamp())"
+            ),
+            {"id": organization_id},
+        )
+        connection.execute(
+            text(
+                "INSERT INTO organization_memberships "
+                "(id,organization_id,user_id,authorization_generation,created_at,updated_at) "
+                "VALUES (:id,:org,:user,1,clock_timestamp(),clock_timestamp())"
+            ),
+            {"id": membership_id, "org": organization_id, "user": user_id},
+        )
+        connection.execute(
+            text(
+                "INSERT INTO organization_membership_episodes "
+                "(id,organization_id,membership_id,user_id,generation,role,state,created_at,"
+                "updated_at) "
+                "VALUES (:id,:org,:membership,:user,1,'owner','active', "
+                "clock_timestamp(),clock_timestamp())"
+            ),
+            {
+                "id": episode_id,
+                "org": organization_id,
+                "membership": membership_id,
+                "user": user_id,
+            },
+        )
+        connection.execute(
+            text(
+                "INSERT INTO organization_lifecycle_operations "
+                "(id,organization_id,organization_membership_id,target_generation,state,"
+                "available_at,created_at,updated_at) VALUES "
+                "(:id,:org,:membership,1,'pending',clock_timestamp(),clock_timestamp(),clock_timestamp())"
+            ),
+            {"id": uuid4(), "org": organization_id, "membership": membership_id},
+        )
+        connection.commit()
+        with pytest.raises(RuntimeError, match="meaningful project tenant history"):
+            _downgrade(connection, "0018_invitation_integrity")
+        connection.rollback()
+        assert (
+            connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
+            == "0019_project_tenant_integrity"
+        )
+        assert connection.execute(
+            text("SELECT count(*) FROM organization_lifecycle_operations")
+        ).scalar_one() == 1
 
 
 def _seed_legacy_project(connection):
