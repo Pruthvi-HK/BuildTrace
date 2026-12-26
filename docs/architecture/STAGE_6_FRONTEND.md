@@ -198,3 +198,42 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\frontend\tests\verify-
 ```
 
 The first guarded run passed all ten exact HTTP tests and one live Chromium smoke with zero failures, errors or skips. All 140 retained source and asset fingerprints matched. Windows Job Object containment was enabled for both executions. The HTTP wrapper completed in 19.199 seconds and the browser wrapper in 12.765 seconds, with both exit codes 0 in each run. Initial, intermediate and final Gate E passed at `0020_task_collaboration` with no schema drift and the protocol prepared. Browser scenario development retains the desktop and mobile rehearsal, delayed response, authoritative outcome and evidence-preserving resume requirements.
+
+## Phase 6.6 design plan
+
+    Task details and status
+    Collaboration [Execution | Relationships | Discussion]
+    Attributed task history
+
+    Tasks | Task templates
+    Template register > Blueprint contents > Create assigned task
+
+Use Ink Navy #192A3C and Sheet #FFFFFF for readable records, Drawing Paper #F1F5F8 for separation, Blueprint #214B72 for controls, Slate #526476 for context and Oxide #9B482F for existing history. Retain Bahnschrift headings and the system body stack. A dashboard grid would separate the checklist from the work it tracks and bury discussion on phones. Keep one left-aligned collaboration surface with a selected section and the existing task record above it. Load collaboration when opened and load discussion only on selection. Position the template register beside Tasks because templates are project blueprints. Keep checklist progress local to the checklist.
+
+### Phase 6.6 collaboration contracts
+
+Paths below are relative to the project task unless noted. The existing account, explicit membership, epoch, tenant generation and lifecycle checks govern all requests. UI controls use the currently authorized project roster. Server checks remain authoritative for revocation, holds and comment authorship episodes.
+
+| Workflow | Backend operations | UI and limits |
+| --- | --- | --- |
+| Collaboration read | GET /collaboration | Loaded on disclosure. A direct task URL can display the independently authorized collaboration data following a core task 404. Core task fields, activity and editing still require core authorization. |
+| Checklist | POST /checklist, PATCH and DELETE /checklist/{item}, POST /checklist/reorder | Eligible leader, assignee or student collaborator can edit. Completion and attribution come from returned records. Ordering sends the full active ID set. Progress covers the complete checklist and never updates task status. |
+| Schedule | PATCH /schedule | Leader edits start and due calendar dates together, with ordered dates and explicit clearing. Existing register and board due dates still come from the core task API, which does not return start dates. |
+| Subtasks | POST /subtasks, DELETE /subtasks/{child} | Leader creates a fresh task or detaches its one-level association. Children open in the original task detail with original assignment and status permissions. The API has no reverse parent lookup, reparenting or separate subtask ordering operation. Browser Back returns to the originating parent view. |
+| Prerequisites | POST and DELETE /dependencies/{prerequisite} | Leader chooses from one authorized task page at a time. Existing and self choices are excluded. The backend validates scope and cycles. Blocked information covers visible prerequisites only and never changes status or schedule. |
+| Participation | POST and DELETE /collaborators/{user}, POST and DELETE /watch | Leader selects eligible explicit project members for collaboration. Watching is self-service and grants no access or notification delivery. No watcher roster or watcher administration is exposed. |
+| Discussion | GET and POST /comments, PATCH and DELETE /comments/{comment} | Reads use bounded pages. Comment drafts stay in the dialog on recoverable failures. Structured mentions use eligible readable project members. Authors edit their own active-episode comments and leaders can additionally remove comments. Edit preserves existing mentions. Removed comments retain author and timestamp. The API does not expose the author's membership episode, so the server must confirm edit eligibility even when the current account matches. |
+| Project templates | GET and POST /task-templates, DELETE /task-templates/{template}, POST /task-templates/{template}/apply | Leaders preview bounded project templates with descriptions, priorities, checklist items, optional one-level children and duration. Applying requires a current eligible assignee and creates fresh identities. The API has no template update, single-template read or archived-template listing. |
+| History | Existing GET /activity plus collaboration read and comment records | Task history labels only recorded collaboration actions. Checklist attribution and comment timestamps come from their own records. Archived projects remain read-only. |
+
+No backend logic, historical migrations, security protocol or dependencies changed. Task-level records are route-scoped and cancellable through the existing transport. Collaboration mutations refresh the current resource without optimistic updates. Comments render as plain text. There is no account directory, title search, core task removal or notification delivery.
+
+The first render placed collaboration below a tall stack of task metadata. A compact task facts layout and a disclosure for recorded dates bring execution controls closer to the task header. Relationships and discussion load within the same surface, and preserve the narrow-screen reading order. Browser rehearsal covers both navigation layouts and a server-rejected reciprocal dependency.
+
+The guarded scenario collects eight exact backend cases and runs one live Chromium smoke. It uses the existing Job Object runner, exact evidence validator, source and asset snapshot, resume pins and three Gate E checks. Run from the repository root with the approved test database URL already present.
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\frontend\tests\verify-phase62.ps1 -Scenario Collaboration
+```
+
+The first guarded Collaboration run passed all eight exact backend cases and one live Chromium smoke with zero failures, errors or skips. This was the second consecutive first-attempt guarded success. All 143 source and asset fingerprints matched. The HTTP and browser wrappers completed in 18.329 and 14.054 seconds with successful pytest and wrapper exits under Windows Job Object containment. All three Gate E checks passed at `0020_task_collaboration` with no schema drift and the security protocol prepared. No dependencies were added. The production assets measured 101.37 kB JavaScript and 5.46 kB CSS gzip. Desktop and mobile browser rehearsal, delayed responses, authoritative outcome checks and evidence-preserving resume remain mandatory. Broader cross-browser, keyboard and assistive-technology verification remain outstanding.

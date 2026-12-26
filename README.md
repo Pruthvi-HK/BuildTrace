@@ -447,3 +447,7 @@ Open Projects after signing in to browse projects available through explicit mem
 ### Milestones and tasks
 
 Open Milestones or Tasks within an authorized project. The task register and board share server filters and pagination. Open a task for its accountable assignee, due date, available status controls and recorded history. See the [workflow contracts](docs/architecture/STAGE_6_FRONTEND.md#phase-65-contract-and-interaction-mapping) for permissions and guarded verification.
+
+### Advanced task collaboration
+
+Open Task collaboration inside a task for schedules, checklists, subtasks, prerequisites, collaborators, watching and discussion. Project leaders can open Task templates to preview and apply project blueprints. See the [collaboration contracts](docs/architecture/STAGE_6_FRONTEND.md#phase-66-collaboration-contracts) for scope, permissions and guarded verification.

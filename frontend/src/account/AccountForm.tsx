@@ -4,7 +4,7 @@ import { Button } from '../ui/Primitives'
 import { accountMessage } from './api'
 
 export type Field = {
-  name: string; label: string; type: 'email' | 'password' | 'token' | 'confirmation' | 'text' | 'select' | 'textarea' | 'date' | 'number';
+  name: string; label: string; type: 'email' | 'password' | 'token' | 'confirmation' | 'text' | 'select' | 'textarea' | 'date' | 'number' | 'choices';
   autocomplete?: string; min?: number; max?: number; pattern?: string
   initial?: string; optional?: boolean; options?: readonly { value: string; label: string }[]
   selected?: string; onSelect?: (value: string) => void
@@ -15,6 +15,11 @@ function FormField({ field, invalid, visible, toggle }: { field: Field; invalid:
   if (field.type === 'confirmation') return <label className="check-field">
     <input name={field.name} type="checkbox" required />{field.label}
   </label>
+  if (field.type === 'choices') return <fieldset className="choice-list"><legend>{field.label}</legend>
+    {field.options?.map((option) => <label className="check-field" key={option.value}>
+      <input type="checkbox" name={field.name} value={option.value} />{option.label}
+    </label>)}
+  </fieldset>
   if (field.type === 'select') return <label className="field">{field.label}
     <select name={field.name} defaultValue={field.selected === undefined ? field.initial : undefined}
       value={field.selected} onChange={field.onSelect && ((event) => field.onSelect?.(event.target.value))}

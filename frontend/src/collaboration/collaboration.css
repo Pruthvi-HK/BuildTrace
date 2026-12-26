@@ -1,0 +1,19 @@
+.collaboration > details > summary { font: 600 1.1rem var(--display-font); padding-block: .4rem; }
+.collaboration summary { cursor: pointer; }
+.collab-navigation { padding-block: .85rem; }
+.collab-group { border-block-start: 1px solid var(--line); padding-block: .8rem; }
+.collab-group h3 { margin: 0; }
+.collab-progress { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem 1rem; }
+.collab-progress progress { width: min(100%, 13rem); accent-color: var(--brand-mark); }
+.collab-records, .collab-discussion, .collab-templates { padding: 0; list-style: none; }
+.collab-records > li { display: flex; justify-content: space-between; align-items: start; flex-wrap: wrap; gap: .35rem 1rem; }
+.collab-records > li, .collab-discussion > li, .collab-templates > li { border-top: 1px solid var(--line); padding: .7rem 0; overflow-wrap: anywhere; }
+.collab-records small, .collab-blueprint small { display: block; color: var(--muted); }
+.collab-records small + a { margin-top: .25rem; display: inline-block; }
+.collab-discussion header { display: flex; flex-wrap: wrap; align-items: baseline; gap: .35rem .75rem; }
+.collab-discussion time, .collab-discussion small { color: var(--muted); font-size: .85rem; }
+.collab-template-toolbar { align-items: end; }
+.collab-pages { margin-block-start: 1rem; align-items: center; }
+.collab-blueprint { padding-block: .5rem; }
+.choice-list { max-height: 14rem; overflow: auto; padding-inline: .35rem; }
+.collab-group .check-field { overflow-wrap: anywhere; }

@@ -1,5 +1,7 @@
 ﻿import { useCallback, useState } from 'react'
 import type { ReactNode } from 'react'
+import { CollaborationPanel, TemplateRegister } from '../collaboration/CollaborationArea'
+import type { collaborationApi } from '../collaboration/api'
 import type { Field } from '../account/AccountForm'
 import { ApiError } from '../api/client'
 import { roleLabel } from '../api/contracts'
@@ -16,6 +18,7 @@ import type { Milestone, Task, TaskInput, TaskQuery, workApi } from './api'
 import './work.css'
 
 type Context = {
+  collaboration: ReturnType<typeof collaborationApi>;
   api: ReturnType<typeof workApi>; project: Project; members: ProjectMember[]; self: ProjectMember; writable: boolean;
   link: (path: ProjectRoute, label: string) => ReactNode; navigate: (path: ProjectRoute) => void
 }
@@ -254,27 +257,33 @@ function TaskDetail({ view, resource, groups, relatedReady }: { view: View; reso
   const { api, project, link, version, refresh, members } = view
   const load = useCallback((signal: AbortSignal) => api.task(project.id, resource, signal), [api, project.id, resource])
   const item = useWorkspaceRead(load, version)
-  if (item.state === 'loading') return <Skeleton label="Loading task" />
-  if (item.state === 'error') return <ReadError error={item.error} retry={refresh} />
-  const task = item.data
+  const task = item.state === 'ready' ? item.data : undefined
+  const scopedCollaboration = item.state === 'error' && item.error instanceof ApiError && item.error.status === 404
   return <>
-    <section className="org-section">
+    {item.state === 'loading' && <Skeleton label="Loading task" />}
+    {item.state === 'error' && !scopedCollaboration && <ReadError error={item.error} retry={refresh} />}
+    {task && <section className="org-section">
       {link(projectPath(project.id, 'tasks'), 'Back to tasks')}
       <h2>{task.title}</h2><p className="project-description">{task.description || 'No description has been added.'}</p>
-      <dl className="project-facts">
+      <dl className="project-facts task-facts">
         <div><dt>Status</dt><dd>{statusLabel[task.status]}</dd></div><div><dt>Priority</dt><dd>{titleCase(task.priority)}</dd></div>
         <div><dt>Assignee</dt><dd>{assigneeName(members, task.assignee)}</dd></div>
         <div><dt>Milestone</dt><dd>{task.milestone ? groups.find((m) => m.id === task.milestone)?.name ?? 'Milestone unavailable' : 'No milestone'}</dd></div>
         <div><dt>Due date</dt><dd><Due task={task} /></dd></div>
-        <div><dt>Created</dt><dd>{timestamp(task.created)}</dd></div><div><dt>Updated</dt><dd>{timestamp(task.updated)}</dd></div>
-        {task.completed && <div><dt>Completed</dt><dd>{timestamp(task.completed)}</dd></div>}
       </dl>
       <div className="inline"><StatusAction view={view} task={task} />
         {view.writable && view.self.role === 'leader' && <Button disabled={!relatedReady} onClick={() => taskEditor(view, groups, task)}>Edit task</Button>}
       </div>
       {(!view.writable || view.self.role === 'faculty_mentor') && <p>Task details are read-only for your current access.</p>}
-    </section>
-    <Activity view={view} task={task} />
+      <details className="task-dates"><summary>Recorded dates</summary>
+        <dl className="project-facts">
+          <div><dt>Created</dt><dd>{timestamp(task.created)}</dd></div><div><dt>Updated</dt><dd>{timestamp(task.updated)}</dd></div>
+          {task.completed && <div><dt>Completed</dt><dd>{timestamp(task.completed)}</dd></div>}
+        </dl>
+      </details>
+    </section>}
+    <CollaborationPanel view={view} taskId={resource} task={task} groups={groups} fallback={scopedCollaboration} />
+    {task && <Activity view={view} task={task} />}
   </>
 }
 function Activity({ view, task }: { view: View; task: Task }) {
@@ -284,6 +293,14 @@ function Activity({ view, task }: { view: View; task: Task }) {
   const rows = useWorkspaceRead(load, version)
   const labels: Record<string, string> = { created: 'Task created', updated: 'Task details changed', status_changed: 'Status changed',
     assignee_changed: 'Assignee changed', milestone_changed: 'Milestone changed' }
+  const collaborationLabels: Record<string, string> = {
+    checklist_created: 'Checklist item added', checklist_removed: 'Checklist item removed', checklist_edited: 'Checklist item edited',
+    checklist_completed: 'Checklist item completed', checklist_reopened: 'Checklist item reopened', checklist_reordered: 'Checklist reordered',
+    schedule_changed: 'Schedule changed', dependency_added: 'Prerequisite added', dependency_removed: 'Prerequisite removed',
+    subtask_added: 'Subtask created', subtask_removed: 'Subtask detached', collaborator_added: 'Collaborator added',
+    collaborator_removed: 'Collaborator removed', watcher_added: 'Watching started', watcher_removed: 'Watching ended',
+    comment_created: 'Comment posted', comment_edited: 'Comment edited', comment_removed: 'Comment removed', template_applied: 'Created from template',
+  }
   function values(data: Record<string, unknown>) {
     return Object.entries(data).map(([key, value]) => {
       const display = key.endsWith('user_id') && typeof value === 'string' ? members.find((m) => m.userId === value)?.email ?? value :
@@ -297,7 +314,8 @@ function Activity({ view, task }: { view: View; task: Task }) {
     {rows.state === 'error' && <ReadError error={rows.error} retry={refresh} />}
     {rows.state === 'ready' && <>
       {rows.data.items.length ? <ol>{rows.data.items.map((event) => <li key={event.id}>
-        <strong>{labels[event.event] ?? 'Task activity'}</strong>
+        <strong>{typeof event.after.collaboration_action === 'string'
+          ? collaborationLabels[event.after.collaboration_action] ?? 'Collaboration activity' : labels[event.event] ?? 'Task activity'}</strong>
         <span>{members.find((m) => m.userId === event.actor)?.email ?? event.actor}</span>
         <time dateTime={event.created}>{timestamp(event.created)}</time>
         <details><summary>Recorded values</summary>
@@ -309,7 +327,7 @@ function Activity({ view, task }: { view: View; task: Task }) {
     </>}
   </section>
 }
-export function WorkArea(props: Context & { section: 'tasks' | 'milestones'; resource?: string }) {
+export function WorkArea(props: Context & { section: 'tasks' | 'milestones' | 'templates'; resource?: string }) {
   const [version, setVersion] = useState(0)
   const [operation, setOperation] = useState<Operation>()
   const [notice, setNotice] = useState('')
@@ -333,7 +351,10 @@ export function WorkArea(props: Context & { section: 'tasks' | 'milestones'; res
   const view = { ...props, version, refresh, open }
   return <>
     {notice && <p role="status" className="org-notice">{notice}</p>}
-    {props.section === 'tasks' ? <TaskView {...view} /> : <MilestoneView {...view} />}
+    {props.section === 'tasks' && <TaskView {...view} />}
+    {props.section === 'milestones' && <MilestoneView {...view} />}
+    {props.section === 'templates' && (view.self.role === 'leader'
+      ? <TemplateRegister view={view} /> : <p>Task templates are unavailable for your current access.</p>)}
     {operation && <OperationDialog operation={operation} close={() => setOperation(undefined)} />}
   </>
 }

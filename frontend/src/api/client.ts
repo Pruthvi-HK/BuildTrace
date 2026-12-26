@@ -137,6 +137,10 @@ async function safeErrorCode(response: Response): Promise<string | undefined> {
         'All milestone tasks must be completed first': 'milestone_incomplete_tasks',
         'Invalid task status transition': 'task_status_transition',
         'Tasks cannot be assigned to archived milestones': 'task_archived_milestone',
+        'Dependency would create a cycle': 'task_dependency_cycle',
+        'Dependency already exists': 'task_dependency_duplicate',
+        'Subtasks cannot have subtasks': 'task_subtask_depth',
+        'Task start date cannot follow due date': 'task_schedule_range',
       }
       return Object.hasOwn(recognized, detail) ? recognized[detail] : undefined
     }

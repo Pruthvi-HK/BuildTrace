@@ -35,7 +35,7 @@ def test_live_account_smoke(session, tmp_path):
     )
     scenario = os.environ.get("BT_LIVE_SCENARIO", "account")
     member = None
-    if scenario == "projects":
+    if scenario in {"projects", "collaboration"}:
         member = User(
             email=f"phase64-{secrets.token_hex(8)}@example.com",
             password_hash=hash_password(secrets.token_urlsafe(24)),

@@ -16,20 +16,20 @@ export const transitions: Record<Status, readonly Status[]> = {
   completed: ['in_progress'],
 }
 
-function record(value: unknown): Record<string, unknown> {
+export function record(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new TypeError('Invalid record')
   return Object.fromEntries(Object.entries(value))
 }
-function string(value: unknown) {
+export function string(value: unknown) {
   if (typeof value !== 'string') throw new TypeError('Invalid string')
   return value
 }
-function id(value: unknown) {
+export function id(value: unknown) {
   const key = string(value)
   if (!isId(key)) throw new TypeError('Invalid identifier')
   return key.toLowerCase()
 }
-function number(value: unknown) {
+export function number(value: unknown) {
   if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) throw new TypeError('Invalid number')
   return value
 }
@@ -38,10 +38,10 @@ export function choice<T extends string>(value: unknown, choices: readonly T[]):
   if (!selected) throw new TypeError('Invalid choice')
   return selected
 }
-function nullable<T>(value: unknown, decode: (value: unknown) => T) {
+export function nullable<T>(value: unknown, decode: (value: unknown) => T) {
   return value === null ? null : decode(value)
 }
-function array<T>(value: unknown, decode: (value: unknown) => T) {
+export function array<T>(value: unknown, decode: (value: unknown) => T) {
   if (!Array.isArray(value)) throw new TypeError('Invalid list')
   return value.map(decode)
 }
@@ -54,7 +54,7 @@ function scoped(value: unknown, project: string, expected?: string) {
   if (id(row.project_id) !== id(project) || (expected && id(row.id) !== id(expected))) throw new TypeError('Resource scope mismatch')
   return row
 }
-function task(value: unknown, project: string, expected?: string) {
+export function task(value: unknown, project: string, expected?: string) {
   const row = scoped(value, project, expected)
   return { id: id(row.id), title: string(row.title), description: string(row.description), status: choice(row.status, statuses),
     priority: choice(row.priority, priorities), assignee: id(row.assignee_user_id), milestone: nullable(row.milestone_id, id),
