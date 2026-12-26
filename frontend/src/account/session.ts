@@ -1,0 +1,40 @@
+﻿import { createApiClient } from '../api/client.ts'
+import { accountApi } from './api.ts'
+import type { Account } from './api.ts'
+
+export type Session = { state: 'signed-out' | 'authenticating' | 'expired' } |
+  { state: 'authenticated'; account: Account }
+
+export function createSession(publish: (snapshot: Session) => void, request?: typeof fetch) {
+  let revision = 0
+  const transport = createApiClient({ request, onSessionEnded: () => end('expired') })
+  const api = accountApi(transport)
+
+  function end(state: 'signed-out' | 'expired') {
+    revision += 1
+    transport.clearSession()
+    publish({ state })
+  }
+
+  async function login(email: string, password: string, signal?: AbortSignal) {
+    const attempt = ++revision
+    transport.clearSession()
+    publish({ state: 'authenticating' })
+    try {
+      const token = await api.login(email, password, signal)
+      if (attempt !== revision) return false
+      transport.setToken(token)
+      const account = await api.me(signal)
+      if (attempt !== revision) return false
+      signal?.throwIfAborted()
+      publish({ state: 'authenticated', account })
+      return true
+    } catch (error) {
+      if (attempt !== revision) return false
+      end('signed-out')
+      throw error
+    }
+  }
+
+  return { api, login, logout: () => end('signed-out') }
+}

@@ -1,8 +1,8 @@
-# BuildTrace frontend
+﻿# BuildTrace frontend
 
 ## Phase 6.1
 
-The production entry point has a signed-out shell. Authentication and account workflows enter in Phase 6.2. The development preview is available at `/?preview=workspace` and shows representative workspaces, filtering, project detail, and the component library. Vite removes the preview import in production builds. Preview records are isolated from backend clients and do not represent operational projects.
+Phase 6.1 delivered the signed-out shell and the development preview. The preview remains available at `/?preview=workspace` and shows representative workspaces, filtering, project detail, and the component library. Vite removes the preview import in production builds. Preview records are isolated from backend clients and do not represent operational projects.
 
 ### Information architecture
 
@@ -39,3 +39,51 @@ BuildTrace's distinguishing question is what changed, who recorded it, and what 
 Choose the register. The earlier split view kept context but spent a permanent column on static details and resembled a generic inbox. A dashboard would leave the same problem of counts taking precedence over work. The revised register puts actual recorded events beside projects and expands the same events into a dated, attributed trace in detail. Empty records have an explicit explanation. The trace is the signature, so the rest of the shell stays quiet.
 
 Core palette: ink navy #192A3C, blueprint #214B72, drawing paper #F1F5F8, sheet #FFFFFF, oxide #9B482F, and slate #526476. Blueprint marks navigation and focus. Oxide marks the trace, backed by explicit event labels. Dark mode uses slate-blue ink surfaces and lighter readable equivalents. Status text independently communicates lifecycle. Left-align content and use tabular numerals for dates. Use locally available Bahnschrift for headings with system sans fallback, and Segoe UI or system sans for controls and reading. Heading scale is 30–36 px for pages, 20–24 px for detail, and 14–16 px for rows and controls. Body line height is 1.5. No font files or network font services are required.
+
+## Phase 6.2 account experience
+
+Design pass before implementation. Use the approved ink navy, blueprint, drawing paper, sheet, oxide and slate palette and Bahnschrift/system typography. A single left-aligned form sits in a bounded sheet below the BuildTrace header. Account settings use labeled records with explicit action links.
+
+    Public    [BuildTrace                      Theme]
+              [Sign in | Email | Password | Account help]
+    Account   [Account navigation | Account details]
+                                  [Credentials | Account access]
+
+The first pass borrowed the register's persistent sidebar for public workflows. The critique removed that structure where there is nothing to browse. Public routes keep one clear action per page. Consequential settings are kept apart from identity details, and their outcomes appear next to the action. Recovery acknowledges requests conditionally because delivery and account existence are private. The production shell displays only the confirmed identity and functional account navigation.
+
+### Phase 6.2 backend mapping
+
+Paths below are relative to `/api/v1`. Status and eligibility are decided by the backend.
+
+| Workflow | Contract and availability |
+| --- | --- |
+| Register | `POST /auth/register`, email and password. At capability v4, test registration creates a pending claim. Production registration fails closed without approved delivery. |
+| Sign in and resolve account | `POST /auth/login` with form fields `username` and `password`, then authenticated `GET /auth/me`. The read schema exposes email, ID, and creation date. It exposes no verification or hold details. |
+| Sign out | Clear the in-memory bearer credential and cancel requests. The backend has no logout or refresh route. A full reload requires sign-in. |
+| Verify email or claim | `POST /auth/email-claim-requests` and `POST /auth/email-claims`. Eligible pending or legacy accounts complete a claim with a code and new password. Protected history and identity policy may prevent self-service. |
+| Forgotten password | `POST /auth/recovery-requests` and `POST /auth/recovery-redemptions`. A public acknowledgement is conditional and proves neither account existence nor successful delivery. |
+| Change password | Authenticated `PATCH /auth/password`. Current password is required. A successful response ends the local session because the backend advances the authentication version. |
+| Change email | Authenticated `POST /auth/email-change-requests` and `POST /auth/email-change-confirmations`. Initiation requires the current password. Confirmation requires the code and the same destination email. |
+| Deactivate or anonymize | Authenticated `POST /account/deactivation` or `POST /account/anonymization`. Explicit confirmation and current password are required. Report acceptance and sign out after 202. Responsibility or governance conflicts stay authoritative. |
+| Reactivate | `POST /auth/reactivation-requests` and `POST /auth/reactivations`. Requires a purpose-bound code and a fresh password. Ended memberships remain ended. |
+| Emergency hold and session invalidation | Login and protected routes reject ineligible or stale identities. The public UI preserves generic rejection. Governance, custodian approval, emergency restoration, and protocol activation remain outside this shell. |
+
+Version 2 and 3 route guards check schema capability, which is distinct from production protocol activation. Delivery still depends on trusted infrastructure. The phase leaves the protocol prepared. People paste codes into the matching form. The browser does not use URL parameters as credentials. Public requests omit bearer credentials. API errors use allowlisted codes and bounded messages. Cancellation and session revisions prevent late responses from restoring cleared identity. Forms do not retry mutations. Client search and fragment data are discarded at startup outside the development fixture preview. The page uses a no-referrer policy.
+
+A small allowlist-based History API router handles public pages, account settings, back and forward, direct navigation and unknown pages. It uses explicit internal continuations. The app resolves identity through `/auth/me` before showing account information. A 401 from a protected endpoint clears the session except for the documented wrong-current-password response. No new dependencies were added. Vite proxies local API requests to loopback port 8000. A deployed host must serve the application entry point for frontend paths while routing `/api/v1/` to the same-origin backend.
+
+### Guarded HTTP and browser verification
+
+Run the following from the repository root in the normal PowerShell session with the approved guarded URL already set. It requires the previously validated Stage 5B Gate E and Windows Job Object runner in their original temporary locations, the repository virtual environment, Node 22 or newer, and Chrome installed under Program Files.
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\frontend\tests\verify-phase62.ps1
+```
+
+The procedure hash-checks the established guard and runner. Gate E verifies guarded identity, Docker mapping, 0020 head, prepared state with null provenance, database isolation, cleanliness and migration consistency. Tests run against a fresh source and production-asset snapshot with no repository environment file. The HTTP selection exercises nine existing account regressions, including fail-closed production registration. The browser smoke serves the production frontend through the real FastAPI process on an ephemeral loopback port and uses existing guarded fixture cleanup. It checks protected navigation, rejected sign-in, successful sign-in, password change, forced sign-in with the replacement password, and sign-out. Synthetic credentials flow through controlled browser input without being logged. The two executions are bounded independently. Gate E runs between stages and after the final execution. Expect nine HTTP passes, one live browser pass, successful runner exits, and clean Gate E checks. Evidence remains outside the repository. A failed safety gate stops verification.
+
+The source review confirmed that identity is published only after successful account retrieval, stale results are fenced by session cancellation and revision, and protected routing uses only internal destinations. Document departure clears the in-memory session synchronously before a cached page can restore it. Form teardown cancels during the React commit, and submitting masks a revealed password.
+
+The accepted guarded run recorded nine HTTP passes in 12.27 seconds and one live Chromium pass in 10.14 seconds. Both selections had zero failures, errors, or skips, with pytest and wrapper exits of 0 and Windows Job Object containment enabled. The owner confirmed all three Gate E checks passed at `0020_task_collaboration` with no schema drift or residue. The protocol remained prepared with null activation provenance. The production frontend was rebuilt and matched the tested assets byte for byte. Evidence remains external under `%TEMP%/BuildTrace-Phase62-Live-3578dae897fa4f7a9f6b0d3c004bd7d6`.
+
+Cross-browser testing, screen-reader testing, and broader accessibility verification remain open. Production registration and delivery-dependent security workflows still require approved trusted delivery infrastructure and applicable protocol prerequisites. The guarded run used synthetic accounts and did not exercise production delivery or activate the protocol.

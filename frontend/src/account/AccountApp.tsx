@@ -1,0 +1,225 @@
+﻿import { useEffect, useState } from 'react'
+import { flushSync } from 'react-dom'
+import type { MouseEvent, ReactNode } from 'react'
+import { Shell } from '../ui/Shell'
+import { Button } from '../ui/Primitives'
+import { AccountForm } from './AccountForm'
+import type { Field } from './AccountForm'
+import type { Recovery } from './api'
+import { createSession } from './session'
+import type { Session } from './session'
+import { afterLogin, requiresSession, resolveRoute } from './routes'
+import type { Route } from './routes'
+import './account.css'
+
+const email: Field = { name: 'email', label: 'Email address', type: 'email', autocomplete: 'username' }
+const password: Field = { name: 'password', label: 'Password', type: 'password', autocomplete: 'current-password' }
+const newPassword: Field = { ...password, label: 'New password', autocomplete: 'new-password', min: 12, max: 128 }
+const currentPassword: Field = { ...password, name: 'current', label: 'Current password', max: 128 }
+const newEmail: Field = { ...email, label: 'New email address', autocomplete: 'email' }
+const code: Field = { name: 'code', label: 'Account code', type: 'token', autocomplete: 'off', min: 40, max: 128 }
+const recoveryRoutes = {
+  '/recover': { purpose: 'recovery', title: 'Recover your password', redeem: '/reset-password' },
+  '/claim': { purpose: 'claim', title: 'Request an email verification code', redeem: '/verify-email' },
+  '/reactivate': { purpose: 'reactivation', title: 'Request account reactivation', redeem: '/restore-account' },
+} satisfies Partial<Record<Route, { purpose: Recovery; title: string; redeem: Route }>>
+const redemptionRoutes = {
+  '/reset-password': { purpose: 'recovery', title: 'Reset your password', action: 'Reset password', request: '/recover' },
+  '/verify-email': { purpose: 'claim', title: 'Verify your email', action: 'Verify email', request: '/claim' },
+  '/restore-account': { purpose: 'reactivation', title: 'Reactivate your account', action: 'Reactivate account', request: '/reactivate' },
+} satisfies Partial<Record<Route, { purpose: Recovery; title: string; action: string; request: Route }>>
+
+export function AccountApp() {
+  const [path, setPath] = useState(() => window.location.pathname)
+  const [session, setSession] = useState<Session>({ state: 'signed-out' })
+  const [controller] = useState(() => createSession(setSession))
+  const [notice, setNotice] = useState('')
+  const { api } = controller
+  const route = resolveRoute(path)
+  const account = session.state === 'authenticated' ? session.account : undefined
+  const protectedPage = requiresSession(route)
+  const signingIn = (protectedPage && !account) || route === '/login'
+  const view = signingIn ? '/login' : route
+
+  useEffect(() => {
+    function back() {
+      setNotice('')
+      setPath(window.location.pathname)
+    }
+    window.addEventListener('popstate', back)
+    // Discard the in-memory session before a browser can cache this document.
+    const leave = () => flushSync(() => controller.logout())
+    window.addEventListener('pagehide', leave)
+    return () => {
+      window.removeEventListener('popstate', back)
+      window.removeEventListener('pagehide', leave)
+    }
+  }, [controller])
+
+  useEffect(() => {
+    document.querySelector<HTMLElement>('.account-sheet h1')?.focus()
+  }, [path, view])
+
+  function navigate(next: Route, message = '', replace = false) {
+    if (replace) window.history.replaceState(null, '', next)
+    else if (window.location.pathname !== next) window.history.pushState(null, '', next)
+    setPath(next)
+    setNotice(message)
+  }
+
+  function follow(event: MouseEvent<HTMLAnchorElement>, next: Route) {
+    if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+    event.preventDefault()
+    navigate(next)
+  }
+
+  const link = (next: Route, label: string) => <a href={next} onClick={(event) => follow(event, next)}>{label}</a>
+  const value = (data: FormData, field: Field) => String(data.get(field.name) ?? '')
+  const finish = (message: string) => {
+    controller.logout()
+    navigate('/login', message, true)
+  }
+
+  function renderView(): { title: string; body: ReactNode } {
+    if (view === '/login') return { title: 'Sign in to BuildTrace', body: <>
+      <AccountForm fields={[email, password]} action="Sign in" operation="login" run={async (data, signal) => {
+        if (await controller.login(value(data, email), value(data, password), signal)) {
+          navigate(afterLogin(route), '', true)
+        }
+      }} />
+      <div className="account-links">{link('/account-help', 'Need help signing in?')}{link('/register', 'Create an account')}</div>
+    </> }
+
+    if (view === '/register') return { title: 'Create an account', body: <>
+      <p>Use a password with 12 to 128 characters.</p>
+      <AccountForm fields={[email, newPassword]} action="Create account" operation="register" run={async (data, signal) => {
+        try {
+          await api.register(value(data, email), value(data, newPassword), signal)
+          signal.throwIfAborted()
+        } catch (error) {
+          signal.throwIfAborted()
+          // Use the same notice for duplicate and unavailable registration.
+          if (!(error instanceof Error && 'status' in error && (error.status === 409 || error.status === 503))) throw error
+          setNotice('Registration could not be completed. If you already have access, sign in.')
+          return
+        }
+        navigate('/verify-email', 'If verification is needed, use your account code here. If you already have access, sign in.', true)
+      }} />
+      {link('/login', 'Back to sign in')}
+    </> }
+
+    if (view === '/account-help') return { title: 'Account help', body: <ul className="account-actions">
+      <li>{link('/recover', 'Recover your password')}{link('/reset-password', 'I have a password reset code')}</li>
+      <li>{link('/claim', 'Request an email verification code')}{link('/verify-email', 'I have a verification code')}</li>
+      <li>{link('/reactivate', 'Request account reactivation')}{link('/restore-account', 'I have a reactivation code')}</li>
+    </ul> }
+
+    if (view === '/recover' || view === '/claim' || view === '/reactivate') {
+      const option = recoveryRoutes[view]
+      return { title: option.title, body: <>
+        <AccountForm fields={[email]} action="Request a code" operation="request" run={async (data, signal) => {
+          await api.request(option.purpose, value(data, email), signal)
+          signal.throwIfAborted()
+          navigate(option.redeem, 'If the account is eligible and delivery is available, you may receive a code.', true)
+        }} />
+        {link(option.redeem, 'I already have a code')}
+      </> }
+    }
+
+    if (view === '/reset-password' || view === '/verify-email' || view === '/restore-account') {
+      const option = redemptionRoutes[view]
+      return { title: option.title, body: <>
+        <p>Enter your code and choose a password with 12 to 128 characters.</p>
+        <AccountForm fields={[code, newPassword]} action={option.action} run={async (data, signal) => {
+          await api.redeem(option.purpose, value(data, code), value(data, newPassword), signal)
+          signal.throwIfAborted()
+          finish('Account update confirmed. Sign in with your new password.')
+        }} />
+        {link(option.request, 'Request a new code')}
+      </> }
+    }
+
+    if (account && (view === '/' || view === '/account')) return { title: 'Your account', body: <>
+      <dl className="account-record"><dt>Email address</dt><dd>{account.email}</dd></dl>
+      <section className="account-section"><h2>Sign-in details</h2>
+        <ul className="account-actions"><li>{link('/change-password', 'Change password')}</li><li>{link('/change-email', 'Change email address')}</li></ul>
+      </section>
+      <section className="account-section"><h2>Account access</h2>
+        <ul className="account-actions"><li>{link('/deactivate', 'Deactivate account')}</li><li>{link('/anonymize', 'Anonymize account')}</li></ul>
+      </section>
+    </> }
+
+    if (account && view === '/change-password') return { title: 'Change password', body: <>
+      <p>Use 12 to 128 characters. After the change, sign in with your new password.</p>
+      <AccountForm fields={[currentPassword, newPassword]} action="Change password" run={async (data, signal) => {
+        await api.changePassword(value(data, currentPassword), value(data, newPassword), signal)
+        signal.throwIfAborted()
+        finish('Password changed. Sign in again to continue.')
+      }} />
+    </> }
+
+    if (account && view === '/change-email') return { title: 'Change email address', body: <>
+      <AccountForm fields={[newEmail, currentPassword]} action="Request an email change" run={async (data, signal) => {
+        await api.requestEmail(value(data, newEmail), value(data, currentPassword), signal)
+        signal.throwIfAborted()
+        navigate('/confirm-email', 'If delivery is available, use the code sent to the new address.', true)
+      }} />
+      {link('/confirm-email', 'I already have an email change code')}
+    </> }
+
+    if (account && view === '/confirm-email') return { title: 'Confirm email change', body:
+      <AccountForm fields={[newEmail, code]} action="Confirm email change" run={async (data, signal) => {
+        await api.confirmEmail(value(data, newEmail), value(data, code), signal)
+        signal.throwIfAborted()
+        finish('Email address changed. Sign in with the new address.')
+      }} />,
+    }
+
+    if (account && (view === '/deactivate' || view === '/anonymize')) {
+      const anonymize = view === '/anonymize'
+      const action = anonymize ? 'Anonymize account' : 'Deactivate account'
+      return { title: action, body: <>
+        <p>{anonymize
+          ? 'This permanently removes your ability to sign in to this account. Historical work records are retained. You cannot undo this change.'
+          : 'You will lose access to your account and memberships. Reactivation requires an eligible account and a code. It does not restore ended memberships.'}</p>
+        <AccountForm dangerous fields={[currentPassword, {
+          name: 'confirm', type: 'confirmation', label: anonymize ? 'I understand this change is permanent.' : 'I understand I will lose account access.',
+        }]} action={action} run={async (data, signal) => {
+          await api.lifecycle(anonymize ? 'anonymization' : 'deactivation', value(data, currentPassword), signal)
+          signal.throwIfAborted()
+          finish(anonymize ? 'Anonymization accepted. This session has ended.' : 'Deactivation accepted. This session has ended.')
+        }} />
+      </> }
+    }
+
+    return { title: 'Page not found', body: link(account ? '/account' : '/login', account ? 'Go to your account' : 'Go to sign in') }
+  }
+
+  const { title, body } = renderView()
+  return <Shell workspace="BuildTrace" page={account ? 'Account' : 'Account access'} mode={account ? 'account' : 'public'}
+    navigation={account ? [{ label: 'Account settings', icon: 'lock', current: protectedPage, action: () => navigate('/account') }] : undefined}
+    account={account && <details className="account-menu">
+      <summary>Account</summary><div className="account-menu-popover">
+        <p>{account.email}</p><a href="/account" onClick={(event) => {
+          follow(event, '/account')
+          if (event.defaultPrevented) {
+            const menu = event.currentTarget.closest('details')
+            menu?.removeAttribute('open')
+            menu?.querySelector('summary')?.focus()
+          }
+        }}>Account settings</a>
+        <Button variant="quiet" onClick={() => finish('Signed out on this device.')}>Sign out</Button>
+      </div>
+    </details>}>
+    <article className="account-sheet" key={path + ':' + view}>
+      <h1 tabIndex={-1}>{title}</h1>
+      {session.state === 'expired' && <p role="status" className="account-note">Your session ended. Sign in again to continue.</p>}
+      {notice && <p role="status" className="account-note">{notice}</p>}
+      {protectedPage && !account && session.state === 'signed-out' && route !== '/' &&
+        <p className="account-instruction">Sign in to open your account settings.</p>}
+      {body}
+      {!account && view !== '/login' && view !== '/register' && <footer>{link('/login', 'Back to sign in')}</footer>}
+      {account && view !== '/account' && view !== '/' && <footer>{link('/account', 'Back to account settings')}</footer>}
+    </article>
+  </Shell>
+}

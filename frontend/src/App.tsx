@@ -2,7 +2,8 @@
 
 import { lazy, Suspense } from 'react'
 import { Shell } from './ui/Shell'
-import { Skeleton, StatePanel } from './ui/Primitives'
+import { Skeleton } from './ui/Primitives'
+import { AccountApp } from './account/AccountApp'
 
 const Preview = import.meta.env.DEV ? lazy(() => import('./preview/WorkspacePreview')) : null
 
@@ -12,11 +13,5 @@ export default function App() {
       <Preview />
     </Suspense>
   }
-  return <Shell workspace="BuildTrace" page="Workspace">
-    <header className="page-heading"><h1>Workspace</h1></header>
-    <div className="project-panel">
-      <StatePanel icon="lock" title="No active session"
-        description="Projects and organizations are private to authorized accounts." />
-    </div>
-  </Shell>
+  return <AccountApp />
 }

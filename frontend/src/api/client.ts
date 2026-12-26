@@ -1,8 +1,11 @@
-export type ApiErrorKind =
+﻿export type ApiErrorKind =
   | 'network' | 'unauthorized' | 'forbidden' | 'not-found'
-  | 'conflict' | 'validation' | 'server' | 'invalid-response'
+  | 'conflict' | 'validation' | 'server' | 'invalid-response' | 'invalid-input' | 'rate-limit' | 'unavailable'
 
 const messages: Record<ApiErrorKind, string> = {
+  'invalid-input': 'Check the information you entered and try again.',
+  'rate-limit': 'Too many attempts. Wait before trying again.',
+  unavailable: 'This account service is currently unavailable.',
   network: 'Could not connect. Check your connection and try again.',
   unauthorized: 'Your session has ended. Sign in again to continue.',
   forbidden: 'Your account cannot perform this action.',
@@ -16,12 +19,14 @@ const messages: Record<ApiErrorKind, string> = {
 export class ApiError extends Error {
   readonly kind: ApiErrorKind
   readonly status: number | undefined
+  readonly code: string | undefined
 
-  constructor(kind: ApiErrorKind, status?: number) {
+  constructor(kind: ApiErrorKind, status?: number, code?: string) {
     super(messages[kind])
     this.name = 'ApiError'
     this.kind = kind
     this.status = status
+    this.code = code
   }
 }
 
@@ -30,6 +35,9 @@ type Decoder<T> = (value: unknown) => T
 
 function errorKind(status: number): ApiErrorKind {
   switch (status) {
+    case 400: return 'invalid-input'
+    case 429: return 'rate-limit'
+    case 503: return 'unavailable'
     case 401: return 'unauthorized'
     case 403: return 'forbidden'
     case 404: return 'not-found'
@@ -53,7 +61,11 @@ export function createApiClient(options: {
     token = next
   }
 
-  async function get<T>(path: ApiPath, decode: Decoder<T>, signal?: AbortSignal): Promise<T> {
+  async function send<T>(path: ApiPath, decode: Decoder<T>, optionsForRequest: {
+    method?: 'POST' | 'PATCH'; body?: URLSearchParams | Record<string, unknown>
+    signal?: AbortSignal; public?: boolean; expectedStatus?: number
+  } = {}): Promise<T> {
+    const { method, body, signal, public: isPublic } = optionsForRequest
     const url = new URL(path, 'https://buildtrace.invalid')
     if (url.origin !== 'https://buildtrace.invalid' || !url.pathname.startsWith('/api/v1/')) {
       throw new ApiError('invalid-response')
@@ -61,10 +73,12 @@ export function createApiClient(options: {
     const activeSession = session
     const requestSignal = signal ? AbortSignal.any([activeSession.signal, signal]) : activeSession.signal
     const headers = new Headers({ Accept: 'application/json' })
-    if (token) headers.set('Authorization', `Bearer ${token}`)
+    if (token && !isPublic) headers.set('Authorization', `Bearer ${token}`)
+    if (body && !(body instanceof URLSearchParams)) headers.set('Content-Type', 'application/json')
     let response: Response
     try {
       response = await request(url.pathname + url.search, {
+        method, body: body instanceof URLSearchParams ? body : body && JSON.stringify(body),
         headers, signal: requestSignal, redirect: 'error', cache: 'no-store', credentials: 'omit',
       })
     } catch {
@@ -74,14 +88,21 @@ export function createApiClient(options: {
     requestSignal.throwIfAborted()
     if (!response.ok) {
       const kind = errorKind(response.status)
-      if (kind === 'unauthorized') {
+      const code = response.status === 401 || response.status === 409 || response.status === 400
+        ? await safeErrorCode(response)
+        : undefined
+      requestSignal.throwIfAborted()
+      if (kind === 'unauthorized' && !isPublic && code !== 'current_password_invalid') {
         setToken()
         options.onSessionEnded?.()
       }
-      throw new ApiError(kind, response.status)
+      throw new ApiError(kind, response.status, code)
+    }
+    if (optionsForRequest.expectedStatus && response.status !== optionsForRequest.expectedStatus) {
+      throw new ApiError('invalid-response', response.status)
     }
     try {
-      const payload: unknown = await response.json()
+      const payload: unknown = response.status === 204 ? undefined : await response.json()
       requestSignal.throwIfAborted()
       return decode(payload)
     } catch {
@@ -90,7 +111,26 @@ export function createApiClient(options: {
     }
   }
 
-  return { get, setToken, clearSession: () => setToken() }
+  return {
+    get: <T>(path: ApiPath, decode: Decoder<T>, signal?: AbortSignal) => send(path, decode, { signal }),
+    send, setToken, clearSession: () => setToken(),
+  }
 }
 
 export type ApiClient = ReturnType<typeof createApiClient>
+
+async function safeErrorCode(response: Response): Promise<string | undefined> {
+  try {
+    const payload: unknown = await response.json()
+    if (!payload || typeof payload !== 'object' || !('detail' in payload)) return
+    const { detail } = payload
+    if (!detail || typeof detail !== 'object' || !('code' in detail)) return
+    const codes = [
+      'current_password_invalid', 'account_authorization_invalid', 'account_token_invalid',
+      'account_responsibilities_unresolved', 'operator_governance_required', 'email_unavailable',
+    ]
+    return codes.find((code) => code === detail.code)
+  } catch {
+    return undefined
+  }
+}

@@ -1,0 +1,37 @@
+﻿.app-shell.shell-public { display: block; }
+.shell-public .rail, .shell-public .breadcrumbs { display: none; }
+.shell-public .mobile-brand { display: block; }
+.shell-public .topbar { border-block-start: 3px solid var(--brand-mark); }
+.shell-public .page { padding-block-start: clamp(1.5rem, 6vw, 4.5rem); }
+.account-sheet {
+  display: grid; align-content: start; gap: 1.25rem; max-width: 43rem;
+  background: var(--surface); border-block-start: 3px solid var(--brand-mark);
+  padding: clamp(1.2rem, 4vw, 2.6rem);
+}
+.shell-public .account-sheet { max-width: 33rem; margin-inline: auto; }
+.account-sheet p { max-width: 56ch; }
+.account-sheet h1 { overflow-wrap: anywhere; }
+.account-sheet h1:focus { outline: none; }
+.account-form fieldset { border: 0; margin: 0; padding: 0; min-width: 0; display: grid; gap: 1rem; }
+.account-form fieldset > .button { justify-self: start; min-height: 44px; }
+.account-form input:not([type='checkbox']) { min-height: 2.95rem; }
+.password-control { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .45rem; }
+.password-control .button { min-width: 4rem; align-self: stretch; }
+.account-sheet .account-error { color: var(--danger); }
+.account-note, .account-instruction { border-inline-start: 2px solid var(--accent-text); padding-inline-start: .75rem; color: var(--muted); }
+.account-links { display: flex; flex-wrap: wrap; gap: .75rem 1.4rem; }
+.account-record { margin: 0; padding-block: .85rem; border-block: 1px solid var(--line); }
+.account-record dt { color: var(--muted); }
+.account-record dd { margin: .25rem 0 0; font-weight: 650; overflow-wrap: anywhere; }
+.account-section { display: grid; gap: .45rem; }
+.account-actions { margin: 0; padding: 0; list-style: none; }
+.account-actions li { display: grid; gap: .6rem; padding: .75rem 0; border-block-end: 1px solid var(--line); }
+.account-menu { position: relative; }
+.account-menu summary { display: list-item; min-height: 2.75rem; padding: .65rem; }
+.account-menu-popover { min-width: min(17rem, 78vw); display: grid; gap: .7rem; padding: 1rem; position: absolute; inset-inline-end: 0; z-index: var(--layer-menu); background: var(--surface); border: 1px solid var(--line-control); box-shadow: var(--elevation-overlay); }
+.account-menu-popover p { overflow-wrap: anywhere; font-weight: 650; }
+.account-menu-popover .button { justify-self: start; }
+@media (max-width: 620px) {
+  .account-sheet { gap: 1rem; }
+  .account-links { display: grid; gap: .9rem; }
+}

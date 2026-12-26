@@ -17,12 +17,13 @@ function initialTheme(): Theme {
   return matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
 }
 
-export function Shell({ workspace, page, navigation, workspaceControl, account, children }: {
+export function Shell({ workspace, page, navigation, workspaceControl, account, mode, children }: {
   workspace: string
   page: string
   navigation?: Destination[]
   workspaceControl?: ReactNode
   account?: ReactNode
+  mode?: 'account' | 'public'
   children: ReactNode
 }) {
   const [theme, setTheme] = useState(initialTheme)
@@ -40,7 +41,7 @@ export function Shell({ workspace, page, navigation, workspaceControl, account, 
   ))
   const brand = <span className="brand"><span className="brand-icon" aria-hidden="true" />BuildTrace</span>
 
-  return <div className="app-shell">
+  return <div className={mode ? `app-shell shell-${mode}` : 'app-shell'}>
     <a href="#main-content" className="skip-link">Skip to content</a>
     <aside className="rail">
       {brand}
