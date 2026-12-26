@@ -134,6 +134,9 @@ async function safeErrorCode(response: Response): Promise<string | undefined> {
         'Organization invitation delivery is unavailable': 'organization_delivery_unavailable',
         'Organization invitation rate limit exceeded': 'organization_invitation_rate',
         'Reassign all tasks before changing or removing this member': 'project_assignment_conflict',
+        'All milestone tasks must be completed first': 'milestone_incomplete_tasks',
+        'Invalid task status transition': 'task_status_transition',
+        'Tasks cannot be assigned to archived milestones': 'task_archived_milestone',
       }
       return Object.hasOwn(recognized, detail) ? recognized[detail] : undefined
     }

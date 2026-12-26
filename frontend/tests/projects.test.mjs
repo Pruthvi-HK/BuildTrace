@@ -27,7 +27,7 @@ test('project routes require a session and only accept scoped UUID paths', () =>
     assert.equal(resolveRoute(path), path)
     assert.equal(requiresSession(resolveRoute(path)), true)
   }
-  for (const path of ['//external/projects', '/projects/organization/xyz', '/projects/' + project + '/tasks', '/projects/new/' + org + '/extra']) {
+  for (const path of ['//external/projects', '/projects/organization/xyz', '/projects/' + project + '/tasks/invalid', '/projects/new/' + org + '/extra']) {
     assert.equal(resolveRoute(path), undefined)
   }
 })

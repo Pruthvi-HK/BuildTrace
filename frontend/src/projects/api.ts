@@ -1,4 +1,5 @@
-﻿import type { ApiClient } from '../api/client.ts'
+import { workApi } from '../work/api.ts'
+import type { ApiClient } from '../api/client.ts'
 import { decodeProject } from '../api/contracts.ts'
 import type { Project, ProjectRole, ProjectType } from '../api/contracts.ts'
 import { isId } from '../organizations/routes.ts'
@@ -50,6 +51,7 @@ export function projectApi(client: ApiClient) {
     decode: (value: unknown) => T, signal: AbortSignal, body?: object) =>
     client.send(path, decode, { method, expectedStatus, signal, body: body && Object.fromEntries(Object.entries(body)) })
   return {
+    work: workApi(client),
     list: (signal: AbortSignal) => client.get(root, (value) => list(value, (row) => project(row)), signal),
     organization: (orgId: string, signal: AbortSignal) => client.get(`/api/v1/organizations/${id(orgId)}`, (value) => {
       const row = record(value)

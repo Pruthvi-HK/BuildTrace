@@ -23,6 +23,9 @@ export function workspaceMessage(error: unknown, invitationCode = false) {
   }
   switch (error.code) {
     case 'project_assignment_conflict': return 'Reassign this member’s tasks before changing their role or removing them.'
+    case 'milestone_incomplete_tasks': return 'Complete the milestone’s remaining tasks before marking it completed.'
+    case 'task_status_transition': return 'The task cannot move to that status. Refresh the task and check its available transitions.'
+    case 'task_archived_milestone': return 'Choose an active milestone or leave the task without a milestone.'
     case 'organization_verified_email': return 'Verify your email before taking this action.'
     case 'organization_containment': return 'This organization is restricted to containment actions. Ask the organization owner for next steps.'
     case 'organization_leadership_conflict': return 'Transfer the member’s project leadership before offboarding.'

@@ -163,3 +163,38 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\frontend\tests\verify-
 The owner accepted all 11 retained HTTP cases and one live Chromium smoke with zero failures, errors or skips. The resumed run validated 137 source and asset fingerprints. Only the approved browser-driver hash differed from the original snapshot. Chromium completed in 10.521 seconds under Windows Job Object containment with both exit codes 0, 19 heartbeats and a maximum monitoring gap of 0.111 seconds. Fresh and final Gate E passed at `0020_task_collaboration` with no schema drift and the security protocol prepared.
 
 The original driver searched the desktop navigation rail at a narrow viewport where Chromium hides it. The corrected scenario uses the visible navigation, targets the newly added member's row, waits for the applicable forms and confirmation dialogs, and verifies the resulting leadership, separate membership episodes and read-only archival response. Future browser scenarios must support desktop and mobile navigation and be rehearsed in both layouts before owner-side verification. The project API provides creation time and no authoritative latest-change field. Cross-browser and assistive-technology verification remain outstanding.
+
+## Phase 6.5 milestone and task design
+
+    Project > Tasks > Task                 project sections
+    [Filters and ordering] [Register | Board] [Create task]
+    Register [Title | Status | Priority | Assignee | Milestone | Due]
+    Board    [To do] [In progress] [Blocked] [Completed]
+    Detail   [Task record and actions] [Attributed history]
+
+Use Ink Navy #192A3C, Blueprint #214B72, Drawing Paper #F1F5F8, Sheet #FFFFFF, Oxide #9B482F and Slate #526476 with the accepted Bahnschrift/system typography. A wide overview with progress cards would imply total milestone progress from partial task pages. Keep milestone order explicit and use a single paginated task query for both views. The board groups the same page into labeled lanes and uses explicit status controls. On narrow screens the lanes stack. Dates and accountability are visible in both views. A direct task route gives the history room without overlaying the register.
+
+### Phase 6.5 contract and interaction mapping
+
+| Workflow | HTTP contract | Presentation |
+| --- | --- | --- |
+| Milestone register and detail | GET /projects/{id}/milestones and GET /projects/{id}/milestones/{milestoneId} | Authorized members read server ordering by position, creation and ID. Active, archived and status filters apply to the returned milestone register. |
+| Milestone mutation | POST /projects/{id}/milestones, PATCH /projects/{id}/milestones/{milestoneId}, POST /projects/{id}/milestones/{milestoneId}/archive | Active leader only. Creation starts planned. Editing supports name, description, target date, position and status. Completion requires all linked tasks to be completed. Archive retains existing associations and blocks new ones. |
+| Task register and board | GET /projects/{id}/tasks | Both use the same server page. Status, priority, assignee, milestone and inclusive due date range filters are supported. Ordering uses the server sort fields. Student and Employee views contain only their assigned tasks. The assignee filter is omitted there. Board counts represent the current page. |
+| Task detail and creation | GET /projects/{id}/tasks/{taskId}, POST /projects/{id}/tasks | Reads use scoped identifiers. Only the leader creates tasks, with one eligible leader or student assignee. Task creation starts in To do. |
+| Task edit and status | PATCH /projects/{id}/tasks/{taskId} | Leaders can edit supported core fields. Assigned students send a status-only patch. Mentors have read-only access. To do moves to In progress, Blocked or Completed. In progress moves to Blocked or Completed. Blocked moves to In progress or Completed. Completed reopens to In progress. |
+| Task history | GET /projects/{id}/tasks/{taskId}/activity | Paginated recorded events show the actor, timestamp and recorded before/after fields. Unknown actor labels fall back to the recorded account ID. |
+
+Backend authorization and lifecycle rules apply to every operation. The project shell confirms current explicit membership before mounting work views and the shared transport cancels reads on account or route changes. Work responses validate project and record identities. Dialog mutations use authoritative responses and invalidate work reads. The UI reads and submits date-only fields as civil dates and compares due dates to the local calendar date for deadline labels. No full-set progress is inferred from task pages.
+
+The existing API does not expose core task removal or task title search. A required assignee cannot be cleared. Start dates and advanced collaboration remain assigned to Phase 6.6. No new dependencies were added.
+
+Initial narrow renders let filters consume most of the board viewport. The final layout groups filters and ordering in a disclosure and preserves the view switch above the results. Explicit status actions work without drag-and-drop, and the board stacks lanes on phones.
+
+Owner-side guarded verification uses ten exact backend tests, one live Chromium smoke and final Gate E. The smoke checks an authoritative rejected milestone completion as well as successful task editing, status movement and archival. It uses production assets with synthetic accounts and existing Windows Job Object containment. Resume can retain accepted HTTP evidence using the established manifest and browser-driver pins.
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\frontend\tests\verify-phase62.ps1 -Scenario Work
+```
+
+The first guarded run passed all ten exact HTTP tests and one live Chromium smoke with zero failures, errors or skips. All 140 retained source and asset fingerprints matched. Windows Job Object containment was enabled for both executions. The HTTP wrapper completed in 19.199 seconds and the browser wrapper in 12.765 seconds, with both exit codes 0 in each run. Initial, intermediate and final Gate E passed at `0020_task_collaboration` with no schema drift and the protocol prepared. Browser scenario development retains the desktop and mobile rehearsal, delayed response, authoritative outcome and evidence-preserving resume requirements.

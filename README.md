@@ -443,3 +443,7 @@ Open Workspaces after signing in to browse authorized organizations or switch to
 ### Project register
 
 Open Projects after signing in to browse projects available through explicit membership. Independent and organization-owned projects share one register. Leaders can manage eligible members, transfer leadership and archive projects when backend rules allow. See the [project workflow contracts](docs/architecture/STAGE_6_FRONTEND.md#project-workflow-contracts) for authorization and guarded verification.
+
+### Milestones and tasks
+
+Open Milestones or Tasks within an authorized project. The task register and board share server filters and pagination. Open a task for its accountable assignee, due date, available status controls and recorded history. See the [workflow contracts](docs/architecture/STAGE_6_FRONTEND.md#phase-65-contract-and-interaction-mapping) for permissions and guarded verification.

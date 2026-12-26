@@ -4,9 +4,9 @@ import { Button } from '../ui/Primitives'
 import { accountMessage } from './api'
 
 export type Field = {
-  name: string; label: string; type: 'email' | 'password' | 'token' | 'confirmation' | 'text' | 'select' | 'textarea';
+  name: string; label: string; type: 'email' | 'password' | 'token' | 'confirmation' | 'text' | 'select' | 'textarea' | 'date' | 'number';
   autocomplete?: string; min?: number; max?: number; pattern?: string
-  initial?: string; options?: readonly { value: string; label: string }[]
+  initial?: string; optional?: boolean; options?: readonly { value: string; label: string }[]
   selected?: string; onSelect?: (value: string) => void
 }
 
@@ -29,7 +29,9 @@ function FormField({ field, invalid, visible, toggle }: { field: Field; invalid:
     <label htmlFor={id}>{field.label}</label>
     <div className={field.type === 'password' ? 'password-control' : undefined}>
       <input id={id} name={field.name} type={field.type === 'password' && visible ? 'text' : field.type === 'token' ? 'password' : field.type}
-        defaultValue={field.initial} autoComplete={field.autocomplete} required minLength={field.min} maxLength={field.max} pattern={field.pattern}
+        defaultValue={field.initial} autoComplete={field.autocomplete} required={!field.optional}
+        min={field.type === 'number' ? field.min : undefined} max={field.type === 'number' ? field.max : undefined}
+        minLength={field.min} maxLength={field.max} pattern={field.pattern}
         aria-invalid={Boolean(invalid)} aria-describedby={invalid ? id + '-error' : undefined} />
       {field.type === 'password' && <Button variant="quiet" aria-label={(visible ? 'Hide ' : 'Show ') + field.label.toLowerCase()}
         onClick={toggle}>{visible ? 'Hide' : 'Show'}</Button>}

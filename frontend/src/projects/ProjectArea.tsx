@@ -15,9 +15,10 @@ import type { MemberRole, ProjectApi, ProjectMember } from './api'
 import { projectListPath, projectPath, projectSections } from './routes'
 import type { ProjectRoute, ProjectSection } from './routes'
 import './projects.css'
+import { WorkArea } from '../work/WorkArea'
 
 type Link = (path: ProjectRoute, label: string, current?: boolean) => ReactNode
-const sections: Record<ProjectSection, string> = { overview: 'Overview', members: 'Members', history: 'Membership history', settings: 'Settings' }
+const sections: Record<ProjectSection, string> = { overview: 'Overview', milestones: 'Milestones', tasks: 'Tasks', members: 'Members', history: 'Membership history', settings: 'Settings' }
 const descriptionField: Field = { name: 'description', label: 'Description (optional)', type: 'textarea', max: 5000 }
 const roleField = (project: Project, initial?: MemberRole): Field => ({
   name: 'role', label: 'Project role', type: 'select', initial,
@@ -204,8 +205,9 @@ function ProjectMembers({ project, members, writable, leader, api, open }: {
   </section>
 }
 
-function ProjectDetail({ api, accountId, id, section, link }: {
-  api: ProjectApi; accountId: string; id: string; section: ProjectSection; link: Link
+function ProjectDetail({ api, accountId, id, section, resource, link, navigate }: {
+  api: ProjectApi; accountId: string; id: string; section: ProjectSection; resource?: string; link: Link;
+  navigate: (path: ProjectRoute) => void
 }) {
   const [revision, setRevision] = useState(0)
   const [operation, setOperation] = useState<Operation>()
@@ -222,7 +224,7 @@ function ProjectDetail({ api, accountId, id, section, link }: {
   const reload = () => setRevision((value) => value + 1)
   useEffect(() => {
     const refresh = () => {
-      if (document.visibilityState === 'visible' && !operation) setRevision((value) => value + 1)
+      if (document.visibilityState === 'visible' && !operation && !document.querySelector('dialog[open]')) setRevision((value) => value + 1)
     }
     document.addEventListener('visibilitychange', refresh)
     return () => document.removeEventListener('visibilitychange', refresh)
@@ -274,6 +276,9 @@ function ProjectDetail({ api, accountId, id, section, link }: {
     </section>}
     {section === 'members' && <ProjectMembers project={project} api={api} writable={writable} leader={leader} members={members} open={open} />}
     {section === 'history' && <MembershipTrail api={api} project={project} members={members} revision={revision} />}
+    {(section === 'tasks' || section === 'milestones') && <WorkArea
+      api={api.work} project={project} members={members} self={self} writable={!project.archivedAt && (!organization || organization.state === 'active')}
+      section={section} resource={resource} link={link} navigate={navigate} />}
     {section === 'settings' && <section className="org-section">
       <h2>Project settings</h2>
       <p>Ownership and project type are set at creation.</p>
@@ -297,13 +302,13 @@ export function ProjectArea({ path, api, organizationApi, accountId, organizatio
   path: ProjectRoute; api: ProjectApi; organizationApi: OrganizationApi; accountId: string; organizations: Organization[];
   directoryState: 'loading' | 'ready' | 'error'; link: Link; navigate: (path: ProjectRoute) => void
 }) {
-  const [, , key, page] = path.split('/')
+  const [, , key, page, resource] = path.split('/')
   if (key === 'new') {
     if (page && directoryState === 'loading') return <Skeleton label="Checking workspace access" />
     return <ProjectCreation api={api} organizationApi={organizationApi} organizations={organizations} scope={page} link={link} navigate={navigate} />
   }
   const section = projectSections.find((item) => item === page)
-  if (section) return <ProjectDetail api={api} id={key} section={section} accountId={accountId} link={link} />
+  if (section) return <ProjectDetail api={api} id={key} section={section} resource={resource} accountId={accountId} link={link} navigate={navigate} />
   return <ProjectRegister api={api} scope={key === 'independent' ? null : key === 'organization' ? page : undefined}
     organizations={organizations} link={link} />
 }

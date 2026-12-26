@@ -1,6 +1,6 @@
 ﻿# Run from the repository root with the approved test database URL already set.
 param(
-    [ValidateSet('Account','Organizations','Projects')][string]$Scenario = 'Account',
+    [ValidateSet('Account','Organizations','Projects','Work')][string]$Scenario = 'Account',
     [string]$ResumeHttpEvidence,
     [ValidatePattern('^[0-9A-Fa-f]{64}$')][string]$ResumeManifestSha256,
     [ValidatePattern('^[0-9A-Fa-f]{64}$')][string]$ResumeBrowserDriverSha256
@@ -79,6 +79,21 @@ if ($Scenario -eq 'Projects') {
     )
 }
 
+if ($Scenario -eq 'Work') {
+    $targets = @(
+        'tests/test_stage3_api.py::test_milestone_endpoints_authorization_and_archive_history',
+        'tests/test_stage3_api.py::test_milestone_completion_requires_all_tasks_and_cross_project_ids_are_hidden',
+        'tests/test_stage3_api.py::test_task_visibility_permissions_assignment_and_activity_snapshots',
+        'tests/test_stage3_api.py::test_combined_task_patch_records_events_and_rejects_incomplete_completed_milestone',
+        'tests/test_stage3_api.py::test_task_status_graph_completion_milestone_reopen_and_archived_project',
+        'tests/test_stage3_api.py::test_task_rejects_ineligible_assignees_milestones_and_cross_project_ids',
+        'tests/test_stage3_api.py::test_former_members_cannot_read_tasks_or_activity',
+        'tests/test_stage3_api.py::test_member_role_change_and_removal_require_reassigning_all_tasks',
+        'tests/test_stage6_project_tenant.py::test_linked_project_http_access_tracks_organization_lifecycle',
+        'tests/test_stage6_project_tenant.py::test_indirect_project_resource_identifiers_fail_closed_for_org_admin'
+    )
+}
+
 # Pytest selectors may expand to multiple concrete nodes.
 $httpNodes = @($targets | ForEach-Object {
     if ($_ -like '*::test_organization_creation_requires_verified_email_and_leaves_no_history') {
@@ -91,7 +106,7 @@ $browserNode = 'frontend/tests/live_account_smoke.py::test_live_account_smoke'
 $files = @(git ls-files -- backend tests alembic alembic.ini pyproject.toml)
 if ($LASTEXITCODE -ne 0 -or $files.Count -eq 0) { throw 'Cannot enumerate backend sources.' }
 $files += @('frontend/tests/live_account_smoke.py','frontend/tests/live-account-smoke.mjs')
-if ($Scenario -eq 'Projects') {
+if ($Scenario -in @('Projects','Work')) {
     $frontendFiles = @(git ls-files --cached --others --exclude-standard -- frontend/src frontend/index.html frontend/package.json frontend/package-lock.json frontend/vite.config.ts frontend/tsconfig.json frontend/tsconfig.app.json frontend/tsconfig.node.json)
     if ($LASTEXITCODE -ne 0 -or $frontendFiles.Count -eq 0) { throw 'Cannot enumerate frontend sources.' }
     $files += $frontendFiles
@@ -144,7 +159,7 @@ function Assert-SelectionEvidence([string]$log, [string[]]$nodes, [string[]]$sel
 }
 
 if ($ResumeHttpEvidence) {
-    if ($Scenario -notin @('Organizations', 'Projects') -or -not $ResumeManifestSha256) {
+    if ($Scenario -notin @('Organizations', 'Projects', 'Work') -or -not $ResumeManifestSha256) {
         throw 'Resume requires a supported scenario and an explicit retained snapshot manifest SHA-256.'
     }
     $retained = (Resolve-Path -LiteralPath $ResumeHttpEvidence).Path
@@ -251,7 +266,7 @@ try {
     $env:PYTHONPATH = $snapshot + [IO.Path]::PathSeparator + (Join-Path $snapshot 'tests')
     $env:BT_LIVE_SCENARIO = $Scenario.ToLowerInvariant()
     Invoke-AccountSelection 'account-browser' @('-s','-p','conftest','frontend/tests/live_account_smoke.py') @($browserNode)
-    if ($Scenario -eq 'Projects') {
+    if ($Scenario -in @('Projects','Work')) {
         foreach ($entry in $snapshotHashes) {
             $relative = $entry.Path.Substring($snapshot.Length + 1)
             if ((Get-FileHash -LiteralPath $entry.Path).Hash -cne $entry.Hash -or
