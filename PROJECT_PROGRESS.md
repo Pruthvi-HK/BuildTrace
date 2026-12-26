@@ -1,4 +1,4 @@
-# BuildTrace development progress
+﻿# BuildTrace development progress
 
 ## Stage 1 — Project foundation and memberships
 
@@ -899,3 +899,11 @@ Gate M passed and installed `0020_task_collaboration` in the guarded test databa
 The corrected Gate B node passed. Gate D verified 437 passes and five platform skips before stopping. Batch 031 failed because a migration test ran the head-only Alembic metadata check on revision 0019. Both isolated tests that used this pattern now check at 0020, retaining their historical revision assertions where applicable. Batch 033 reported five test passes, but its postflight observed a PostgreSQL autovacuum worker. The outer postflight passed. The five results remain provisional. The guarded resume tolerates a bounded wait for an identified autovacuum worker while still requiring zero remaining sessions and rejecting unrelated or unsafe clients and prepared transactions. The 442 verified outcomes are retained and the 409 outstanding nodes are scheduled before final Gate E.
 
 **Stage 5B accepted.** The 409 resumed nodes all passed. The combined guarded ledger verifies 851 distinct tests, 846 passes, five verified platform skips, and zero failures, errors or pending tests. The focused retest passed and all 97 source fingerprints match the final evidence. Gate E confirmed `0020_task_collaboration` at head, no migration drift, clean guarded state, and prepared protocol with null activation provenance. Evidence is in `%TEMP%/bt6c-6d868eee40c94c97a58639905b245316/evidence` and `%TEMP%/bt6c-7f8a9b3ec26a463cbc08e2deebd11ee1/evidence`. Production activation and Stage 6 remain separate.
+
+## Stage 6 Phase 6.1 – Frontend foundation
+
+Implemented the responsive BuildTrace shell, semantic design tokens and shared controls, plus a development-only workspace and component preview. The typed read foundation decodes account, organization and project responses and isolates bearer credentials in memory. It cancels superseded requests and uses safe presentation messages for API failures. React, TypeScript and Vite remain the stack, with Node's built-in test runner and no new packages. The production build excludes fixture projects. See `docs/architecture/STAGE_6_FRONTEND.md` for conventions and scope.
+
+Reviewed the foundation independently and verified desktop, tablet and mobile layouts in Chromium. Keyboard checks cover mobile navigation focus, dialog activation and dismissal, and drawer focus restoration. Frontend tests, lint and the TypeScript and Vite production build passed. This checkpoint is ready for owner acceptance. Live account and project workflows and broader accessibility verification remain open.
+
+Phase 6.1 visual acceptance reopened and the workspace was redesigned as a project register. The latest recorded event appears beside each project, with an attributed timeline in its detail drawer. The revised shell uses a blueprint palette, a restrained control hierarchy, and visible workspace context at narrow widths. The development preview includes an extended 96-record fixture for stress checks. The frontend-design skill is now required by AGENTS.md and the frontend architecture. The owner accepted the rendered register and attributed activity trail as the Phase 6.1 foundation. Live authenticated integration, cross-browser and screen-reader testing, and broader accessibility verification remain open.

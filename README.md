@@ -145,7 +145,7 @@ Run backend tests and lint with `uv run pytest tests -q` and `uv run ruff check 
 - `POST /api/v1/projects/{project_id}/emergency-successor/{designation_id}/withdraw`
 - `POST /api/v1/auth/emergency-restoration-redemptions`
 
-The backend exposes Stage 1–5 APIs, including evidence review, history, and pending-queue endpoints. Frontend workflows remain unimplemented.
+The backend exposes Stage 1–5 APIs, including evidence review, history, and pending-queue endpoints. The Phase 6.1 frontend provides a signed-out shell and a development-only workspace preview. Run `npm run dev` from `frontend` and open `/?preview=workspace` to explore the workspace and design system. See the [frontend architecture](docs/architecture/STAGE_6_FRONTEND.md) for available controls and verification.
 
 ## Stage 5A Phase 2.5 status
 
