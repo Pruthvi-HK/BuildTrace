@@ -87,3 +87,44 @@ The source review confirmed that identity is published only after successful acc
 The accepted guarded run recorded nine HTTP passes in 12.27 seconds and one live Chromium pass in 10.14 seconds. Both selections had zero failures, errors, or skips, with pytest and wrapper exits of 0 and Windows Job Object containment enabled. The owner confirmed all three Gate E checks passed at `0020_task_collaboration` with no schema drift or residue. The protocol remained prepared with null activation provenance. The production frontend was rebuilt and matched the tested assets byte for byte. Evidence remains external under `%TEMP%/BuildTrace-Phase62-Live-3578dae897fa4f7a9f6b0d3c004bd7d6`.
 
 Cross-browser testing, screen-reader testing, and broader accessibility verification remain open. Production registration and delivery-dependent security workflows still require approved trusted delivery infrastructure and applicable protocol prerequisites. The guarded run used synthetic accounts and did not exercise production delivery or activate the protocol.
+
+## Phase 6.3 workspace design plan
+
+Use Ink Navy #192A3C, Blueprint #214B72, Drawing Paper #F1F5F8, Sheet #FFFFFF, Oxide #9B482F and Slate #526476. Preserve the shared theme tokens and Bahnschrift heading and system interface type. Left-align records and labels. Use the rail for ownership context and horizontal links for the current organization's sections. The directory is a short register. A member episode is a dated record, and a department association opens its own in-place management dialog. At narrow widths retain the workspace selector and let section links wrap.
+
+    [Workspace switcher]  [Organization name / lifecycle / your role]
+    [Directory / Account] [Overview | Members | History | Structure | Invitations | Settings]
+                          [Current section / contextual actions]
+
+The initial dashboard-style overview added counts without supporting a decision. Replace it with organization identity and links to the relevant records. Keep ownership transfer and archival away from routine editing, use explicit consequence text, and never infer project authority from the organization role. The backend member DTO exposes account IDs without names or emails. Show those IDs as supplied and use selectable authoritative member rows for management. Do not invent an invitation inbox: issue/rotation returns a receipt and cancellation accepts an ID, while a durable list endpoint is absent.
+
+### Organization workflow contracts
+
+All paths below are relative to `/api/v1/organizations`. The frontend uses existing membership authority. Available actions are presentation hints based on role and lifecycle. The service makes final account, containment, responsibility, and authorization decisions.
+
+| Surface | HTTP contract and presentation |
+| --- | --- |
+| Workspaces and organization settings | GET and POST at the root, GET and PATCH at `/{id}`. Creation requires verified email. Owner or administrator can rename an active organization. The detail read supplies the current role. |
+| Organization lifecycle | Owner suspension uses POST `/{id}/lifecycle`. Restore and archive use their dedicated POST routes with an enumerated reason. Archival requires resolved linked-project state. Archived workspaces expose authorized historical reads. |
+| Members and history | GET `/{id}/members` and `/{id}/members/history`. History is restricted to owner or administrator. Each returned episode is listed separately. The API exposes account UUIDs but no display names or email addresses. |
+| Member administration | PATCH `/{id}/members/{user}/role` is owner-only. POST suspend, restore and offboard use the corresponding suffix. Administrators can act on members, and explicit owner transfer uses POST `/{id}/ownership-transfer` with an eligible active target. Containment, responsibility and restoration constraints remain server-enforced. |
+| Departments and teams | GET and POST under `/{id}/departments` or `/{id}/teams`, PATCH an existing division, POST its archive suffix. Team department association accepts a tenant-local department UUID or null. Department archival also archives its active teams. |
+| Division associations | GET division members and PUT or DELETE the explicit account UUID beneath its members route. Current associations are exposed. Division association history has no public read route. |
+| Invitation management | POST `/{id}/invitations` issues a member invitation or replaces the recipient's pending invitation. POST `/{id}/invitations/{id}/cancel` cancels by ID. There is no durable list or status-refresh endpoint. The page shows the latest response in memory. Rotation accepts the recipient email again. No secret or delivery guarantee is displayed. |
+| Recipient access | POST `/invitations/accept` uses verified authentication. POST `/invitations/claim` is the public mailbox-bound claim with invited email, code and new password. Purpose and lifecycle rejections use generic copy. Neither operation creates project membership. |
+
+The current active organization list is account-scoped and filtered locally because these endpoints return arrays without server pagination. Workspace and section changes remount the relevant state. Read cleanup aborts obsolete requests, typed decoders reject mismatched tenant IDs where the response exposes them, and successful mutations invalidate detail and directory reads. Protected routes resolve only documented sections and UUID-shaped identifiers. Signing out removes workspace state. Organization navigation never fetches or grants private projects.
+
+The desktop register keeps column headings and contextual actions. The first mobile render put lifecycle and actions off-screen in a horizontal strip. The final small-screen layout keeps table roles and arranges the same values in labeled rows. Confirmation dialogs identify the affected account or division, retain form values after a rejection, and offer explicit discard for edited forms.
+
+### Phase 6.3 verification
+
+The focused Node tests cover allowed paths, role presentation, delayed cross-workspace responses, tenant mismatches, organization mutation methods and payloads, generic recipient errors, and sanitized responsibility feedback. Chromium used synthetic responses to verify the layout, navigation, and inline rejection states. Real backend verification requires the approved guarded environment. Run the existing contained procedure in organization mode from the repository root in the normal PowerShell session:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\frontend\tests\verify-phase62.ps1 -Scenario Organizations
+```
+
+Expect fourteen targeted backend passes from twelve selectors and one real browser pass, with zero skips or errors and final Gate E at `0020_task_collaboration`. The smoke uses the production build, loopback FastAPI, and a fixture account to verify workspace creation, division creation, fail-closed invitation delivery, archival, independent workspace switching and direct access denial. The procedure preserves external logs, bounded Job Object execution and read-only guard checks before, between, and after the selections. The owner run passed all fourteen HTTP nodes in 14.83 seconds and the resumed live Chromium smoke in 6.43 seconds, with zero failures, errors, or skips. Both pytest and wrapper exits were 0 with Windows Job Object containment. The browser wrapper elapsed time was 8.566 seconds. Fresh and final Gate E passed at 0020 with no drift and the protocol remained prepared. Production invitation delivery infrastructure, any durable invitation listing or division history API, and broader browser and assistive-technology coverage remain separate.
+
+The original verification counted twelve selectors as twelve tests. The verified-email creation selector expands into three cases. The corrected validator checks fourteen concrete identities, the collection and summary, runner exits, and heartbeats. The original browser run selected an invitation button while the organization detail was still loading. The corrected driver waits for the member register and then for visible, enabled controls. The resumed snapshot matched 101 original file hashes and the approved replacement driver hash. Production assets and backend sources were identical. External evidence remains under `%TEMP%/BuildTrace-Organizations-Live-67ee0a63188b403ba286fe7fbd3d6299` and `%TEMP%/BuildTrace-Organizations-Live-f6311f70f4744c6bb6eeaf99d6e689ce`.

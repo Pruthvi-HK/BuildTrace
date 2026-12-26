@@ -62,7 +62,7 @@ export function createApiClient(options: {
   }
 
   async function send<T>(path: ApiPath, decode: Decoder<T>, optionsForRequest: {
-    method?: 'POST' | 'PATCH'; body?: URLSearchParams | Record<string, unknown>
+    method?: 'POST' | 'PATCH' | 'PUT' | 'DELETE'; body?: URLSearchParams | Record<string, unknown>
     signal?: AbortSignal; public?: boolean; expectedStatus?: number
   } = {}): Promise<T> {
     const { method, body, signal, public: isPublic } = optionsForRequest
@@ -88,7 +88,7 @@ export function createApiClient(options: {
     requestSignal.throwIfAborted()
     if (!response.ok) {
       const kind = errorKind(response.status)
-      const code = response.status === 401 || response.status === 409 || response.status === 400
+      const code = [400, 401, 403, 409, 503].includes(response.status)
         ? await safeErrorCode(response)
         : undefined
       requestSignal.throwIfAborted()
@@ -124,6 +124,18 @@ async function safeErrorCode(response: Response): Promise<string | undefined> {
     const payload: unknown = await response.json()
     if (!payload || typeof payload !== 'object' || !('detail' in payload)) return
     const { detail } = payload
+    if (typeof detail === 'string') {
+      const recognized: Record<string, string> = {
+        'Verified email is required': 'organization_verified_email',
+        'Organization is limited to containment operations': 'organization_containment',
+        'Transfer project leadership before offboarding this member': 'organization_leadership_conflict',
+        'Reassign project tasks before offboarding this member': 'organization_assignment_conflict',
+        'Archive active organization projects first': 'organization_archive_conflict',
+        'Organization invitation delivery is unavailable': 'organization_delivery_unavailable',
+        'Organization invitation rate limit exceeded': 'organization_invitation_rate',
+      }
+      return Object.hasOwn(recognized, detail) ? recognized[detail] : undefined
+    }
     if (!detail || typeof detail !== 'object' || !('code' in detail)) return
     const codes = [
       'current_password_invalid', 'account_authorization_invalid', 'account_token_invalid',

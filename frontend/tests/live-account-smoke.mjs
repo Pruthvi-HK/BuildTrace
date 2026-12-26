@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 
-async function until(check) {
+async function until(check, checkpoint = 'browser startup') {
   for (let i = 0; i < 80; i++) {
     try {
       const value = await check()
@@ -11,7 +11,7 @@ async function until(check) {
     } catch { /* The browser or page may still be starting. */ }
     await delay(75)
   }
-  throw new Error('Browser checkpoint timed out')
+  throw new Error(`Timed out waiting for ${checkpoint}`)
 }
 
 const chunks = []
@@ -55,38 +55,106 @@ try {
     (await command('Runtime.evaluate', { expression, returnByValue: true })).result.value
   const visit = async (path) => {
     await command('Page.navigate', { url: fixture.origin + path })
-    await until(() => evaluate(`location.pathname === ${JSON.stringify(path)} && Boolean(document.querySelector('h1'))`))
+    await until(() => evaluate(`location.pathname === ${JSON.stringify(path)} && Boolean(document.querySelector('h1'))`), 'page navigation')
   }
-  const title = (value) => until(() => evaluate(`document.querySelector('h1')?.textContent === ${JSON.stringify(value)}`))
-  const text = (value) => until(() => evaluate(`document.querySelector('main')?.textContent.includes(${JSON.stringify(value)})`))
-  const click = (selector) => evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`)
-  const fill = (name, value) => evaluate(`void (document.querySelector('input[name=${name}]').value = ${JSON.stringify(value)})`)
+  const title = (value) => until(() => evaluate(`document.querySelector('h1')?.textContent === ${JSON.stringify(value)}`), 'expected page heading')
+  const text = (value) => until(() => evaluate(`document.querySelector('main')?.textContent.includes(${JSON.stringify(value)})`), 'expected page content')
+  async function click(selector, label) {
+    const find = label === undefined
+      ? `document.querySelector(${JSON.stringify(selector)})`
+      : `[...document.querySelectorAll(${JSON.stringify(selector)})].find(node => node.textContent.trim() === ${JSON.stringify(label)})`
+    await until(() => evaluate(`(() => {
+      const node = ${find}
+      if (!node || node.matches(':disabled') || node.getClientRects().length === 0) return false
+      node.click()
+      return true
+    })()`), label ?? selector)
+  }
+  const fill = (name, value) => evaluate(`(() => {
+    const input = document.querySelector('input[name=${name}]')
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, ${JSON.stringify(value)})
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  })()`)
   async function login(password) {
     await fill('email', fixture.email)
     await fill('password', password)
     await click('button[type=submit]')
   }
 
-  await visit('/account')
-  await title('Sign in to BuildTrace')
-  await login('invalid-fixture-password')
-  await text('Could not sign in with that email and password.')
-  await login(fixture.password)
-  await title('Your account')
-  await text(fixture.email)
-  await click('a[href="/change-password"]')
-  await fill('current', fixture.password)
-  await fill('password', fixture.replacement)
-  await click('button[type=submit]')
-  await text('Password changed. Sign in again to continue.')
-  await login(fixture.replacement)
-  await title('Your account')
-  await click('.account-menu summary')
-  await click('.account-menu button')
-  await text('Signed out on this device.')
-  await visit('/account')
-  await title('Sign in to BuildTrace')
-  if (await evaluate(`document.body.textContent.includes(${JSON.stringify(fixture.email)})`)) throw new Error('Account residue')
+  if (fixture.scenario === 'organizations') {
+    await visit('/organizations')
+    await title('Sign in to BuildTrace')
+    await login(fixture.password)
+    await title('Workspaces')
+    await text('You have no organization memberships.')
+    await click('a[href="/organizations/new"]')
+    await fill('name', 'Civic Research Office')
+    await click('button[type=submit]')
+    await title('Civic Research Office')
+    await text('Organization Owner')
+    await click('.org-sections a[href$="/departments"]')
+    await text('No departments yet.')
+    await click('main button', 'Create department')
+    await until(() => evaluate("Boolean(document.querySelector('dialog[open]'))"))
+    await fill('name', 'Field Research')
+    await click('dialog button[type=submit]')
+    await text('Field Research')
+    await click('.org-sections a[href$="/teams"]')
+    await text('No teams yet.')
+    await click('main button', 'Create team')
+    await until(() => evaluate("Boolean(document.querySelector('dialog[open]'))"))
+    await fill('name', 'Survey Operations')
+    await click('dialog button[type=submit]')
+    await text('Survey Operations')
+    await click('.org-sections a[href$="/members"]')
+    await until(() => evaluate("Array.from(document.querySelectorAll('table tbody tr')).some(row => row.textContent.includes('Organization Owner'))"), 'owner in the members register')
+    await click('.org-sections a[href$="/invitations"]')
+    await click('main button', 'Issue or replace invitation')
+    await until(() => evaluate("Boolean(document.querySelector('dialog[open]'))"))
+    await fill('email', 'phase63-invitee@example.com')
+    await click('dialog button[type=submit]')
+    await text('Invitation delivery is unavailable.')
+    await click('dialog button[aria-label="Close dialog"]')
+    await text('Discard your unsaved changes?')
+    await click('dialog button', 'Discard changes')
+    const organizationPath = await evaluate("location.pathname.split('/').slice(0,3).join('/')")
+    await click('.org-sections a[href$="/settings"]')
+    await click('main button', 'Archive organization')
+    await until(() => evaluate("Boolean(document.querySelector('dialog[open]'))"))
+    await click('dialog button[type=submit]')
+    await text('This organization is archived.')
+    await evaluate("const select = document.querySelector('.rail select'); select.value = 'independent'; select.dispatchEvent(new Event('change', {bubbles:true}))")
+    await title('Independent workspace')
+    await until(() => evaluate(`[...document.querySelector('.rail select').options].some(option => option.value === ${JSON.stringify(organizationPath.split('/').at(-1))})`))
+    await evaluate(`document.querySelector('.rail select').value = ${JSON.stringify(organizationPath.split('/').at(-1))}; document.querySelector('.rail select').dispatchEvent(new Event('change', {bubbles:true}))`)
+    await title('Civic Research Office')
+    await text('This organization is archived.')
+    await evaluate("const link = document.createElement('a'); link.href = '/organizations/00000000-0000-0000-0000-000000000000/overview'; document.body.append(link); link.click()")
+    await title('Sign in to BuildTrace')
+    await login(fixture.password)
+    await title('Organization unavailable')
+  } else {
+    await visit('/account')
+    await title('Sign in to BuildTrace')
+    await login('invalid-fixture-password')
+    await text('Could not sign in with that email and password.')
+    await login(fixture.password)
+    await title('Your account')
+    await text(fixture.email)
+    await click('a[href="/change-password"]')
+    await fill('current', fixture.password)
+    await fill('password', fixture.replacement)
+    await click('button[type=submit]')
+    await text('Password changed. Sign in again to continue.')
+    await login(fixture.replacement)
+    await title('Your account')
+    await click('.account-menu summary')
+    await click('.account-menu button')
+    await text('Signed out on this device.')
+    await visit('/account')
+    await title('Sign in to BuildTrace')
+    if (await evaluate(`document.body.textContent.includes(${JSON.stringify(fixture.email)})`)) throw new Error('Account residue')
+  }
   console.log('LIVE BROWSER PASS')
 } finally {
   socket?.close()

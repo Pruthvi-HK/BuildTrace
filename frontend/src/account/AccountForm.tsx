@@ -4,8 +4,9 @@ import { Button } from '../ui/Primitives'
 import { accountMessage } from './api'
 
 export type Field = {
-  name: string; label: string; type: 'email' | 'password' | 'token' | 'confirmation';
+  name: string; label: string; type: 'email' | 'password' | 'token' | 'confirmation' | 'text' | 'select';
   autocomplete?: string; min?: number; max?: number
+  initial?: string; options?: readonly { value: string; label: string }[]
 }
 
 function FormField({ field, invalid, visible, toggle }: { field: Field; invalid: string | undefined; visible: boolean; toggle: () => void }) {
@@ -13,11 +14,16 @@ function FormField({ field, invalid, visible, toggle }: { field: Field; invalid:
   if (field.type === 'confirmation') return <label className="check-field">
     <input name={field.name} type="checkbox" required />{field.label}
   </label>
+  if (field.type === 'select') return <label className="field">{field.label}
+    <select name={field.name} defaultValue={field.initial} required={field.initial === undefined}>
+      {field.options?.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+    </select>
+  </label>
   return <div className="field">
     <label htmlFor={id}>{field.label}</label>
     <div className={field.type === 'password' ? 'password-control' : undefined}>
       <input id={id} name={field.name} type={field.type === 'password' && visible ? 'text' : field.type === 'token' ? 'password' : field.type}
-        autoComplete={field.autocomplete} required minLength={field.min} maxLength={field.max}
+        defaultValue={field.initial} autoComplete={field.autocomplete} required minLength={field.min} maxLength={field.max}
         aria-invalid={Boolean(invalid)} aria-describedby={invalid ? id + '-error' : undefined} />
       {field.type === 'password' && <Button variant="quiet" aria-label={(visible ? 'Hide ' : 'Show ') + field.label.toLowerCase()}
         onClick={toggle}>{visible ? 'Hide' : 'Show'}</Button>}
@@ -26,9 +32,10 @@ function FormField({ field, invalid, visible, toggle }: { field: Field; invalid:
   </div>
 }
 
-export function AccountForm({ fields, action, run, operation, dangerous = false }: {
+export function AccountForm({ fields, action, run, operation, dangerous = false, formatError, onEdit }: {
   fields: Field[]; action: string; run: (data: FormData, signal: AbortSignal) => Promise<void>;
   operation?: 'login' | 'register' | 'request'; dangerous?: boolean
+  formatError?: (error: unknown) => string; onEdit?: () => void
 }) {
   const active = useRef<AbortController | null>(null)
   useLayoutEffect(() => () => active.current?.abort(), [])
@@ -58,7 +65,7 @@ export function AccountForm({ fields, action, run, operation, dangerous = false 
     try {
       await run(data, submission.signal)
     } catch (failure) {
-      if (!submission.signal.aborted) setError(accountMessage(failure, operation))
+      if (!submission.signal.aborted) setError(formatError ? formatError(failure) : accountMessage(failure, operation))
     } finally {
       for (const field of fields) {
         const input = form.elements.namedItem(field.name)
@@ -70,7 +77,7 @@ export function AccountForm({ fields, action, run, operation, dangerous = false 
       if (!submission.signal.aborted) setBusy(false)
     }
   }
-  return <form className="account-form" onSubmit={submit} aria-busy={busy}>
+  return <form className="account-form" onSubmit={submit} onChange={onEdit} aria-busy={busy}>
     <fieldset disabled={busy}>
       {fields.map((field) => <FormField key={field.name} field={field} visible={visibleField === field.name}
         toggle={() => setVisibleField(visibleField === field.name ? undefined : field.name)}

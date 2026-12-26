@@ -73,6 +73,7 @@ def test_live_account_smoke(session, tmp_path):
                         email=email,
                         password=password,
                         replacement=replacement,
+                        scenario=os.environ.get('BT_LIVE_SCENARIO', 'account'),
                     )
                 ),
                 text=True,

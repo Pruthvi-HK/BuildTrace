@@ -1,4 +1,5 @@
 ﻿import { createApiClient } from '../api/client.ts'
+import { organizationApi } from '../organizations/api.ts'
 import { accountApi } from './api.ts'
 import type { Account } from './api.ts'
 
@@ -36,5 +37,5 @@ export function createSession(publish: (snapshot: Session) => void, request?: ty
     }
   }
 
-  return { api, login, logout: () => end('signed-out') }
+  return { api, organizations: organizationApi(transport), login, logout: () => end('signed-out') }
 }

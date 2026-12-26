@@ -1,4 +1,4 @@
-﻿import { useEffect, useState } from 'react'
+﻿import { useCallback, useEffect, useState } from 'react'
 import { flushSync } from 'react-dom'
 import type { MouseEvent, ReactNode } from 'react'
 import { Shell } from '../ui/Shell'
@@ -10,6 +10,9 @@ import { createSession } from './session'
 import type { Session } from './session'
 import { afterLogin, requiresSession, resolveRoute } from './routes'
 import type { Route } from './routes'
+import { organizationContext, workspaceRoute } from '../organizations/routes'
+import { useWorkspaceDirectory } from '../organizations/state'
+import { WorkspaceArea, WorkspaceSelector } from '../organizations/WorkspaceArea'
 import './account.css'
 
 const email: Field = { name: 'email', label: 'Email address', type: 'email', autocomplete: 'username' }
@@ -36,9 +39,12 @@ export function AccountApp() {
   const [notice, setNotice] = useState('')
   const { api } = controller
   const route = resolveRoute(path)
+  const [workspaceRevision, setWorkspaceRevision] = useState(0)
+  const refreshWorkspaces = useCallback(() => setWorkspaceRevision((value) => value + 1), [])
   const account = session.state === 'authenticated' ? session.account : undefined
   const protectedPage = requiresSession(route)
   const signingIn = (protectedPage && !account) || route === '/login'
+  const directory = useWorkspaceDirectory(controller.organizations, account?.id, workspaceRevision)
   const view = signingIn ? '/login' : route
 
   useEffect(() => {
@@ -57,7 +63,7 @@ export function AccountApp() {
   }, [controller])
 
   useEffect(() => {
-    document.querySelector<HTMLElement>('.account-sheet h1')?.focus()
+    document.querySelector<HTMLElement>('.account-sheet h1, .org-workspace')?.focus()
   }, [path, view])
 
   function navigate(next: Route, message = '', replace = false) {
@@ -73,7 +79,8 @@ export function AccountApp() {
     navigate(next)
   }
 
-  const link = (next: Route, label: string) => <a href={next} onClick={(event) => follow(event, next)}>{label}</a>
+  const link = (next: Route, label: string, current?: boolean) =>
+    <a href={next} aria-current={current ? 'page' : undefined} onClick={(event) => follow(event, next)}>{label}</a>
   const value = (data: FormData, field: Field) => String(data.get(field.name) ?? '')
   const finish = (message: string) => {
     controller.logout()
@@ -195,9 +202,17 @@ export function AccountApp() {
     return { title: 'Page not found', body: link(account ? '/account' : '/login', account ? 'Go to your account' : 'Go to sign in') }
   }
 
-  const { title, body } = renderView()
-  return <Shell workspace="BuildTrace" page={account ? 'Account' : 'Account access'} mode={account ? 'account' : 'public'}
-    navigation={account ? [{ label: 'Account settings', icon: 'lock', current: protectedPage, action: () => navigate('/account') }] : undefined}
+  const workspace = view && workspaceRoute(view)
+  const { title, body } = workspace ? { title: '', body: null } : renderView()
+  const selected = workspace && organizationContext(workspace)
+  const organizations = directory.state === 'ready' ? directory.data : []
+  return <Shell workspace={workspace === '/independent' ? 'Independent' : 'BuildTrace'} page={workspace ? 'Workspaces' : account ? 'Account' : 'Account access'} mode={account ? 'account' : 'public'}
+    workspaceControl={account ? <WorkspaceSelector organizations={organizations} id={selected ? selected.id : undefined}
+      independent={workspace === '/independent'} choose={navigate} status={directory.state} /> : undefined}
+    navigation={account ? [
+      { label: 'Workspaces', icon: 'building', current: Boolean(workspace), action: () => navigate('/organizations') },
+      { label: 'Account settings', icon: 'lock', current: protectedPage && !workspace, action: () => navigate('/account') },
+    ] : undefined}
     account={account && <details className="account-menu">
       <summary>Account</summary><div className="account-menu-popover">
         <p>{account.email}</p><a href="/account" onClick={(event) => {
@@ -211,7 +226,10 @@ export function AccountApp() {
         <Button variant="quiet" onClick={() => finish('Signed out on this device.')}>Sign out</Button>
       </div>
     </details>}>
-    <article className="account-sheet" key={path + ':' + view}>
+    {workspace ? <div className="org-workspace" tabIndex={-1} key={path}>
+      <WorkspaceArea path={workspace} api={controller.organizations} directory={directory} link={link}
+        navigate={navigate} refresh={refreshWorkspaces} claimed={() => finish('Invitation claimed. Sign in with your new password.')} />
+    </div> : <article className="account-sheet" key={path + ':' + view}>
       <h1 tabIndex={-1}>{title}</h1>
       {session.state === 'expired' && <p role="status" className="account-note">Your session ended. Sign in again to continue.</p>}
       {notice && <p role="status" className="account-note">{notice}</p>}
@@ -220,6 +238,6 @@ export function AccountApp() {
       {body}
       {!account && view !== '/login' && view !== '/register' && <footer>{link('/login', 'Back to sign in')}</footer>}
       {account && view !== '/account' && view !== '/' && <footer>{link('/account', 'Back to account settings')}</footer>}
-    </article>
+    </article>}
   </Shell>
 }

@@ -1,4 +1,10 @@
 ﻿# Run from the repository root with the approved test database URL already set.
+param(
+    [ValidateSet('Account','Organizations')][string]$Scenario = 'Account',
+    [string]$ResumeHttpEvidence,
+    [ValidatePattern('^[0-9A-Fa-f]{64}$')][string]$ResumeManifestSha256,
+    [ValidatePattern('^[0-9A-Fa-f]{64}$')][string]$ResumeBrowserDriverSha256
+)
 $ErrorActionPreference = 'Stop'
 if (-not $env:BUILDTRACE_TEST_DATABASE_URL) { throw 'The approved guarded test database URL is missing.' }
 $repo = (Resolve-Path -LiteralPath '.').Path
@@ -24,31 +30,11 @@ if ($nodeVersion -isnot [string] -or
 }
 git diff --quiet 2f1e827086a50e980c1e9bf6a863629be8288c93 -- backend tests alembic alembic.ini pyproject.toml
 if ($LASTEXITCODE -ne 0) { throw 'The approved backend, fixtures, or migrations changed.' }
-$root = Join-Path (Resolve-Path -LiteralPath $env:TEMP).Path ('BuildTrace-Phase62-Live-' + [guid]::NewGuid().ToString('N'))
+$root = Join-Path (Resolve-Path -LiteralPath $env:TEMP).Path (('BuildTrace-' + $Scenario + '-Live-') + [guid]::NewGuid().ToString('N'))
 if ($root.StartsWith($repo + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
     throw 'The verification directory must be outside the repository.'
 }
 $snapshot = Join-Path $root 'snapshot'
-New-Item -ItemType Directory -Path $snapshot | Out-Null
-Push-Location (Join-Path $repo 'frontend')
-try {
-    npm.cmd run build
-    if ($LASTEXITCODE) { throw 'Frontend build failed.' }
-} finally { Pop-Location }
-$files = @(git ls-files -- backend tests alembic alembic.ini pyproject.toml)
-if ($LASTEXITCODE -ne 0 -or $files.Count -eq 0) { throw 'Cannot enumerate backend sources.' }
-$files += @('frontend/tests/live_account_smoke.py','frontend/tests/live-account-smoke.mjs')
-foreach ($file in $files) {
-    $destination = Join-Path $snapshot $file
-    [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($destination))
-    [IO.File]::Copy((Join-Path $repo $file), $destination, $false)
-}
-Copy-Item -LiteralPath (Join-Path $repo 'frontend/dist') -Destination (Join-Path $snapshot 'frontend/dist') -Recurse
-Get-ChildItem -LiteralPath $snapshot -File -Recurse | Get-FileHash |
-    Select-Object Hash, Path | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $root 'snapshot-hashes.json') -Encoding utf8
-
-# Read-only identity, 0020, prepared protocol, database cleanliness and Alembic checks.
-& $guard -GateName E
 $targets = @(
     'tests/test_stage5a_authentication.py::test_login_holds_authoritative_account_lock_until_versioned_token_commit',
     'tests/test_stage5a_recovery.py::test_pending_registration_requires_fresh_password_claim',
@@ -60,21 +46,170 @@ $targets = @(
     'tests/test_stage5a_account_lifecycle.py::test_reactivation_uses_bound_token_fresh_password_and_does_not_revive_memberships',
     'tests/test_stage5a_account_lifecycle.py::test_anonymization_is_irreversible_and_preserves_uuid'
 )
+if ($Scenario -eq 'Organizations') {
+    $targets = @(
+        'tests/test_stage5a_organization_operations.py::test_organization_creation_audit_divisions_and_tenant_binding',
+        'tests/test_stage5a_organization_operations.py::test_organization_creation_requires_verified_email_and_leaves_no_history',
+        'tests/test_stage5a_organization_operations.py::test_division_membership_is_explicit_historical_and_ends_on_archive',
+        'tests/test_stage5a_organization_operations.py::test_role_change_preserves_generation_and_owner_transfer_is_atomic',
+        'tests/test_stage5a_organization_operations.py::test_cross_tenant_team_department_association_is_rejected',
+        'tests/test_stage5a_organization_operations.py::test_invitation_delivery_fails_closed_without_trusted_adapter',
+        'tests/test_stage5a_organization_operations.py::test_invitation_rotation_cancellation_and_expiry_fail_closed',
+        'tests/test_stage5a_organization_operations.py::test_invitation_acceptance_binds_verified_identity_and_is_single_use',
+        'tests/test_stage5a_organization_operations.py::test_pre_registration_invitation_claim_resets_existing_pending_account',
+        'tests/test_stage6_project_tenant.py::test_organization_role_does_not_grant_project_access_and_explicit_member_does',
+        'tests/test_stage6_project_tenant.py::test_linked_project_http_access_tracks_organization_lifecycle',
+        'tests/test_stage6_project_tenant.py::test_indirect_project_resource_identifiers_fail_closed_for_org_admin'
+    )
+}
+
+# Pytest selectors may expand to multiple concrete nodes.
+$httpNodes = @($targets | ForEach-Object {
+    if ($_ -like '*::test_organization_creation_requires_verified_email_and_leaves_no_history') {
+        foreach ($variant in @('legacy_unverified-ForbiddenError','pending_claim-UnauthorizedError','manual_review_required-UnauthorizedError')) {
+            "$_[$variant]"
+        }
+    } else { $_ }
+})
+$browserNode = 'frontend/tests/live_account_smoke.py::test_live_account_smoke'
+$files = @(git ls-files -- backend tests alembic alembic.ini pyproject.toml)
+if ($LASTEXITCODE -ne 0 -or $files.Count -eq 0) { throw 'Cannot enumerate backend sources.' }
+$files += @('frontend/tests/live_account_smoke.py','frontend/tests/live-account-smoke.mjs')
+
+function Assert-SelectionEvidence([string]$log, [string[]]$nodes, [string[]]$selection) {
+    $meta = Get-Content -LiteralPath "$log.runner.json" -Raw | ConvertFrom-Json
+    $expected = $nodes.Count
+    $summary = @(Select-String -LiteralPath $log -Pattern ("^=+\s+$expected passed(?:, [0-9]+ warnings?)? in [0-9.]+s\s+=+\s*$"))
+    $collection = @(Select-String -LiteralPath $log -Pattern ("^collecting \.\.\. collected $expected items?$"))
+    $unexpected = @(Select-String -LiteralPath $log -Pattern '^(?:\S+::\S+ )?(?:FAILED|ERROR|SKIPPED|XFAIL|XPASS)(?:\s|$)')
+    $heartbeat = [IO.Path]::ChangeExtension($log, '.heartbeat.json')
+    $ticks = @(Get-Content -LiteralPath $heartbeat | ForEach-Object { $_ | ConvertFrom-Json })
+    $command = @($meta.command)
+    $separator = [array]::IndexOf($command, '--tb=short')
+    if ($separator -lt 0 -or $separator -ge $command.Count - 1) { throw "Missing pytest selector arguments in $log" }
+    $actualSelection = @($command[($separator + 1)..($command.Count - 1)])
+    if ($summary.Count -ne 1 -or $collection.Count -ne 1 -or $unexpected.Count -ne 0 -or $meta.status -ne 'exited' -or
+        $meta.pytest_exit_code -ne 0 -or $meta.wrapper_exit_code -ne 0 -or
+        $meta.timeout_seconds -ne 300 -or $meta.elapsed_monotonic_seconds -ge 300 -or
+        $meta.job_containment.enabled -ne $true -or $meta.child_termination_status -ne $null -or
+        $ticks.Count -lt 1 -or $ticks.Count -ne $meta.heartbeat_count -or
+        $meta.log -cne $log -or $meta.heartbeat_log -cne $heartbeat -or
+        ($actualSelection -join [char]31) -cne ($selection -join [char]31)) {
+        throw "Evidence is incomplete or unexpected in $log"
+    }
+    $previous = -1
+    foreach ($tick in $ticks) {
+        if ($tick.monotonic_elapsed_seconds -le $previous -or
+            $tick.monotonic_elapsed_seconds -gt $meta.elapsed_monotonic_seconds) {
+            throw "Invalid heartbeat sequence in $log"
+        }
+        $previous = $tick.monotonic_elapsed_seconds
+    }
+    $passed = @(Select-String -LiteralPath $log -Pattern '^(tests/[^ ]+::[^ ]+) PASSED \[\s*\d+%\]\s*$' |
+        ForEach-Object { $_.Matches[0].Groups[1].Value })
+    if ($expected -eq 1 -and $nodes[0] -ceq $browserNode) {
+        $marker = @(Select-String -LiteralPath $log -Pattern '^LIVE BROWSER PASS$')
+        $identity = @(Select-String -LiteralPath $log -Pattern ('^' + [regex]::Escape($browserNode) + '(?:\s|$)') |
+            Where-Object { $_.LineNumber -lt $marker[0].LineNumber })
+        $outcome = @(Select-String -LiteralPath $log -Pattern '^PASSED$')
+        if ($identity.Count -ne 1 -or $marker.Count -ne 1 -or $outcome.Count -ne 1 -or
+            $identity[0].LineNumber -gt $marker[0].LineNumber -or $marker[0].LineNumber -ge $outcome[0].LineNumber) {
+            throw "Missing live browser pass evidence in $log"
+        }
+    } elseif ($passed.Count -ne $nodes.Count -or
+        (($passed | Sort-Object) -join [char]31) -cne (($nodes | Sort-Object) -join [char]31)) {
+        throw "Executed test identities differ from the selected inventory in $log"
+    }
+}
+
+if ($ResumeHttpEvidence) {
+    if ($Scenario -ne 'Organizations' -or -not $ResumeManifestSha256) {
+        throw 'Organization resume requires an explicit retained snapshot manifest SHA-256.'
+    }
+    $retained = (Resolve-Path -LiteralPath $ResumeHttpEvidence).Path
+    $oldSnapshot = Join-Path $retained 'snapshot'
+    $oldPrefix = $oldSnapshot + [IO.Path]::DirectorySeparatorChar
+    if ($oldPrefix.StartsWith($repo + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
+        throw 'Retained evidence must be outside the repository.'
+    }
+    $oldManifest = Join-Path $retained 'snapshot-hashes.json'
+    if ((Get-FileHash -LiteralPath $oldManifest).Hash -ne $ResumeManifestSha256) { throw 'Retained snapshot manifest changed.' }
+    $oldLog = Join-Path $retained 'account-http.log'
+    Assert-SelectionEvidence $oldLog $httpNodes $targets
+    $entries = Get-Content -LiteralPath $oldManifest -Raw | ConvertFrom-Json
+    $assetFiles = @(Get-ChildItem -LiteralPath (Join-Path $repo 'frontend/dist') -Recurse -File -Force |
+        ForEach-Object { $_.FullName.Substring($repo.Length + 1).Replace('\','/') })
+    $expectedFiles = @($files) + $assetFiles
+    $seen = @{}
+    $browserDriver = 'frontend/tests/live-account-smoke.mjs'
+    foreach ($entry in $entries) {
+        if (-not $entry.Path.StartsWith($oldPrefix, [StringComparison]::OrdinalIgnoreCase)) {
+            throw 'Manifest includes a path outside the retained snapshot.'
+        }
+        $relative = $entry.Path.Substring($oldPrefix.Length).Replace('\','/')
+        if ($relative -cnotin $expectedFiles -or $seen.ContainsKey($relative)) { throw "Unexpected snapshot path: $relative" }
+        $expectedHash = $entry.Hash
+        if ($relative -ceq $browserDriver -and $ResumeBrowserDriverSha256) {
+            $expectedHash = $ResumeBrowserDriverSha256.ToUpperInvariant()
+        }
+        $seen[$relative] = $expectedHash
+        if ((Get-FileHash -LiteralPath $entry.Path).Hash -cne $entry.Hash -or
+            (Get-FileHash -LiteralPath (Join-Path $repo $relative)).Hash -cne $expectedHash) {
+            throw "Retained or current fingerprint mismatch: $relative"
+        }
+    }
+    if ($seen.Count -ne $expectedFiles.Count) { throw 'Retained snapshot manifest is incomplete.' }
+    New-Item -ItemType Directory -Path $snapshot | Out-Null
+    foreach ($relative in $seen.Keys) {
+        $destination = Join-Path $snapshot $relative
+        [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($destination))
+        $source = if ($relative -ceq $browserDriver -and $ResumeBrowserDriverSha256) { $repo } else { $oldSnapshot }
+        [IO.File]::Copy((Join-Path $source $relative), $destination, $false)
+        if ((Get-FileHash -LiteralPath $destination).Hash -cne $seen[$relative]) { throw 'Copied snapshot changed.' }
+    }
+    [ordered]@{
+        log = $oldLog
+        verifiedNodes = $httpNodes
+        replacementBrowserDriverSha256 = $ResumeBrowserDriverSha256
+        evidenceHashes = @(Get-FileHash -LiteralPath @($oldLog, "$oldLog.runner.json", (Join-Path $retained 'account-http.heartbeat.json'), $oldManifest))
+    } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $root 'retained-http.json') -Encoding utf8
+    Write-Host "Retained HTTP selection verified: $($httpNodes.Count) passed."
+} else {
+    if ($ResumeManifestSha256 -or $ResumeBrowserDriverSha256) { throw 'Specify the retained HTTP evidence directory with resume hashes.' }
+    New-Item -ItemType Directory -Path $snapshot | Out-Null
+    Push-Location (Join-Path $repo 'frontend')
+    try {
+        npm.cmd run build
+        if ($LASTEXITCODE) { throw 'Frontend build failed.' }
+    } finally { Pop-Location }
+    foreach ($file in $files) {
+        $destination = Join-Path $snapshot $file
+        [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($destination))
+        [IO.File]::Copy((Join-Path $repo $file), $destination, $false)
+    }
+    Copy-Item -LiteralPath (Join-Path $repo 'frontend/dist') -Destination (Join-Path $snapshot 'frontend/dist') -Recurse
+}
+Get-ChildItem -LiteralPath $snapshot -File -Recurse | Get-FileHash |
+    Select-Object Hash, Path | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $root 'snapshot-hashes.json') -Encoding utf8
+
+# Read-only identity, 0020, prepared protocol, database cleanliness and Alembic checks.
+& $guard -GateName E
 $environment = @{}
-$keys = @('DATABASE_URL','APP_ENVIRONMENT','PYTHONPATH','PYTEST_ADDOPTS','PYTEST_PLUGINS','JWT_SECRET',
+$keys = @('BT_LIVE_SCENARIO','DATABASE_URL','APP_ENVIRONMENT','PYTHONPATH','PYTEST_ADDOPTS','PYTEST_PLUGINS','JWT_SECRET',
     'EVIDENCE_SCANNER_MODE','EVIDENCE_STORAGE_ROOT','PYTHONDONTWRITEBYTECODE','ACCOUNT_IDENTITY_HMAC_KEY',
     'ACCOUNT_OUTBOX_AEAD_KEY','ACCOUNT_RATE_LIMIT_HMAC_KEY','ACCOUNT_IDENTITY_HMAC_KEY_VERSION',
     'ACCOUNT_OUTBOX_AEAD_KEY_VERSION','ACCOUNT_RATE_LIMIT_HMAC_KEY_VERSION')
 foreach ($key in $keys) {
     $environment[$key] = [Environment]::GetEnvironmentVariable($key, 'Process')
 }
-function Invoke-AccountSelection([string]$name, [string[]]$selection) {
+function Invoke-AccountSelection([string]$name, [string[]]$selection, [string[]]$nodes) {
     $log = Join-Path $root "$name.log"
     $heartbeat = Join-Path $root "$name.heartbeat.json"
     $base = Join-Path $root "$name-temp"
     $options = @('--timeout','300','--log',$log,'--heartbeat',$heartbeat,'--repo-root',$snapshot,'--')
     & $python -B -u $runner @options $python -B -u -m pytest -p no:cacheprovider --basetemp $base -v -x --tb=short @selection
     if ($LASTEXITCODE) { throw "$name failed. Preserve evidence at $root." }
+    Assert-SelectionEvidence $log $nodes $selection
 }
 $primary = $null
 $postflight = $null
@@ -86,19 +221,22 @@ try {
     $env:EVIDENCE_SCANNER_MODE = 'disabled'
     $env:EVIDENCE_STORAGE_ROOT = Join-Path $root 'storage'
     $env:PYTHONDONTWRITEBYTECODE = '1'
-    Invoke-AccountSelection 'account-http' $targets
-    Push-Location -LiteralPath $repo
-    try { & $guard -GateName E } finally { Pop-Location }
+    if (-not $ResumeHttpEvidence) {
+        Invoke-AccountSelection 'account-http' $targets $httpNodes
+        Push-Location -LiteralPath $repo
+        try { & $guard -GateName E } finally { Pop-Location }
+    }
     $env:PYTHONPATH = $snapshot + [IO.Path]::PathSeparator + (Join-Path $snapshot 'tests')
-    Invoke-AccountSelection 'account-browser' @('-s','-p','conftest','frontend/tests/live_account_smoke.py')
+    $env:BT_LIVE_SCENARIO = $Scenario.ToLowerInvariant()
+    Invoke-AccountSelection 'account-browser' @('-s','-p','conftest','frontend/tests/live_account_smoke.py') @($browserNode)
 } catch { $primary = $_ }
 finally {
     Pop-Location
     foreach ($key in $keys) { [Environment]::SetEnvironmentVariable($key, $environment[$key], 'Process') }
     try { & $guard -GateName E } catch { $postflight = $_ }
 }
-Write-Host "Phase 6.2 evidence: $root"
+Write-Host "Workspace verification evidence: $root"
 if ($postflight) { Write-Warning $postflight.Exception.Message }
 if ($primary) { throw $primary }
 if ($postflight) { throw $postflight }
-Write-Host 'Phase 6.2 guarded verification passed.'
+Write-Host 'Guarded verification passed.'

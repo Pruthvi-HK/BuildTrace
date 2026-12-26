@@ -1,0 +1,50 @@
+﻿.org-workspace { max-width: 76rem; min-width: 0; }
+.org-heading { display: grid; gap: .7rem; margin-block: 0 1.4rem; }
+.org-heading h1 { overflow-wrap: anywhere; }
+.org-meta { display: flex; flex-wrap: wrap; gap: .35rem 1.25rem; color: var(--muted); }
+.org-meta strong { color: var(--text); }
+.org-sections {
+  display: flex; flex-wrap: wrap; gap: .15rem .4rem; border-block-end: 1px solid var(--line);
+  margin-block-end: 1.25rem;
+}
+.org-sections a { display: flex; align-items: center; min-height: 2.75rem; padding-inline: .65rem; text-decoration: none; }
+.org-sections a:hover { background: var(--hover); }
+.org-sections [aria-current] { box-shadow: inset 0 -3px var(--brand-mark); font-weight: 650; }
+.org-section {
+  display: grid; gap: 1rem; align-content: start; padding: clamp(.95rem, 2vw, 1.5rem);
+  min-width: 0; background: var(--surface); border-block: 1px solid var(--line);
+}
+.org-section > p { max-width: 64ch; }
+.org-section-heading, .org-filter, .org-links { display: flex; align-items: center; flex-wrap: wrap; gap: .75rem 1rem; }
+.org-section-heading { justify-content: space-between; }
+ul.org-links { list-style: none; padding: 0; }
+.org-register { width: 100%; overflow-x: auto; }
+.org-register table { width: 100%; border-collapse: collapse; text-align: start; }
+.org-register tr { border-block-end: 1px solid var(--line); }
+.org-register th, .org-register td { text-align: start; padding: .7rem; overflow-wrap: anywhere; }
+.org-register thead { color: var(--muted); font-size: .85rem; background: var(--canvas); }
+.org-register tbody th { font-weight: 620; max-width: 30ch; }
+.org-register td { font-size: .9rem; }
+.org-filter .field { flex: 1 1 12rem; max-width: 24rem; }
+.org-search { max-width: 26rem; }
+.org-workspace select, .dialog .field select { min-height: 2.75rem; background: var(--surface); border: 1px solid var(--line-control); border-radius: var(--radius); padding: .45rem; }
+.org-actions summary { min-height: 2.75rem; padding-block: .55rem; color: var(--accent-text); }
+.org-actions button { display: flex; text-align: start; }
+.org-notice { border-inline-start: 2px solid var(--trace); padding-inline-start: .75rem; margin-block: .75rem; }
+.org-associations { display: grid; gap: .65rem; border-inline-start: 2px solid var(--trace); padding-inline: .8rem; justify-items: start; min-width: 0; }
+.org-associations ul { margin: 0; padding-inline-start: 1rem; width: 100%; }
+.org-associations li { overflow-wrap: anywhere; }
+.org-form { max-width: 34rem; }
+.org-discard { padding-block: .5rem; }
+.org-cell-label { display: none; }
+.org-subject { overflow-wrap: anywhere; font-weight: 650; }
+@media (max-width: 620px) {
+  .org-meta { gap: .35rem .75rem; }
+  .org-register { overflow: visible; }
+  .org-register table, .org-register tbody { display: block; }
+  .org-register thead { position: absolute; clip-path: inset(50%); inline-size: 1px; block-size: 1px; overflow: hidden; }
+  .org-register tbody tr { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); padding: .65rem 0; }
+  .org-register tbody th { grid-column: 1 / -1; max-width: none; }
+  .org-register th, .org-register td { padding: .4rem; }
+  .org-cell-label { display: block; color: var(--muted); font-size: .8rem; }
+}
