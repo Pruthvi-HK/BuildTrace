@@ -1,6 +1,6 @@
 ﻿# Run from the repository root with the approved test database URL already set.
 param(
-    [ValidateSet('Account','Organizations','Projects','Work','Collaboration')][string]$Scenario = 'Account',
+    [ValidateSet('Account','Organizations','Projects','Work','Collaboration','Evidence')][string]$Scenario = 'Account',
     [string]$ResumeHttpEvidence,
     [ValidatePattern('^[0-9A-Fa-f]{64}$')][string]$ResumeManifestSha256,
     [ValidatePattern('^[0-9A-Fa-f]{64}$')][string]$ResumeBrowserDriverSha256
@@ -107,6 +107,21 @@ if ($Scenario -eq 'Collaboration') {
     )
 }
 
+if ($Scenario -eq 'Evidence') {
+    $targets = @(
+        'tests/test_stage4_api.py::test_submission_download_and_task_status_are_unchanged',
+        'tests/test_stage4_api.py::test_invalid_multipart_and_filename_header_injection_are_safe',
+        'tests/test_stage4_api.py::test_production_attachment_without_operational_scanner_fails_closed',
+        'tests/test_stage5_review_api.py::test_create_review_http_contract_and_evidence_projection[approved-None]',
+        'tests/test_stage5_review_api.py::test_review_queue_filters_paginates_and_hides_cross_project_task',
+        'tests/test_stage5_review_concurrency.py::test_concurrent_http_reviews_create_exactly_one_final_review',
+        'tests/test_stage5_end_to_end.py::test_end_to_end_submission_review_resubmission_and_archive',
+        'tests/test_stage5b_collaboration.py::test_stage5b_collaborator_does_not_inherit_evidence_or_assignment',
+        'tests/test_stage6_project_tenant.py::test_indirect_project_resource_identifiers_fail_closed_for_org_admin',
+        'tests/test_stage5_review_api.py::test_archived_projects_allow_history_and_queue_reads_but_not_reviews'
+    )
+}
+
 # Pytest selectors may expand to multiple concrete nodes.
 $httpNodes = @($targets | ForEach-Object {
     if ($_ -like '*::test_organization_creation_requires_verified_email_and_leaves_no_history') {
@@ -119,7 +134,7 @@ $browserNode = 'frontend/tests/live_account_smoke.py::test_live_account_smoke'
 $files = @(git ls-files -- backend tests alembic alembic.ini pyproject.toml)
 if ($LASTEXITCODE -ne 0 -or $files.Count -eq 0) { throw 'Cannot enumerate backend sources.' }
 $files += @('frontend/tests/live_account_smoke.py','frontend/tests/live-account-smoke.mjs')
-if ($Scenario -in @('Projects','Work','Collaboration')) {
+if ($Scenario -in @('Projects','Work','Collaboration','Evidence')) {
     $frontendFiles = @(git ls-files --cached --others --exclude-standard -- frontend/src frontend/index.html frontend/package.json frontend/package-lock.json frontend/vite.config.ts frontend/tsconfig.json frontend/tsconfig.app.json frontend/tsconfig.node.json)
     if ($LASTEXITCODE -ne 0 -or $frontendFiles.Count -eq 0) { throw 'Cannot enumerate frontend sources.' }
     $files += $frontendFiles
@@ -172,7 +187,7 @@ function Assert-SelectionEvidence([string]$log, [string[]]$nodes, [string[]]$sel
 }
 
 if ($ResumeHttpEvidence) {
-    if ($Scenario -notin @('Organizations', 'Projects', 'Work', 'Collaboration') -or -not $ResumeManifestSha256) {
+    if ($Scenario -notin @('Organizations', 'Projects', 'Work', 'Collaboration', 'Evidence') -or -not $ResumeManifestSha256) {
         throw 'Resume requires a supported scenario and an explicit retained snapshot manifest SHA-256.'
     }
     $retained = (Resolve-Path -LiteralPath $ResumeHttpEvidence).Path
@@ -279,7 +294,7 @@ try {
     $env:PYTHONPATH = $snapshot + [IO.Path]::PathSeparator + (Join-Path $snapshot 'tests')
     $env:BT_LIVE_SCENARIO = $Scenario.ToLowerInvariant()
     Invoke-AccountSelection 'account-browser' @('-s','-p','conftest','frontend/tests/live_account_smoke.py') @($browserNode)
-    if ($Scenario -in @('Projects','Work','Collaboration')) {
+    if ($Scenario -in @('Projects','Work','Collaboration','Evidence')) {
         foreach ($entry in $snapshotHashes) {
             $relative = $entry.Path.Substring($snapshot.Length + 1)
             if ((Get-FileHash -LiteralPath $entry.Path).Hash -cne $entry.Hash -or

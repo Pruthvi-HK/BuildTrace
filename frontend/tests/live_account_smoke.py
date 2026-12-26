@@ -1,4 +1,4 @@
-﻿"""Opt-in, guarded browser smoke. The owner runner loads the existing conftest."""
+"""Opt-in, guarded browser smoke. The owner runner loads the existing conftest."""
 
 import os
 import secrets
@@ -8,9 +8,45 @@ import threading
 import time
 from datetime import UTC, datetime
 from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import pytest
 
 
-def test_live_account_smoke(session, tmp_path):
+@pytest.fixture
+def evidence_browser_files(session, tmp_path, monkeypatch):
+    if os.environ.get("BT_LIVE_SCENARIO") != "evidence":
+        yield {}
+        return
+
+    from backend.app import routes
+    from backend.app.evidence_storage_admin import get_database_storage_identity
+    from backend.app.main import app
+    from backend.app.storage import DevelopmentUnscannedScanner, PrivateEvidenceStorage
+
+    assert os.environ.get("APP_ENVIRONMENT") == "test"
+    assert os.environ.get("DATABASE_URL") == os.environ["BUILDTRACE_TEST_DATABASE_URL"]
+    identity = get_database_storage_identity(session)
+    with TemporaryDirectory(prefix="evidence-smoke-", dir=tmp_path) as directory:
+        root = Path(directory)
+        storage = root / "storage"
+        PrivateEvidenceStorage.initialize_root(storage, identity)
+        settings = routes.get_settings().model_copy(update={"evidence_storage_root": storage})
+        monkeypatch.setattr(routes, "get_settings", lambda: settings)
+        monkeypatch.setattr(
+            app.state, "evidence_scanner", DevelopmentUnscannedScanner(), raising=False
+        )
+        proof = root / "field-notes.txt"
+        contents = "Synthetic BuildTrace field notes.\n"
+        proof.write_bytes(contents.encode())
+        downloads = root / "downloads"
+        downloads.mkdir()
+        yield {"attachment": str(proof), "contents": contents, "downloads": str(downloads)}
+        assert not any((storage / ".staging").iterdir()), "Staged upload residue remains"
+    assert not root.exists(), "Isolated browser storage was not removed"
+
+
+def test_live_account_smoke(session, tmp_path, evidence_browser_files):
     import uvicorn
     from fastapi.responses import FileResponse
     from fastapi.staticfiles import StaticFiles
@@ -35,16 +71,18 @@ def test_live_account_smoke(session, tmp_path):
     )
     scenario = os.environ.get("BT_LIVE_SCENARIO", "account")
     member = None
-    if scenario in {"projects", "collaboration"}:
+    member_password = secrets.token_urlsafe(24)
+    if scenario in {"projects", "collaboration", "evidence"}:
         member = User(
             email=f"phase64-{secrets.token_hex(8)}@example.com",
-            password_hash=hash_password(secrets.token_urlsafe(24)),
+            password_hash=hash_password(member_password),
             email_verification_state=EmailVerificationState.VERIFIED,
             email_verified_at=datetime.now(UTC),
         )
         session.add(member)
         session.flush()
     member_id = str(member.id) if member else None
+    member_email = member.email if member else None
     session.commit()
     session.close()
     app.mount("/assets", StaticFiles(directory=assets / "assets"), name="smoke-assets")
@@ -87,6 +125,9 @@ def test_live_account_smoke(session, tmp_path):
                         replacement=replacement,
                         scenario=scenario,
                         member=member_id,
+                        reviewer_email=member_email if scenario == "evidence" else None,
+                        reviewer_password=member_password if scenario == "evidence" else None,
+                        **evidence_browser_files,
                     )
                 ),
                 text=True,

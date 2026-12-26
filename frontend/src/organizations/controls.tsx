@@ -19,7 +19,9 @@ export function ReadError({ error, retry }: { error: unknown; retry: () => void 
     action={<Button onClick={retry}>Reload</Button>} />
 }
 
-export function OperationDialog({ operation, close }: { operation: Operation; close: () => void }) {
+export function OperationDialog({ operation, close, formatError = workspaceMessage }: {
+  operation: Operation; close: () => void; formatError?: (error: unknown) => string
+}) {
   const [edited, setEdited] = useState(false)
   const [discard, setDiscard] = useState(false)
   const [pending, setPending] = useState(false)
@@ -43,7 +45,7 @@ export function OperationDialog({ operation, close }: { operation: Operation; cl
         try { await operation.run(data, signal) }
         finally { if (!signal.aborted) setPending(false) }
       }} dangerous={operation.dangerous}
-        formatError={workspaceMessage} onEdit={() => setEdited(true)} />
+        formatError={formatError} onEdit={() => setEdited(true)} />
       <Button variant="quiet" onClick={requestClose} disabled={pending}>Cancel</Button>
     </div>
     {discard && <div className="org-discard" role="group" aria-label="Discard changes">

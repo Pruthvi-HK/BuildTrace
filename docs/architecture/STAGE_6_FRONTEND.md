@@ -237,3 +237,41 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\frontend\tests\verify-
 ```
 
 The first guarded Collaboration run passed all eight exact backend cases and one live Chromium smoke with zero failures, errors or skips. This was the second consecutive first-attempt guarded success. All 143 source and asset fingerprints matched. The HTTP and browser wrappers completed in 18.329 and 14.054 seconds with successful pytest and wrapper exits under Windows Job Object containment. All three Gate E checks passed at `0020_task_collaboration` with no schema drift and the security protocol prepared. No dependencies were added. The production assets measured 101.37 kB JavaScript and 5.46 kB CSS gzip. Desktop and mobile browser rehearsal, delayed responses, authoritative outcome checks and evidence-preserving resume remain mandatory. Broader cross-browser, keyboard and assistive-technology verification remain outstanding.
+
+## Phase 6.7 evidence design
+
+    Task detail
+      Evidence [Submit evidence] [Recent submissions]
+      Collaboration                                  Task history
+
+    Review queue [Oldest pending submissions]
+      Submission detail [Task | Submitter | Time]
+      Explanation and attachments
+      Recorded review or explicit decision controls
+
+Keep Ink Navy #192A3C and Sheet #FFFFFF for readable records, Drawing Paper #F1F5F8 for separation, Blueprint #214B72 for links and actions, Slate #526476 for context and Oxide #9B482F for recorded history. Retain Bahnschrift headings and the system body stack. A file manager would give uploads more prominence than the decision record. A side-by-side review dashboard would duplicate task context and compress attachment names on phones. Use a task-local chronological register and an independently addressable inspection page with the task link, immutable submission, file list, and attributed review in reading order.
+
+### Phase 6.7 evidence contracts
+
+| Workflow | Endpoint under /api/v1/projects/{project} | Authorization and record semantics |
+| --- | --- | --- |
+| Task submissions | GET /tasks/{task}/submissions | Newest first with server limit and offset. Leaders and mentors can read eligible project records. Students can read their own history, including after reassignment while their project membership remains eligible. |
+| Submit or resubmit | POST /tasks/{task}/submissions | The current accountable assignee must be an eligible Leader or Student. A multipart request contains exactly one trimmed explanation of 1 to 5,000 characters and repeated optional files. Each success creates a separate immutable submission ID. |
+| Evidence inspection | GET /submissions/{submission} | The backend authorizes each submission independently. The optional task title is resolved through the task's own permission boundary. |
+| Download | GET /submissions/{submission}/files/{file}/download | Current session authorizes the exact submission and attachment. The client checks attachment disposition and stored byte length before creating a temporary download URL, then revokes it. |
+| Review queue | GET /review-queue | Leaders and mentors read oldest pending submissions first. Task filtering uses the task_id parameter. The queue and task register use server paging. |
+| Review and history | POST and GET /submissions/{submission}/reviews | An eligible Leader or Mentor other than the submitter may record one final decision. Changes requested and rejected require feedback. Approval may include feedback. Feedback is capped at 5,000 characters. History uses the recorded reviewer, time and feedback. |
+
+Academic and corporate labels retain their existing roles. Explicit project membership, current lifecycle and tenant authorization are required. Collaboration and watch grants do not confer submission, download or review privileges. Archived projects retain authorized reads and have read-only controls. Reviewer conflicts refresh the recorded evidence while keeping the attempted draft available. Task status does not change when evidence is uploaded or reviewed.
+
+The default picker supports PDF, PNG, JPEG and TXT with five files, 10 MiB per file and 30 MiB combined. Backend deployment settings and content validation are authoritative. The upload progress message is indeterminate. A cancelled or ambiguous request reconciles against the latest submissions before the user can continue the draft. Stored scan metadata is either clean or not scanned. A scanner rejection or unavailable service is surfaced as a request failure. A clean scanner result does not constitute a general safety guarantee. File downloads use a temporary octet-stream object URL and no inline preview. Explanation, filenames and feedback render as plain text.
+
+The API has no external-link field, version counter, version relationship or all-project evidence inventory. Task history shows each submission by recorded ID and time. The inspection pane preserves the task link, explanation, attachments and decision in mobile reading order. The first mobile render showed a native file picker reporting an empty selection alongside a populated draft list. The final picker has one explicit add action and the selected-file list is the source of draft feedback.
+
+The guarded scenario selects ten exact backend nodes and one Chromium smoke. It checks a synthetic attachment byte-for-byte after authenticated download, then verifies rejection, required feedback, a distinct resubmission ID, approval and preservation of both recorded decisions. The smoke uses isolated test storage and the existing test-only unscanned scanner. Production scanner fail-closed behavior has its own targeted backend case. The Windows Job Object runner, heartbeat checks, source and asset snapshot, resume pins and three Gate E checks remain in use.
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\frontend\tests\verify-phase62.ps1 -Scenario Evidence
+```
+
+The first guarded Evidence run passed all ten exact targeted cases and one live Chromium test with zero failures, errors or skips. This was the third consecutive first-attempt guarded success. All 146 source and asset fingerprints matched. The fingerprinted browser scenario checked uploaded and downloaded bytes, required feedback, rejection, distinct resubmission identity, approval, both retained decisions and archived read-only access. Fixture teardown verified empty staging and removal of the private test directory, and a separate read-only directory inspection confirmed no attachment or storage residue. Initial, intermediate and final Gate E passed at `0020_task_collaboration` with no schema drift and the protocol prepared. The test-only unscanned adapter exercised the upload and download workflow. The dedicated production fail-closed case passed, while operational scanner readiness remains outstanding. No dependencies were added. Broader cross-browser, keyboard and assistive-technology coverage remain outstanding.

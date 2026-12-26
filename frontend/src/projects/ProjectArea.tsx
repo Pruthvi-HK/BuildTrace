@@ -16,9 +16,11 @@ import { projectListPath, projectPath, projectSections } from './routes'
 import type { ProjectRoute, ProjectSection } from './routes'
 import './projects.css'
 import { WorkArea } from '../work/WorkArea'
+import { ReviewQueue, SubmissionDetail } from '../evidence/EvidenceArea'
 
 type Link = (path: ProjectRoute, label: string, current?: boolean) => ReactNode
-const sections: Record<ProjectSection, string> = { overview: 'Overview', milestones: 'Milestones', tasks: 'Tasks', templates: 'Task templates', members: 'Members', history: 'Membership history', settings: 'Settings' }
+const sections: Record<ProjectSection, string> = { overview: 'Overview', milestones: 'Milestones', tasks: 'Tasks', templates: 'Task templates',
+  'review-queue': 'Review queue', submissions: 'Evidence', members: 'Members', history: 'Membership history', settings: 'Settings' }
 const descriptionField: Field = { name: 'description', label: 'Description (optional)', type: 'textarea', max: 5000 }
 const roleField = (project: Project, initial?: MemberRole): Field => ({
   name: 'role', label: 'Project role', type: 'select', initial,
@@ -260,7 +262,8 @@ function ProjectDetail({ api, accountId, id, section, resource, link, navigate }
       <div className="org-meta"><span className="capitalize">{project.type}</span>
         <span>{roleLabel(project.type, self.role)}</span><strong>{project.archivedAt ? 'Archived' : 'Active'}</strong></div>
     </header>
-    <nav className="org-sections" aria-label="Project sections">{projectSections.filter((page) => page !== 'templates' || self.role === 'leader').map((page) =>
+    <nav className="org-sections" aria-label="Project sections">{projectSections.filter((page) => page !== 'submissions' &&
+      (page !== 'templates' || self.role === 'leader') && (page !== 'review-queue' || self.role !== 'student')).map((page) =>
       <span key={page}>{link(projectPath(project.id, page), sections[page], section === page)}</span>)}</nav>
     {notice && <p className="org-notice" role="status">{notice}</p>}
     {(project.archivedAt || organization?.state === 'archived') && <p className="org-notice">Archived records are read-only.</p>}
@@ -277,8 +280,14 @@ function ProjectDetail({ api, accountId, id, section, resource, link, navigate }
     {section === 'members' && <ProjectMembers project={project} api={api} writable={writable} leader={leader} members={members} open={open} />}
     {section === 'history' && <MembershipTrail api={api} project={project} members={members} revision={revision} />}
     {(section === 'tasks' || section === 'milestones' || section === 'templates') && <WorkArea
-      api={api.work} collaboration={api.collaboration} project={project} members={members} self={self} writable={!project.archivedAt && (!organization || organization.state === 'active')}
+      api={api.work} collaboration={api.collaboration} evidence={api.evidence} project={project} members={members} self={self} writable={!project.archivedAt && (!organization || organization.state === 'active')}
       section={section} resource={resource} link={link} navigate={navigate} />}
+    {section === 'review-queue' && (self.role === 'student' ? <p>Review queue unavailable for your project role.</p> :
+      <ReviewQueue ctx={{ api: api.evidence, projectId: project.id, self, members, link, navigate,
+        writable: !project.archivedAt && (!organization || organization.state === 'active') }} taskId={resource} />)}
+    {section === 'submissions' && resource && <SubmissionDetail submissionId={resource}
+      ctx={{ api: api.evidence, taskApi: api.work.task, projectId: project.id, self, members, link, navigate,
+        writable: !project.archivedAt && (!organization || organization.state === 'active') }} />}
     {section === 'settings' && <section className="org-section">
       <h2>Project settings</h2>
       <p>Ownership and project type are set at creation.</p>

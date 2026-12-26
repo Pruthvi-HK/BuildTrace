@@ -2,6 +2,8 @@
 import type { ReactNode } from 'react'
 import { CollaborationPanel, TemplateRegister } from '../collaboration/CollaborationArea'
 import type { collaborationApi } from '../collaboration/api'
+import { TaskEvidence } from '../evidence/EvidenceArea'
+import type { evidenceApi } from '../evidence/api'
 import type { Field } from '../account/AccountForm'
 import { ApiError } from '../api/client'
 import { roleLabel } from '../api/contracts'
@@ -18,6 +20,7 @@ import type { Milestone, Task, TaskInput, TaskQuery, workApi } from './api'
 import './work.css'
 
 type Context = {
+  evidence: ReturnType<typeof evidenceApi>;
   collaboration: ReturnType<typeof collaborationApi>;
   api: ReturnType<typeof workApi>; project: Project; members: ProjectMember[]; self: ProjectMember; writable: boolean;
   link: (path: ProjectRoute, label: string) => ReactNode; navigate: (path: ProjectRoute) => void
@@ -282,6 +285,7 @@ function TaskDetail({ view, resource, groups, relatedReady }: { view: View; reso
         </dl>
       </details>
     </section>}
+    {(task || scopedCollaboration) && <TaskEvidence ctx={{ ...view, api: view.evidence, projectId: project.id }} taskId={resource} assignee={task?.assignee} />}
     <CollaborationPanel view={view} taskId={resource} task={task} groups={groups} fallback={scopedCollaboration} />
     {task && <Activity view={view} task={task} />}
   </>

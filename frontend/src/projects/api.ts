@@ -1,5 +1,6 @@
 import { workApi } from '../work/api.ts'
 import { collaborationApi } from '../collaboration/api.ts'
+import { evidenceApi } from '../evidence/api.ts'
 import type { ApiClient } from '../api/client.ts'
 import { decodeProject } from '../api/contracts.ts'
 import type { Project, ProjectRole, ProjectType } from '../api/contracts.ts'
@@ -54,6 +55,7 @@ export function projectApi(client: ApiClient) {
   return {
     work: workApi(client),
     collaboration: collaborationApi(client),
+    evidence: evidenceApi(client),
     list: (signal: AbortSignal) => client.get(root, (value) => list(value, (row) => project(row)), signal),
     organization: (orgId: string, signal: AbortSignal) => client.get(`/api/v1/organizations/${id(orgId)}`, (value) => {
       const row = record(value)

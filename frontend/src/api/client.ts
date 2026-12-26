@@ -62,8 +62,9 @@ export function createApiClient(options: {
   }
 
   async function send<T>(path: ApiPath, decode: Decoder<T>, optionsForRequest: {
-    method?: 'POST' | 'PATCH' | 'PUT' | 'DELETE'; body?: URLSearchParams | Record<string, unknown>
+    method?: 'POST' | 'PATCH' | 'PUT' | 'DELETE'; body?: FormData | URLSearchParams | Record<string, unknown>
     signal?: AbortSignal; public?: boolean; expectedStatus?: number
+    download?: (response: Response, signal: AbortSignal) => Promise<unknown>
   } = {}): Promise<T> {
     const { method, body, signal, public: isPublic } = optionsForRequest
     const url = new URL(path, 'https://buildtrace.invalid')
@@ -72,13 +73,14 @@ export function createApiClient(options: {
     }
     const activeSession = session
     const requestSignal = signal ? AbortSignal.any([activeSession.signal, signal]) : activeSession.signal
-    const headers = new Headers({ Accept: 'application/json' })
+    const headers = new Headers({ Accept: optionsForRequest.download ? '*/*' : 'application/json' })
     if (token && !isPublic) headers.set('Authorization', `Bearer ${token}`)
-    if (body && !(body instanceof URLSearchParams)) headers.set('Content-Type', 'application/json')
+    const encoded = body instanceof URLSearchParams || body instanceof FormData
+    if (body && !encoded) headers.set('Content-Type', 'application/json')
     let response: Response
     try {
       response = await request(url.pathname + url.search, {
-        method, body: body instanceof URLSearchParams ? body : body && JSON.stringify(body),
+        method, body: encoded ? body : body && JSON.stringify(body),
         headers, signal: requestSignal, redirect: 'error', cache: 'no-store', credentials: 'omit',
       })
     } catch {
@@ -102,7 +104,8 @@ export function createApiClient(options: {
       throw new ApiError('invalid-response', response.status)
     }
     try {
-      const payload: unknown = response.status === 204 ? undefined : await response.json()
+      const payload: unknown = optionsForRequest.download ? await optionsForRequest.download(response, requestSignal) :
+        response.status === 204 ? undefined : await response.json()
       requestSignal.throwIfAborted()
       return decode(payload)
     } catch {
@@ -141,6 +144,9 @@ async function safeErrorCode(response: Response): Promise<string | undefined> {
         'Dependency already exists': 'task_dependency_duplicate',
         'Subtasks cannot have subtasks': 'task_subtask_depth',
         'Task start date cannot follow due date': 'task_schedule_range',
+        'Evidence submission has already been reviewed': 'evidence_review_conflict',
+        'Evidence submission is unavailable': 'evidence_upload_unavailable',
+        'Evidence file is unavailable': 'evidence_file_unavailable',
       }
       return Object.hasOwn(recognized, detail) ? recognized[detail] : undefined
     }

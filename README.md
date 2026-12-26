@@ -451,3 +451,7 @@ Open Milestones or Tasks within an authorized project. The task register and boa
 ### Advanced task collaboration
 
 Open Task collaboration inside a task for schedules, checklists, subtasks, prerequisites, collaborators, watching and discussion. Project leaders can open Task templates to preview and apply project blueprints. See the [collaboration contracts](docs/architecture/STAGE_6_FRONTEND.md#phase-66-collaboration-contracts) for scope, permissions and guarded verification.
+
+### Evidence and reviews
+
+Open Evidence inside a task to see authorized submissions or submit work as its current eligible assignee. Project leaders and mentors can open the Review queue to inspect pending submissions and record decisions for work submitted by another account. See the [evidence contracts](docs/architecture/STAGE_6_FRONTEND.md#phase-67-evidence-contracts) for upload limits, authorization and guarded verification.
