@@ -33,6 +33,18 @@ def test_live_account_smoke(session, tmp_path):
             email_verified_at=datetime.now(UTC),
         )
     )
+    scenario = os.environ.get("BT_LIVE_SCENARIO", "account")
+    member = None
+    if scenario == "projects":
+        member = User(
+            email=f"phase64-{secrets.token_hex(8)}@example.com",
+            password_hash=hash_password(secrets.token_urlsafe(24)),
+            email_verification_state=EmailVerificationState.VERIFIED,
+            email_verified_at=datetime.now(UTC),
+        )
+        session.add(member)
+        session.flush()
+    member_id = str(member.id) if member else None
     session.commit()
     session.close()
     app.mount("/assets", StaticFiles(directory=assets / "assets"), name="smoke-assets")
@@ -73,7 +85,8 @@ def test_live_account_smoke(session, tmp_path):
                         email=email,
                         password=password,
                         replacement=replacement,
-                        scenario=os.environ.get('BT_LIVE_SCENARIO', 'account'),
+                        scenario=scenario,
+                        member=member_id,
                     )
                 ),
                 text=True,

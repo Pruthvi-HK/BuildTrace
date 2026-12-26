@@ -1,6 +1,6 @@
 ﻿# Run from the repository root with the approved test database URL already set.
 param(
-    [ValidateSet('Account','Organizations')][string]$Scenario = 'Account',
+    [ValidateSet('Account','Organizations','Projects')][string]$Scenario = 'Account',
     [string]$ResumeHttpEvidence,
     [ValidatePattern('^[0-9A-Fa-f]{64}$')][string]$ResumeManifestSha256,
     [ValidatePattern('^[0-9A-Fa-f]{64}$')][string]$ResumeBrowserDriverSha256
@@ -63,6 +63,22 @@ if ($Scenario -eq 'Organizations') {
     )
 }
 
+if ($Scenario -eq 'Projects') {
+    $targets = @(
+        'tests/test_stage2_projects.py::test_project_detail_and_mutation_authorization_for_each_role',
+        'tests/test_stage2_projects.py::test_former_member_loses_current_access_but_history_remains',
+        'tests/test_stage2_projects.py::test_membership_episode_role_change_and_readd_preserve_history',
+        'tests/test_stage2_projects.py::test_project_mutations_reject_nonleaders_and_duplicate_member',
+        'tests/test_stage2_projects.py::test_archive_allows_reads_and_rejects_all_normal_mutations',
+        'tests/test_stage2_projects.py::test_leadership_transfer_creates_two_history_episodes_atomically',
+        'tests/test_stage3_api.py::test_member_role_change_and_removal_require_reassigning_all_tasks',
+        'tests/test_stage6_project_tenant.py::test_organization_role_does_not_grant_project_access_and_explicit_member_does',
+        'tests/test_stage6_project_tenant.py::test_linked_project_http_access_tracks_organization_lifecycle',
+        'tests/test_stage6_project_tenant.py::test_indirect_project_resource_identifiers_fail_closed_for_org_admin',
+        'tests/test_stage6_project_tenant.py::test_replacement_requires_explicit_leader_and_preserves_history'
+    )
+}
+
 # Pytest selectors may expand to multiple concrete nodes.
 $httpNodes = @($targets | ForEach-Object {
     if ($_ -like '*::test_organization_creation_requires_verified_email_and_leaves_no_history') {
@@ -75,6 +91,11 @@ $browserNode = 'frontend/tests/live_account_smoke.py::test_live_account_smoke'
 $files = @(git ls-files -- backend tests alembic alembic.ini pyproject.toml)
 if ($LASTEXITCODE -ne 0 -or $files.Count -eq 0) { throw 'Cannot enumerate backend sources.' }
 $files += @('frontend/tests/live_account_smoke.py','frontend/tests/live-account-smoke.mjs')
+if ($Scenario -eq 'Projects') {
+    $frontendFiles = @(git ls-files --cached --others --exclude-standard -- frontend/src frontend/index.html frontend/package.json frontend/package-lock.json frontend/vite.config.ts frontend/tsconfig.json frontend/tsconfig.app.json frontend/tsconfig.node.json)
+    if ($LASTEXITCODE -ne 0 -or $frontendFiles.Count -eq 0) { throw 'Cannot enumerate frontend sources.' }
+    $files += $frontendFiles
+}
 
 function Assert-SelectionEvidence([string]$log, [string[]]$nodes, [string[]]$selection) {
     $meta = Get-Content -LiteralPath "$log.runner.json" -Raw | ConvertFrom-Json
@@ -123,8 +144,8 @@ function Assert-SelectionEvidence([string]$log, [string[]]$nodes, [string[]]$sel
 }
 
 if ($ResumeHttpEvidence) {
-    if ($Scenario -ne 'Organizations' -or -not $ResumeManifestSha256) {
-        throw 'Organization resume requires an explicit retained snapshot manifest SHA-256.'
+    if ($Scenario -notin @('Organizations', 'Projects') -or -not $ResumeManifestSha256) {
+        throw 'Resume requires a supported scenario and an explicit retained snapshot manifest SHA-256.'
     }
     $retained = (Resolve-Path -LiteralPath $ResumeHttpEvidence).Path
     $oldSnapshot = Join-Path $retained 'snapshot'
@@ -191,6 +212,7 @@ if ($ResumeHttpEvidence) {
 }
 Get-ChildItem -LiteralPath $snapshot -File -Recurse | Get-FileHash |
     Select-Object Hash, Path | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $root 'snapshot-hashes.json') -Encoding utf8
+$snapshotHashes = Get-Content -LiteralPath (Join-Path $root 'snapshot-hashes.json') -Raw | ConvertFrom-Json
 
 # Read-only identity, 0020, prepared protocol, database cleanliness and Alembic checks.
 & $guard -GateName E
@@ -229,6 +251,15 @@ try {
     $env:PYTHONPATH = $snapshot + [IO.Path]::PathSeparator + (Join-Path $snapshot 'tests')
     $env:BT_LIVE_SCENARIO = $Scenario.ToLowerInvariant()
     Invoke-AccountSelection 'account-browser' @('-s','-p','conftest','frontend/tests/live_account_smoke.py') @($browserNode)
+    if ($Scenario -eq 'Projects') {
+        foreach ($entry in $snapshotHashes) {
+            $relative = $entry.Path.Substring($snapshot.Length + 1)
+            if ((Get-FileHash -LiteralPath $entry.Path).Hash -cne $entry.Hash -or
+                (Get-FileHash -LiteralPath (Join-Path $repo $relative)).Hash -cne $entry.Hash) {
+                throw "Verified project source or asset changed: $relative"
+            }
+        }
+    }
 } catch { $primary = $_ }
 finally {
     Pop-Location

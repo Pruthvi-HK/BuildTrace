@@ -1,4 +1,6 @@
-﻿import { useCallback, useEffect, useState } from 'react'
+import { ProjectArea } from '../projects/ProjectArea'
+import { projectListPath, projectRoute } from '../projects/routes'
+import { useCallback, useEffect, useState } from 'react'
 import { flushSync } from 'react-dom'
 import type { MouseEvent, ReactNode } from 'react'
 import { Shell } from '../ui/Shell'
@@ -147,7 +149,8 @@ export function AccountApp() {
     }
 
     if (account && (view === '/' || view === '/account')) return { title: 'Your account', body: <>
-      <dl className="account-record"><dt>Email address</dt><dd>{account.email}</dd></dl>
+      <dl className="account-record"><dt>Email address</dt><dd>{account.email}</dd>
+        <dt>Account ID</dt><dd className="project-account-id">{account.id}</dd></dl>
       <section className="account-section"><h2>Sign-in details</h2>
         <ul className="account-actions"><li>{link('/change-password', 'Change password')}</li><li>{link('/change-email', 'Change email address')}</li></ul>
       </section>
@@ -203,15 +206,20 @@ export function AccountApp() {
   }
 
   const workspace = view && workspaceRoute(view)
-  const { title, body } = workspace ? { title: '', body: null } : renderView()
+  const project = view && projectRoute(view)
+  const { title, body } = workspace || project ? { title: '', body: null } : renderView()
   const selected = workspace && organizationContext(workspace)
+  const projectOrganization = project && /^\/projects\/(?:new|organization)\/([^/]+)$/.exec(project)?.[1]
+  const independent = workspace === '/independent' || project === '/projects/independent'
   const organizations = directory.state === 'ready' ? directory.data : []
-  return <Shell workspace={workspace === '/independent' ? 'Independent' : 'BuildTrace'} page={workspace ? 'Workspaces' : account ? 'Account' : 'Account access'} mode={account ? 'account' : 'public'}
-    workspaceControl={account ? <WorkspaceSelector organizations={organizations} id={selected ? selected.id : undefined}
-      independent={workspace === '/independent'} choose={navigate} status={directory.state} /> : undefined}
+  return <Shell workspace={independent ? 'Independent' : 'BuildTrace'} page={project ? 'Projects' : workspace ? 'Workspaces' : account ? 'Account' : 'Account access'} mode={account ? 'account' : 'public'}
+    workspaceControl={account ? <WorkspaceSelector organizations={organizations} id={projectOrganization || (selected ? selected.id : undefined)}
+      independent={independent} choose={(next) => navigate(project && next !== '/organizations'
+        ? projectListPath(organizationContext(next)?.id ?? null) : next)} status={directory.state} /> : undefined}
     navigation={account ? [
       { label: 'Workspaces', icon: 'building', current: Boolean(workspace), action: () => navigate('/organizations') },
-      { label: 'Account settings', icon: 'lock', current: protectedPage && !workspace, action: () => navigate('/account') },
+      { label: 'Projects', icon: 'projects', current: Boolean(project), action: () => navigate('/projects') },
+      { label: 'Account settings', icon: 'lock', current: protectedPage && !workspace && !project, action: () => navigate('/account') },
     ] : undefined}
     account={account && <details className="account-menu">
       <summary>Account</summary><div className="account-menu-popover">
@@ -229,12 +237,15 @@ export function AccountApp() {
     {workspace ? <div className="org-workspace" tabIndex={-1} key={path}>
       <WorkspaceArea path={workspace} api={controller.organizations} directory={directory} link={link}
         navigate={navigate} refresh={refreshWorkspaces} claimed={() => finish('Invitation claimed. Sign in with your new password.')} />
+    </div> : project && account ? <div className="org-workspace" tabIndex={-1} key={path}>
+      <ProjectArea path={project} api={controller.projects} organizationApi={controller.organizations} accountId={account.id} organizations={organizations}
+        directoryState={directory.state} link={link} navigate={navigate} />
     </div> : <article className="account-sheet" key={path + ':' + view}>
       <h1 tabIndex={-1}>{title}</h1>
       {session.state === 'expired' && <p role="status" className="account-note">Your session ended. Sign in again to continue.</p>}
       {notice && <p role="status" className="account-note">{notice}</p>}
       {protectedPage && !account && session.state === 'signed-out' && route !== '/' &&
-        <p className="account-instruction">Sign in to open your account settings.</p>}
+        <p className="account-instruction">Sign in to continue.</p>}
       {body}
       {!account && view !== '/login' && view !== '/register' && <footer>{link('/login', 'Back to sign in')}</footer>}
       {account && view !== '/account' && view !== '/' && <footer>{link('/account', 'Back to account settings')}</footer>}

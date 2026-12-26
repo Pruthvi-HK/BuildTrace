@@ -1,4 +1,6 @@
-﻿import { workspaceRoute } from '../organizations/routes.ts'
+﻿import { projectRoute } from '../projects/routes.ts'
+import type { ProjectRoute } from '../projects/routes.ts'
+import { workspaceRoute } from '../organizations/routes.ts'
 import type { WorkspaceRoute } from '../organizations/routes.ts'
 
 export const routes = [
@@ -6,15 +8,15 @@ export const routes = [
   '/reset-password', '/verify-email', '/restore-account', '/account', '/change-password',
   '/change-email', '/confirm-email', '/deactivate', '/anonymize',
 ] as const
-export type Route = typeof routes[number] | WorkspaceRoute
+export type Route = typeof routes[number] | WorkspaceRoute | ProjectRoute
 
 export function resolveRoute(path: string): Route | undefined {
-  return routes.find((route) => route === path) ?? workspaceRoute(path)
+  return routes.find((route) => route === path) ?? workspaceRoute(path) ?? projectRoute(path)
 }
 
 const settings = ['/account', '/change-password', '/change-email', '/confirm-email', '/deactivate', '/anonymize']
 export function requiresSession(route: Route | undefined) {
-  return route === '/' || Boolean(route && (settings.includes(route) || (workspaceRoute(route) && route !== '/claim-invitation')))
+  return route === '/' || Boolean(route && (settings.includes(route) || projectRoute(route) || (workspaceRoute(route) && route !== '/claim-invitation')))
 }
 
 export function afterLogin(route: Route | undefined): Route {

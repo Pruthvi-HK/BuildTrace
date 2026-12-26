@@ -81,7 +81,79 @@ try {
     await click('button[type=submit]')
   }
 
-  if (fixture.scenario === 'organizations') {
+  if (fixture.scenario === 'projects') {
+    const ready = (selector, checkpoint) => until(() => evaluate(`[...document.querySelectorAll(${JSON.stringify(selector)})].some(node =>
+      !node.matches(':disabled') && node.getClientRects().length > 0)`), checkpoint)
+    const memberRow = 'tbody tr'
+    const memberId = JSON.stringify(fixture.member)
+    const rowForMember = `[...document.querySelectorAll('${memberRow}')].find(row =>
+      [...row.querySelectorAll('.project-kind')].some(cell => cell.textContent === ${memberId}))`
+    const memberControl = (selector, label) => `(() => {
+      const node = Array.from((${rowForMember})?.querySelectorAll(${JSON.stringify(selector)}) ?? [])
+        .find(control => !${JSON.stringify(label ?? '')} || control.textContent.trim() === ${JSON.stringify(label ?? '')})
+      if (!node || node.matches(':disabled') || !node.getClientRects().length) return false
+      node.click()
+      return true
+    })()`
+    await visit('/projects')
+    await title('Sign in to BuildTrace')
+    await login(fixture.password)
+    await title('Projects')
+    await text('No projects are available in this workspace.')
+    await click('a[href="/projects/new"]')
+    await title('Create project')
+    await ready('main input[name=name]', 'independent project form')
+    await fill('name', 'Dispatch readiness trial')
+    await evaluate(`(() => {
+      const select = document.querySelector('select[name=type]')
+      select.value = 'corporate'
+      select.dispatchEvent(new Event('change', { bubbles: true }))
+    })()`)
+    await click('main button[type=submit]')
+    await title('Dispatch readiness trial')
+    await text('Project Manager')
+    await click('.org-sections a[href$="/members"]')
+    await click('main button', 'Add project member')
+    await ready('dialog[open] input[name=account]', 'add member form')
+    await fill('account', fixture.member)
+    await click('dialog button[type=submit]')
+    await until(() => evaluate(memberControl('summary')), 'manage the newly added member')
+    await until(() => evaluate(memberControl('button', 'Transfer leadership')), 'transfer leadership for the newly added member')
+    await until(() => evaluate("document.querySelector('dialog[open] h2')?.textContent === 'Transfer project leadership'"), 'leadership confirmation')
+    await click('dialog button[type=submit]')
+    await until(() => evaluate(`[...document.querySelectorAll('tbody tr')].some(row =>
+      row.textContent.includes(${JSON.stringify(fixture.member)}) && row.textContent.includes('Project Manager'))`), 'successor leadership')
+    await click('.org-sections a[href$="/history"]')
+    await until(() => evaluate("document.querySelectorAll('.project-trace li').length === 4"), 'four separate role episodes')
+    await click('.org-sections a[href$="/settings"]')
+    await text('Project settings are read-only for your current access.')
+    const mobile = await evaluate("Boolean(document.querySelector('.mobile-navigation summary')?.getClientRects().length)")
+    if (mobile) await click('.mobile-navigation:not([open]) summary')
+    await click(mobile ? '.mobile-navigation[open] nav button' : '.rail-nav button', 'Workspaces')
+    await title('Workspaces')
+    await text('You have no organization memberships.')
+    await click('a[href="/organizations/new"]')
+    await ready('main input[name=name]', 'organization creation form')
+    await fill('name', 'Field Research Office')
+    await click('main button[type=submit]')
+    await title('Field Research Office')
+    await click('main a', 'View authorized projects')
+    await text('No projects are available in this workspace.')
+    await click('main a', 'Create project')
+    await ready('main input[name=name]', 'organization project form')
+    await until(() => evaluate("Boolean(document.querySelector('select[name=ownership]')?.value)"), 'linked ownership selected')
+    await fill('name', 'Water monitoring protocol')
+    await click('main button[type=submit]')
+    await title('Water monitoring protocol')
+    await text('Project Leader')
+    await text('Field Research Office')
+    await click('.org-sections a[href$="/settings"]')
+    await click('main button', 'Archive project')
+    await until(() => evaluate("document.querySelector('dialog[open] h2')?.textContent === 'Archive project'"), 'archive confirmation')
+    await click('dialog button[type=submit]')
+    await text('Archived records are read-only.')
+    await text('Project settings are read-only for your current access.')
+  } else if (fixture.scenario === 'organizations') {
     await visit('/organizations')
     await title('Sign in to BuildTrace')
     await login(fixture.password)

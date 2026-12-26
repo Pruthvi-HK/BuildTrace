@@ -439,3 +439,7 @@ The reviewed CR2 commit is the current source snapshot; no tracked worktree chan
 ### Organization workspaces
 
 Open Workspaces after signing in to browse authorized organizations or switch to independent ownership. Organization administration uses the existing backend and may require a verified account. The [frontend architecture](docs/architecture/STAGE_6_FRONTEND.md#organization-workflow-contracts) documents available actions, unavailable invitation and association history reads, and guarded verification.
+
+### Project register
+
+Open Projects after signing in to browse projects available through explicit membership. Independent and organization-owned projects share one register. Leaders can manage eligible members, transfer leadership and archive projects when backend rules allow. See the [project workflow contracts](docs/architecture/STAGE_6_FRONTEND.md#project-workflow-contracts) for authorization and guarded verification.

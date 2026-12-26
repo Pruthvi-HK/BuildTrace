@@ -1,0 +1,21 @@
+﻿.project-kind { display: block; margin-top: .3rem; color: var(--muted); font-size: .83rem; overflow-wrap: anywhere; }
+.project-description { white-space: pre-wrap; overflow-wrap: anywhere; }
+.project-account-id { overflow-wrap: anywhere; }
+.project-facts { margin: 0; max-width: 42rem; }
+.project-facts > div { display: grid; grid-template-columns: minmax(8rem, 1fr) 2fr; padding: .7rem 0; gap: 1rem; border-top: 1px solid var(--line); }
+.project-facts dt { color: var(--muted); }
+.project-facts dd { margin: 0; overflow-wrap: anywhere; }
+.org-section.project-trace { margin-block-start: 0; }
+.project-create-action a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.75rem;
+  padding-inline: .8rem;
+  border: 1px solid var(--line-control);
+  border-radius: var(--radius);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-weight: 600;
+  text-decoration: none;
+}
+.project-create-action a:hover { background: var(--hover); text-decoration: underline; }

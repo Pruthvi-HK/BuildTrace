@@ -22,6 +22,7 @@ export function workspaceMessage(error: unknown, invitationCode = false) {
     return 'This invitation could not be used. Check the code or ask the sender for a new invitation.'
   }
   switch (error.code) {
+    case 'project_assignment_conflict': return 'Reassign this member’s tasks before changing their role or removing them.'
     case 'organization_verified_email': return 'Verify your email before taking this action.'
     case 'organization_containment': return 'This organization is restricted to containment actions. Ask the organization owner for next steps.'
     case 'organization_leadership_conflict': return 'Transfer the member’s project leadership before offboarding.'

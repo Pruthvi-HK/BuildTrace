@@ -128,3 +128,38 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\frontend\tests\verify-
 Expect fourteen targeted backend passes from twelve selectors and one real browser pass, with zero skips or errors and final Gate E at `0020_task_collaboration`. The smoke uses the production build, loopback FastAPI, and a fixture account to verify workspace creation, division creation, fail-closed invitation delivery, archival, independent workspace switching and direct access denial. The procedure preserves external logs, bounded Job Object execution and read-only guard checks before, between, and after the selections. The owner run passed all fourteen HTTP nodes in 14.83 seconds and the resumed live Chromium smoke in 6.43 seconds, with zero failures, errors, or skips. Both pytest and wrapper exits were 0 with Windows Job Object containment. The browser wrapper elapsed time was 8.566 seconds. Fresh and final Gate E passed at 0020 with no drift and the protocol remained prepared. Production invitation delivery infrastructure, any durable invitation listing or division history API, and broader browser and assistive-technology coverage remain separate.
 
 The original verification counted twelve selectors as twelve tests. The verified-email creation selector expands into three cases. The corrected validator checks fourteen concrete identities, the collection and summary, runner exits, and heartbeats. The original browser run selected an invitation button while the organization detail was still loading. The corrected driver waits for the member register and then for visible, enabled controls. The resumed snapshot matched 101 original file hashes and the approved replacement driver hash. Production assets and backend sources were identical. External evidence remains under `%TEMP%/BuildTrace-Organizations-Live-67ee0a63188b403ba286fe7fbd3d6299` and `%TEMP%/BuildTrace-Organizations-Live-f6311f70f4744c6bb6eeaf99d6e689ce`.
+
+## Phase 6.4 project design
+
+    Projects     [Ownership filter] [Project register / Created / Status]
+    Project      [Identity / Ownership / Your role] [Overview | Members | History | Settings]
+    History      [Recorded membership episodes with joined and ended dates]
+
+The design uses Ink Navy #192A3C, Blueprint #214B72, Drawing Paper #F1F5F8, Sheet #FFFFFF, Oxide #9B482F and Slate #526476. Keep the accepted Bahnschrift/system type and left-aligned register. A dashboard would put generic metrics ahead of project selection. The preview's latest-activity column cannot be populated by the project list API, so creation date is the register's timestamp. Use the oxide trace only for recorded membership episodes. Leadership actions name both parties and explain the backend role changes before submission.
+
+#### Project workflow contracts
+
+| Workflow | API relative to /api/v1 | Presentation and enforcement |
+| --- | --- | --- |
+| Register | GET /projects | Only returned records appear. Search and status filters are local because the endpoint returns an array. Created date is recorded by the backend. |
+| New project | POST /projects | Name and optional description. Academic and corporate terminology is independent of ownership. Linked creation lets eligible owners or administrators select active divisions. Account eligibility and permission are enforced by the API. |
+| Overview | GET /projects/{id}, GET /projects/{id}/members | Detail is displayed only after matching the current membership and account against the eligible roster. Linked projects also check their authoritative organization state. |
+| Settings | PATCH /projects/{id}, POST /projects/{id}/archive | An eligible leader can edit name and description or archive. Archived reads remain subject to authorization. Ownership and type stay fixed. |
+| Project membership | GET /projects/{id}/members, POST /projects/{id}/memberships | Add an eligible registered account by ID with an explicit project role. Account settings shows the current user's ID. No global user search or project invitation is exposed. |
+| Role and removal | PATCH /projects/{id}/members/{userId}/role, DELETE /projects/{id}/members/{userId} | Leader-only forms keep accountable-assignment conflicts visible using safe error copy. |
+| Membership trail | GET /projects/{id}/memberships/history | Each recorded role episode retains its start and end. Current roster identities can label matching episodes. Otherwise, the trail uses the recorded account ID. An open episode alone does not establish access. |
+| Leadership transfer | POST /projects/{id}/leadership-transfer | One atomic command promotes an eligible Student or Employee and returns the outgoing leader to that role. Confirmation names both accounts. Task assignments remain in place. |
+
+Workspace and project routes are guarded by the in-memory session. Changing route unmounts the project view and cancels its reads and pending UI updates. Mutations re-read authoritative state from the backend. Organization roles may make linked creation discoverable and do not populate the private register. The backend remains responsible for holds, generation checks, responsibilities and race handling. There are no new runtime or development dependencies.
+
+The browser critique improved the creation action's hierarchy while retaining the compact register and mobile row labels. Synthetic Chromium review used delayed detail and member responses and checked 1440, 1024, 768 and 390 px in both themes, token contrast, project navigation and Escape dismissal of the transfer dialog. Automated contrast checks are targeted. Cross-browser and assistive-technology verification remain outstanding.
+
+Run the existing guarded wrapper from the repository root in the owner PowerShell session. The approved URL must already be present. Projects selects 11 exact pytest nodes and one live browser smoke. The wrapper verifies the existing guard and Windows Job Object runner hashes, requires exact passing results, captures an external snapshot and verifies source and asset hashes. It runs final Gate E at 0020_task_collaboration. To retain accepted HTTP evidence after a browser-only failure, use the existing ResumeHttpEvidence and ResumeManifestSha256 options with the reviewed manifest hash.
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\frontend\tests\verify-phase62.ps1 -Scenario Projects
+```
+
+The owner accepted all 11 retained HTTP cases and one live Chromium smoke with zero failures, errors or skips. The resumed run validated 137 source and asset fingerprints. Only the approved browser-driver hash differed from the original snapshot. Chromium completed in 10.521 seconds under Windows Job Object containment with both exit codes 0, 19 heartbeats and a maximum monitoring gap of 0.111 seconds. Fresh and final Gate E passed at `0020_task_collaboration` with no schema drift and the security protocol prepared.
+
+The original driver searched the desktop navigation rail at a narrow viewport where Chromium hides it. The corrected scenario uses the visible navigation, targets the newly added member's row, waits for the applicable forms and confirmation dialogs, and verifies the resulting leadership, separate membership episodes and read-only archival response. Future browser scenarios must support desktop and mobile navigation and be rehearsed in both layouts before owner-side verification. The project API provides creation time and no authoritative latest-change field. Cross-browser and assistive-technology verification remain outstanding.

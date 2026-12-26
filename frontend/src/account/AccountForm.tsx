@@ -4,9 +4,10 @@ import { Button } from '../ui/Primitives'
 import { accountMessage } from './api'
 
 export type Field = {
-  name: string; label: string; type: 'email' | 'password' | 'token' | 'confirmation' | 'text' | 'select';
-  autocomplete?: string; min?: number; max?: number
+  name: string; label: string; type: 'email' | 'password' | 'token' | 'confirmation' | 'text' | 'select' | 'textarea';
+  autocomplete?: string; min?: number; max?: number; pattern?: string
   initial?: string; options?: readonly { value: string; label: string }[]
+  selected?: string; onSelect?: (value: string) => void
 }
 
 function FormField({ field, invalid, visible, toggle }: { field: Field; invalid: string | undefined; visible: boolean; toggle: () => void }) {
@@ -15,15 +16,20 @@ function FormField({ field, invalid, visible, toggle }: { field: Field; invalid:
     <input name={field.name} type="checkbox" required />{field.label}
   </label>
   if (field.type === 'select') return <label className="field">{field.label}
-    <select name={field.name} defaultValue={field.initial} required={field.initial === undefined}>
+    <select name={field.name} defaultValue={field.selected === undefined ? field.initial : undefined}
+      value={field.selected} onChange={field.onSelect && ((event) => field.onSelect?.(event.target.value))}
+      required={field.initial === undefined && field.selected === undefined}>
       {field.options?.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
     </select>
+  </label>
+  if (field.type === 'textarea') return <label className="field">{field.label}
+    <textarea name={field.name} defaultValue={field.initial} maxLength={field.max} rows={5} />
   </label>
   return <div className="field">
     <label htmlFor={id}>{field.label}</label>
     <div className={field.type === 'password' ? 'password-control' : undefined}>
       <input id={id} name={field.name} type={field.type === 'password' && visible ? 'text' : field.type === 'token' ? 'password' : field.type}
-        defaultValue={field.initial} autoComplete={field.autocomplete} required minLength={field.min} maxLength={field.max}
+        defaultValue={field.initial} autoComplete={field.autocomplete} required minLength={field.min} maxLength={field.max} pattern={field.pattern}
         aria-invalid={Boolean(invalid)} aria-describedby={invalid ? id + '-error' : undefined} />
       {field.type === 'password' && <Button variant="quiet" aria-label={(visible ? 'Hide ' : 'Show ') + field.label.toLowerCase()}
         onClick={toggle}>{visible ? 'Hide' : 'Show'}</Button>}

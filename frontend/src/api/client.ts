@@ -133,6 +133,7 @@ async function safeErrorCode(response: Response): Promise<string | undefined> {
         'Archive active organization projects first': 'organization_archive_conflict',
         'Organization invitation delivery is unavailable': 'organization_delivery_unavailable',
         'Organization invitation rate limit exceeded': 'organization_invitation_rate',
+        'Reassign all tasks before changing or removing this member': 'project_assignment_conflict',
       }
       return Object.hasOwn(recognized, detail) ? recognized[detail] : undefined
     }

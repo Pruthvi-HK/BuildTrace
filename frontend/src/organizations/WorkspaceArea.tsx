@@ -20,7 +20,7 @@ const labels: Record<OrganizationSection, string> = {
   overview: 'Overview', members: 'Members', history: 'Membership history', departments: 'Departments',
   teams: 'Teams', invitations: 'Invitations', settings: 'Settings',
 }
-type Link = (route: WorkspaceRoute, text: string, current?: boolean) => ReactNode
+type Link = (route: WorkspaceRoute | import('../projects/routes').ProjectRoute, text: string, current?: boolean) => ReactNode
 type Navigate = (route: WorkspaceRoute) => void
 const email: Field = { name: 'email', label: 'Recipient email', type: 'email', autocomplete: 'email' }
 const code: Field = { name: 'code', label: 'Invitation code', type: 'token', min: 40, max: 128, autocomplete: 'off' }
@@ -206,6 +206,7 @@ function OrganizationView({ id, section, api, refresh, link }: {
     {section === 'overview' && <section className="org-section"><h2>Workspace overview</h2>
       <p>Your organization membership gives you access to the organization records allowed by your role.</p>
       <ul className="org-links">
+        {org.state !== 'suspended' && <li>{link(`/projects/organization/${org.id}`, 'View authorized projects')}</li>}
         <li>{link(organizationPath(org.id, 'members'), 'View members')}</li>
         <li>{link(organizationPath(org.id, 'departments'), 'View departments')}</li>
         <li>{link(organizationPath(org.id, 'teams'), 'View teams')}</li>
@@ -232,7 +233,9 @@ export function WorkspaceArea({ path, api, directory, link, navigate, refresh, c
   return <><header className="org-heading"><h1>{title}</h1></header>
     {path === '/organizations' && <Directory directory={directory} link={link} refresh={refresh} />}
     {path === '/independent' && <section className="org-section"><h2>Independent ownership</h2>
-      <p>This workspace is separate from organization-owned projects.</p>{link('/organizations', 'Browse organization workspaces')}</section>}
+      <p>This workspace is separate from organization-owned projects.</p><div className="org-links">
+        {link('/projects/independent', 'View independent projects')}{link('/organizations', 'Browse organization workspaces')}
+      </div></section>}
     {path === '/organizations/new' && <div className="org-section org-form">
       <p>Organization creation requires a verified email address.</p>
       <AccountForm fields={[nameField('Organization name', 160), { name: 'type', label: 'Organization type', type: 'select',
