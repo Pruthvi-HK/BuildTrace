@@ -287,13 +287,16 @@ function TaskDetail({ view, resource, groups, relatedReady }: { view: View; reso
     </section>}
     {(task || scopedCollaboration) && <TaskEvidence ctx={{ ...view, api: view.evidence, projectId: project.id }} taskId={resource} assignee={task?.assignee} />}
     <CollaborationPanel view={view} taskId={resource} task={task} groups={groups} fallback={scopedCollaboration} />
-    {task && <Activity view={view} task={task} />}
+    {task && <TaskActivity api={api} projectId={project.id} taskId={task.id} members={members} version={version} refresh={refresh}
+      related={link(`/projects/${project.id}/activity/${task.id}`, 'Open task activity')} />}
   </>
 }
-function Activity({ view, task }: { view: View; task: Task }) {
-  const { api, project, version, refresh, members } = view
+export function TaskActivity({ api, projectId, taskId, version, refresh, members, related }: {
+  api: Context['api']; projectId: string; taskId: string; version: number; refresh: () => void;
+  members: ProjectMember[]; related?: ReactNode
+}) {
   const [offset, setOffset] = useState(0)
-  const load = useCallback((signal: AbortSignal) => api.activity(project.id, task.id, offset, signal), [api, project.id, task.id, offset])
+  const load = useCallback((signal: AbortSignal) => api.activity(projectId, taskId, offset, signal), [api, projectId, taskId, offset])
   const rows = useWorkspaceRead(load, version)
   const labels: Record<string, string> = { created: 'Task created', updated: 'Task details changed', status_changed: 'Status changed',
     assignee_changed: 'Assignee changed', milestone_changed: 'Milestone changed' }
@@ -317,6 +320,7 @@ function Activity({ view, task }: { view: View; task: Task }) {
     {rows.state === 'loading' && <Skeleton label="Loading task history" />}
     {rows.state === 'error' && <ReadError error={rows.error} retry={refresh} />}
     {rows.state === 'ready' && <>
+      {related}
       {rows.data.items.length ? <ol>{rows.data.items.map((event) => <li key={event.id}>
         <strong>{typeof event.after.collaboration_action === 'string'
           ? collaborationLabels[event.after.collaboration_action] ?? 'Collaboration activity' : labels[event.event] ?? 'Task activity'}</strong>

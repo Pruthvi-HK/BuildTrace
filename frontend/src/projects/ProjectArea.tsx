@@ -1,4 +1,4 @@
-﻿import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import type { ReactNode } from 'react'
 import { AccountForm } from '../account/AccountForm'
 import type { Field } from '../account/AccountForm'
@@ -17,10 +17,12 @@ import type { ProjectRoute, ProjectSection } from './routes'
 import './projects.css'
 import { WorkArea } from '../work/WorkArea'
 import { ReviewQueue, SubmissionDetail } from '../evidence/EvidenceArea'
+import { ProjectActivity, ProjectOverview } from './ProjectBriefing'
+import { canAccessReviewQueue } from './briefing'
 
 type Link = (path: ProjectRoute, label: string, current?: boolean) => ReactNode
 const sections: Record<ProjectSection, string> = { overview: 'Overview', milestones: 'Milestones', tasks: 'Tasks', templates: 'Task templates',
-  'review-queue': 'Review queue', submissions: 'Evidence', members: 'Members', history: 'Membership history', settings: 'Settings' }
+  'review-queue': 'Review queue', activity: 'Activity', submissions: 'Evidence', members: 'Members', history: 'Membership history', settings: 'Settings' }
 const descriptionField: Field = { name: 'description', label: 'Description (optional)', type: 'textarea', max: 5000 }
 const roleField = (project: Project, initial?: MemberRole): Field => ({
   name: 'role', label: 'Project role', type: 'select', initial,
@@ -263,20 +265,12 @@ function ProjectDetail({ api, accountId, id, section, resource, link, navigate }
         <span>{roleLabel(project.type, self.role)}</span><strong>{project.archivedAt ? 'Archived' : 'Active'}</strong></div>
     </header>
     <nav className="org-sections" aria-label="Project sections">{projectSections.filter((page) => page !== 'submissions' &&
-      (page !== 'templates' || self.role === 'leader') && (page !== 'review-queue' || self.role !== 'student')).map((page) =>
+      (page !== 'templates' || self.role === 'leader') && (page !== 'review-queue' || canAccessReviewQueue(self.role))).map((page) =>
       <span key={page}>{link(projectPath(project.id, page), sections[page], section === page)}</span>)}</nav>
     {notice && <p className="org-notice" role="status">{notice}</p>}
     {(project.archivedAt || organization?.state === 'archived') && <p className="org-notice">Archived records are read-only.</p>}
-    {section === 'overview' && <section className="org-section">
-      <h2>Project overview</h2>
-      <p className="project-description">{project.description || 'No description has been added.'}</p>
-      <dl className="project-facts">
-        <div><dt>Ownership</dt><dd>{organization?.name ?? 'Independent'}</dd></div>
-        <div><dt>{roleLabel(project.type, 'leader')}</dt><dd>{leader?.email ?? 'No eligible leader is visible'}</dd></div>
-        <div><dt>Created</dt><dd><time dateTime={project.createdAt}>{formatDate(project.createdAt)}</time></dd></div>
-        {project.archivedAt && <div><dt>Archived</dt><dd><time dateTime={project.archivedAt}>{formatDate(project.archivedAt)}</time></dd></div>}
-      </dl>
-    </section>}
+    {section === 'overview' && <ProjectOverview api={api} project={project} members={members} self={self} link={link} organizationName={organization?.name} />}
+    {section === 'activity' && <ProjectActivity api={api} project={project} members={members} self={self} link={link} resource={resource} />}
     {section === 'members' && <ProjectMembers project={project} api={api} writable={writable} leader={leader} members={members} open={open} />}
     {section === 'history' && <MembershipTrail api={api} project={project} members={members} revision={revision} />}
     {(section === 'tasks' || section === 'milestones' || section === 'templates') && <WorkArea
@@ -290,13 +284,19 @@ function ProjectDetail({ api, accountId, id, section, resource, link, navigate }
         writable: !project.archivedAt && (!organization || organization.state === 'active') }} />}
     {section === 'settings' && <section className="org-section">
       <h2>Project settings</h2>
-      <p>Ownership and project type are set at creation.</p>
+      <dl className="project-facts">
+        <div><dt>Project type</dt><dd className="capitalize">{project.type}</dd></div>
+        <div><dt>Ownership</dt><dd>{organization?.name ?? 'Independent'}</dd></div>
+        <div><dt>Lifecycle</dt><dd>{project.archivedAt ? 'Archived' : 'Active'}</dd></div>
+      </dl>
+      <div className="inline briefing-links">{link(projectPath(id, 'members'), writable ? 'Manage members and transfer leadership' : 'View project members')}
+        {link(projectPath(id, 'history'), 'Membership history')}</div>
       {writable ? <div className="inline">
         <Button onClick={() => open({
           title: 'Save project details', fields: fields(project),
           run: async (data, signal) => { await api.edit(project.id, input(data), signal) },
         })}>Edit details</Button>
-        <Button onClick={() => open({
+        <Button variant="danger" onClick={() => open({
           title: 'Archive project', subject: project.name, dangerous: true,
           description: 'Archival makes the project read-only for authorized viewers. Historical records remain accessible according to current access rules.',
           run: async (_, signal) => { await api.archive(project.id, signal) },

@@ -87,8 +87,8 @@ export function workApi(client: ApiClient) {
         { method: m ? 'PATCH' : 'POST', body, signal, expectedStatus: m ? 200 : 201 }),
     archiveMilestone: (p: string, m: string, signal: AbortSignal) => client.send(`${milestonePath(p, m)}/archive`,
       (v) => milestone(v, p, m), { method: 'POST', signal, expectedStatus: 200 }),
-    tasks: (p: string, query: TaskQuery, offset: number, signal: AbortSignal) => client.get(
-      `${root(p)}/tasks?${new URLSearchParams({ ...query, offset: String(offset), limit: String(pageSize) })}`,
+    tasks: (p: string, query: TaskQuery, offset: number, signal: AbortSignal, limit = pageSize) => client.get(
+      `${root(p)}/tasks?${new URLSearchParams({ ...query, offset: String(offset), limit: String(limit) })}`,
       (v) => page(v, (r) => task(r, p)), signal),
     task: (p: string, t: string, signal: AbortSignal) => client.get(taskPath(p, t), (v) => task(v, p, t), signal),
     createTask: (p: string, body: TaskInput, signal: AbortSignal) => client.send(`${root(p)}/tasks`, (v) => task(v, p),

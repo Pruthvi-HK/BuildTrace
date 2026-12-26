@@ -132,8 +132,9 @@ export function evidenceApi(client: ApiClient) {
         if (record(value).review_status !== result.decision || result.decision !== body.decision) throw new TypeError('Review outcome mismatch')
         return result
       }, { method: 'POST', expectedStatus: 201, body, signal }),
-    queue: (p: string, offset: number, signal: AbortSignal, taskId?: string) => {
+    queue: (p: string, offset: number, signal: AbortSignal, taskId?: string, limit = pageSize) => {
       const params = paging(offset)
+      params.set('limit', String(limit))
       if (taskId) params.set('task_id', id(taskId))
       return client.get(`${project(p)}/review-queue?${params}`, (value) => page(value, (item) => {
         const row = scoped(item, p)

@@ -1,0 +1,10 @@
+﻿.briefing-description { max-width: 70ch; margin: 1rem 0; }
+.briefing-section, .briefing-disclosure { border-block-start: 1px solid var(--line); padding-block: .8rem; }
+.briefing-section h3 { margin: 0; }
+.briefing-records { padding: 0; margin: .65rem 0 0; list-style: none; }
+.briefing-records li { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: .35rem 1rem; padding: .65rem 0; border-block-start: 1px solid var(--line); overflow-wrap: anywhere; }
+.briefing-records small { display: block; color: var(--muted); }
+.briefing-status { display: flex; flex-wrap: wrap; align-items: baseline; gap: .2rem .8rem; }
+.briefing-status time, .briefing-status span { color: var(--muted); }
+.briefing-disclosure summary { cursor: pointer; font-weight: 650; padding-block: .35rem; }
+.briefing-links { margin-block-start: .75rem; align-items: center; }

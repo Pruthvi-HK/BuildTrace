@@ -327,7 +327,8 @@ try {
     await click('.collaboration > details > summary')
     await text('Collaboration records are read-only.')
     await until(() => evaluate("document.querySelector('.collab-records input[type=checkbox]')?.disabled"), 'archived checklist is read-only')
-  } else if (fixture.scenario === 'work') {
+  } else if (fixture.scenario === 'work' || fixture.scenario === 'overview') {
+    const overview = fixture.scenario === 'overview'
     if (fixture.width) {
       await command('Emulation.setDeviceMetricsOverride', { width: fixture.width, height: 900, deviceScaleFactor: 1, mobile: false })
     }
@@ -351,6 +352,12 @@ try {
     await fill('name', 'Flood response drill')
     await click('main button[type=submit]')
     await title('Flood response drill')
+    if (overview) {
+      await text('Project Leader')
+      await text('No tasks match this view.')
+      await click('.briefing-disclosure summary', 'Oldest pending reviews')
+      await text('No submissions are awaiting review.')
+    }
     await section('Milestones')
     await text('No milestones have been created.')
     await click('main button', 'Create milestone')
@@ -394,6 +401,19 @@ try {
     await until(() => evaluate("[...document.querySelectorAll('.work-lane')].some(lane => lane.querySelector('h3').textContent.startsWith('In progress') && lane.querySelector('li a')?.textContent === 'Inspect temporary barrier')"), 'task moved after server confirmation')
     await click('.work-lane li a', 'Inspect temporary barrier')
     await text('Status changed')
+    if (overview) {
+      await click('main a', 'Open task activity')
+      await text('Status changed')
+      await click('main a', 'Open associated task')
+      await text('Status changed')
+      await section('Overview')
+      await click('.briefing-disclosure summary', 'Active milestones')
+      await click('.briefing-records a', 'Site readiness')
+      await text('Archive milestone')
+      await section('Overview')
+      await click('.briefing-records a', 'Inspect temporary barrier')
+      await text('Status changed')
+    }
     await section('Milestones')
     await click('tbody a', 'Site readiness')
     await click('main button', 'Archive milestone')
@@ -416,6 +436,20 @@ try {
     await text('Inspect temporary barrier')
     if (await evaluate("Array.from(document.querySelectorAll('main button')).some(button => button.textContent === 'Create task')")) {
       throw new Error('Archived project still offers task creation')
+    }
+    if (overview) {
+      await section('Activity')
+      await click('.briefing-records a', 'Inspect temporary barrier')
+      await text('Status changed')
+      await text('Archived records are read-only.')
+      const path = (await evaluate('location.pathname')).replace(/[^/]+$/, '00000000-0000-4000-8000-000000000000')
+      await visit(path)
+      await title('Sign in to BuildTrace')
+      await login(fixture.password)
+      await text('Could not load records')
+      if (await evaluate("Boolean(document.querySelector('.project-trace li, .project-trace a'))")) {
+        throw new Error('Unavailable task exposed historical records or a resource link')
+      }
     }
   } else if (fixture.scenario === 'projects') {
     const ready = (selector, checkpoint) => until(() => evaluate(`[...document.querySelectorAll(${JSON.stringify(selector)})].some(node =>

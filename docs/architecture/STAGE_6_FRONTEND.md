@@ -275,3 +275,39 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\frontend\tests\verify-
 ```
 
 The first guarded Evidence run passed all ten exact targeted cases and one live Chromium test with zero failures, errors or skips. This was the third consecutive first-attempt guarded success. All 146 source and asset fingerprints matched. The fingerprinted browser scenario checked uploaded and downloaded bytes, required feedback, rejection, distinct resubmission identity, approval, both retained decisions and archived read-only access. Fixture teardown verified empty staging and removal of the private test directory, and a separate read-only directory inspection confirmed no attachment or storage residue. Initial, intermediate and final Gate E passed at `0020_task_collaboration` with no schema drift and the protocol prepared. The test-only unscanned adapter exercised the upload and download workflow. The dedicated production fail-closed case passed, while operational scanner readiness remains outstanding. No dependencies were added. Broader cross-browser, keyboard and assistive-technology coverage remain outstanding.
+
+## Phase 6.8 project briefing design
+
+    Project identity and current role
+    Work briefing [Your work / Project work] [Milestones]
+    Review context on request
+    Project record [Ownership / leadership / dates]
+
+    Activity [Choose a task] > [Recorded changes for that task]
+
+Use Ink Navy #192A3C and Sheet #FFFFFF for readable records, Drawing Paper #F1F5F8 for separation, Blueprint #214B72 for navigation, Slate #526476 for context and Oxide #9B482F for attributed history. Keep Bahnschrift headings and system body text. A metrics dashboard would imply totals and trends the APIs do not establish. An aggregated timeline would mix independently authorized and paginated records. The briefing instead leads with a short work register and keeps activity explicitly scoped to the selected task. Stack the same reading order on mobile.
+
+### Phase 6.8 project briefing and activity contracts
+
+| Surface | Authorized source | Scope and ordering |
+| --- | --- | --- |
+| Project record | GET /projects/{project}, GET /projects/{project}/members, linked organization detail when applicable | Current explicit project membership establishes role and leadership presentation. The project response provides creation and archival dates. The roster is current and does not assign historical roles. |
+| Work briefing | GET /projects/{project}/tasks | One page of five. Leaders see in-progress work ordered by due date. Students and employees see their own assignments by due date. Mentors and supervisors see the latest created tasks. All views preserve server scope and pagination in the register. Due dates remain calendar dates. |
+| Milestone context | GET /projects/{project}/milestones | Loads on disclosure. Because the API returns one ordered collection, the briefing selects up to five unarchived milestones from the returned position order. It does not derive progress. |
+| Review context | GET /projects/{project}/review-queue | Loads on disclosure for leaders and mentors only. Up to three oldest authorized pending submissions link to their exact evidence record. Existing review independence is enforced at the decision endpoint. |
+| Activity | GET /projects/{project}/tasks and GET /projects/{project}/tasks/{task}/activity | Choose from authorized task pages. The selected history preserves server ordering by newest timestamp and descending ID, with offset paging. Render each response page independently. A fresh offset page can shift if an event is inserted. |
+| Associated task | GET /projects/{project}/tasks/{task} | Resolve the label only after authorized history loads. Unavailable resources show a neutral message. |
+| Membership history | Existing project membership history route | Separate attributed episodes retain the recorded roles and dates. The UI does not infer role-change actors. |
+| Settings | Existing project edit and archive operations | Shows fixed project type, ownership and lifecycle. Member and leadership operations remain in the members register. |
+
+There is no authorized project-wide activity or project audit endpoint. Task activity includes recorded collaboration events. Evidence reviews remain on their exact submission and membership episodes remain in their existing history. The frontend does not combine these sources into a timeline. Unknown historical authors retain their recorded ID. No audit administration, analytics or new backend capability is introduced.
+
+The overview starts one five-row task request after authorization, with the existing project detail and roster checks and one additional organization detail check for linked projects. The workspace directory is independently scoped to the active account. Milestones and pending reviews issue no overview requests until opened. Activity selection issues one history page request and resolves a single authorized task label, with no per-event lookups. Route changes use the existing cancellation and session boundaries. There are no new dependencies.
+
+The guarded Overview scenario selects ten exact backend cases and one live Chromium smoke with the existing Job Object runner, heartbeat validation, fingerprints, resume pins and three Gate E checks.
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\frontend\tests\verify-phase62.ps1 -Scenario Overview
+```
+
+The first guarded Overview run passed all ten exact targeted cases and one live Chromium smoke with zero failures, errors or skips. All 149 source and asset fingerprints matched. This was the fourth consecutive first-attempt guarded success. The live scenario verified the independent academic leader briefing, task and milestone navigation, an empty review queue, recorded task history and its associated task link, archived read-only access and unavailable-task isolation. Linked-project and corporate authorization coverage came from the selected backend cases. All three Gate E checks passed at `0020_task_collaboration` with no schema drift and the protocol prepared. The Overview smoke did not use attachment storage, and inspection found no storage directory or synthetic attachment residue. The bundle measured 108.51 kB JavaScript and 5.78 kB CSS gzip with no new dependencies. Broader keyboard, cross-browser and assistive-technology verification remains Phase 6.9 scope. Stage 7 dashboards, reporting and notifications remain outside this phase.

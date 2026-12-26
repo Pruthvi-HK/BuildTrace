@@ -1,17 +1,17 @@
 ﻿import { isId } from '../organizations/routes.ts'
 
-export const projectSections = ['overview', 'milestones', 'tasks', 'templates', 'review-queue', 'submissions', 'members', 'history', 'settings'] as const
+export const projectSections = ['overview', 'milestones', 'tasks', 'templates', 'review-queue', 'activity', 'submissions', 'members', 'history', 'settings'] as const
 export type ProjectSection = typeof projectSections[number]
 export type ProjectRoute = '/projects' | '/projects/independent' | '/projects/new' |
   `/projects/organization/${string}` | `/projects/new/${string}` | `/projects/${string}/${ProjectSection}` |
-  `/projects/${string}/${'tasks' | 'milestones' | 'review-queue' | 'submissions'}/${string}`
+  `/projects/${string}/${'tasks' | 'milestones' | 'review-queue' | 'submissions' | 'activity'}/${string}`
 
 export function projectRoute(path: string): ProjectRoute | undefined {
   if (path === '/projects' || path === '/projects/independent' || path === '/projects/new') return path
   const [, base, id, section, extra, trailing] = path.split('/')
   if (base !== 'projects' || !id || !section || trailing !== undefined) return
   if (extra !== undefined) {
-    if ((section === 'tasks' || section === 'milestones' || section === 'review-queue' || section === 'submissions') && isId(id) && isId(extra)) {
+    if ((section === 'tasks' || section === 'milestones' || section === 'review-queue' || section === 'submissions' || section === 'activity') && isId(id) && isId(extra)) {
       return `/projects/${id.toLowerCase()}/${section}/${extra.toLowerCase()}`
     }
     return

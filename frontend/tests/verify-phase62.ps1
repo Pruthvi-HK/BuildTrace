@@ -1,6 +1,6 @@
-﻿# Run from the repository root with the approved test database URL already set.
+# Run from the repository root with the approved test database URL already set.
 param(
-    [ValidateSet('Account','Organizations','Projects','Work','Collaboration','Evidence')][string]$Scenario = 'Account',
+    [ValidateSet('Account','Organizations','Projects','Work','Collaboration','Evidence','Overview')][string]$Scenario = 'Account',
     [string]$ResumeHttpEvidence,
     [ValidatePattern('^[0-9A-Fa-f]{64}$')][string]$ResumeManifestSha256,
     [ValidatePattern('^[0-9A-Fa-f]{64}$')][string]$ResumeBrowserDriverSha256
@@ -122,6 +122,21 @@ if ($Scenario -eq 'Evidence') {
     )
 }
 
+if ($Scenario -eq 'Overview') {
+    $targets = @(
+        'tests/test_stage2_projects.py::test_project_detail_and_mutation_authorization_for_each_role',
+        'tests/test_stage2_projects.py::test_former_member_loses_current_access_but_history_remains',
+        'tests/test_stage3_api.py::test_milestone_endpoints_authorization_and_archive_history',
+        'tests/test_stage3_api.py::test_task_visibility_permissions_assignment_and_activity_snapshots',
+        'tests/test_stage3_api.py::test_former_members_cannot_read_tasks_or_activity',
+        'tests/test_stage5_review_api.py::test_review_queue_filters_paginates_and_hides_cross_project_task',
+        'tests/test_stage5_review_api.py::test_archived_projects_allow_history_and_queue_reads_but_not_reviews',
+        'tests/test_stage5b_collaboration.py::test_stage5b_integrated_task_lifecycle[corporate]',
+        'tests/test_stage6_project_tenant.py::test_indirect_project_resource_identifiers_fail_closed_for_org_admin',
+        'tests/test_stage6_project_tenant.py::test_linked_project_http_access_tracks_organization_lifecycle'
+    )
+}
+
 # Pytest selectors may expand to multiple concrete nodes.
 $httpNodes = @($targets | ForEach-Object {
     if ($_ -like '*::test_organization_creation_requires_verified_email_and_leaves_no_history') {
@@ -134,7 +149,7 @@ $browserNode = 'frontend/tests/live_account_smoke.py::test_live_account_smoke'
 $files = @(git ls-files -- backend tests alembic alembic.ini pyproject.toml)
 if ($LASTEXITCODE -ne 0 -or $files.Count -eq 0) { throw 'Cannot enumerate backend sources.' }
 $files += @('frontend/tests/live_account_smoke.py','frontend/tests/live-account-smoke.mjs')
-if ($Scenario -in @('Projects','Work','Collaboration','Evidence')) {
+if ($Scenario -in @('Projects','Work','Collaboration','Evidence','Overview')) {
     $frontendFiles = @(git ls-files --cached --others --exclude-standard -- frontend/src frontend/index.html frontend/package.json frontend/package-lock.json frontend/vite.config.ts frontend/tsconfig.json frontend/tsconfig.app.json frontend/tsconfig.node.json)
     if ($LASTEXITCODE -ne 0 -or $frontendFiles.Count -eq 0) { throw 'Cannot enumerate frontend sources.' }
     $files += $frontendFiles
@@ -187,7 +202,7 @@ function Assert-SelectionEvidence([string]$log, [string[]]$nodes, [string[]]$sel
 }
 
 if ($ResumeHttpEvidence) {
-    if ($Scenario -notin @('Organizations', 'Projects', 'Work', 'Collaboration', 'Evidence') -or -not $ResumeManifestSha256) {
+    if ($Scenario -notin @('Organizations', 'Projects', 'Work', 'Collaboration', 'Evidence', 'Overview') -or -not $ResumeManifestSha256) {
         throw 'Resume requires a supported scenario and an explicit retained snapshot manifest SHA-256.'
     }
     $retained = (Resolve-Path -LiteralPath $ResumeHttpEvidence).Path
@@ -294,7 +309,7 @@ try {
     $env:PYTHONPATH = $snapshot + [IO.Path]::PathSeparator + (Join-Path $snapshot 'tests')
     $env:BT_LIVE_SCENARIO = $Scenario.ToLowerInvariant()
     Invoke-AccountSelection 'account-browser' @('-s','-p','conftest','frontend/tests/live_account_smoke.py') @($browserNode)
-    if ($Scenario -in @('Projects','Work','Collaboration','Evidence')) {
+    if ($Scenario -in @('Projects','Work','Collaboration','Evidence','Overview')) {
         foreach ($entry in $snapshotHashes) {
             $relative = $entry.Path.Substring($snapshot.Length + 1)
             if ((Get-FileHash -LiteralPath $entry.Path).Hash -cne $entry.Hash -or
