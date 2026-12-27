@@ -1,10 +1,9 @@
 ﻿import { useCallback, useEffect, useState } from 'react'
 import type { ReactNode } from 'react'
 import { ApiError } from '../api/client'
-import type { Organization } from '../api/contracts'
 import { AccountForm } from '../account/AccountForm'
 import type { Field } from '../account/AccountForm'
-import { Button, SelectField, Skeleton } from '../ui/Primitives'
+import { Button, Skeleton } from '../ui/Primitives'
 import type { Invitation, OrganizationApi, Reason } from './api'
 import { OperationDialog, ReadError, RecordCell, Register } from './controls'
 import type { Operation } from './controls'
@@ -14,7 +13,6 @@ import type { SectionProps } from './Members'
 import { organizationContext, organizationPath, organizationSections } from './routes'
 import type { OrganizationSection, WorkspaceRoute } from './routes'
 import { canManage, fieldValue, formatDate, nameField, nameValue, roleName, useWorkspaceDirectory, useWorkspaceRead, workspaceMessage } from './state'
-import './workspace.css'
 
 const labels: Record<OrganizationSection, string> = {
   overview: 'Overview', members: 'Members', history: 'Membership history', departments: 'Departments',
@@ -24,26 +22,6 @@ type Link = (route: WorkspaceRoute | import('../projects/routes').ProjectRoute, 
 type Navigate = (route: WorkspaceRoute) => void
 const email: Field = { name: 'email', label: 'Recipient email', type: 'email', autocomplete: 'email' }
 const code: Field = { name: 'code', label: 'Invitation code', type: 'token', min: 40, max: 128, autocomplete: 'off' }
-
-export function WorkspaceSelector({ organizations, id, independent, choose, status }: {
-  organizations: Organization[]; id?: string; independent?: boolean; choose: Navigate; status: 'loading' | 'ready' | 'error'
-}) {
-  const selected = organizations.find((row) => row.id === id)
-  return <div className="workspace-control">
-    <SelectField label="Switch workspace" value={independent ? 'independent' : selected?.id ?? ''} onChange={(event) => {
-      const value = event.currentTarget.value
-      const menu = event.currentTarget.closest('details')
-      menu?.removeAttribute('open')
-      menu?.querySelector('summary')?.focus()
-      if (value === 'independent') choose('/independent')
-      else if (organizations.some((row) => row.id === value)) choose(organizationPath(value))
-    }}>
-      <option value="" disabled>{status === 'loading' ? 'Loading workspaces' : status === 'error' ? 'Organizations unavailable' : 'Switch workspace'}</option>
-      <option value="independent">Independent</option>
-      {organizations.map((row) => <option key={row.id} value={row.id}>{row.name}</option>)}
-    </SelectField>
-  </div>
-}
 
 function Directory({ directory, link, refresh }: {
   directory: ReturnType<typeof useWorkspaceDirectory>; link: Link; refresh: () => void

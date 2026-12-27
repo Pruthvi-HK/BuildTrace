@@ -1,4 +1,4 @@
-﻿import { useEffect, useState } from 'react'
+﻿import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { AccountForm } from '../account/AccountForm'
 import type { Field } from '../account/AccountForm'
@@ -25,6 +25,14 @@ export function OperationDialog({ operation, close, formatError = workspaceMessa
   const [edited, setEdited] = useState(false)
   const [discard, setDiscard] = useState(false)
   const [pending, setPending] = useState(false)
+  const keepEditing = useRef<HTMLButtonElement>(null)
+  const cancel = useRef<HTMLButtonElement>(null)
+  const wasDiscarding = useRef(false)
+  useLayoutEffect(() => {
+    if (discard) keepEditing.current?.focus()
+    else if (wasDiscarding.current) cancel.current?.focus()
+    wasDiscarding.current = discard
+  }, [discard])
   useEffect(() => {
     if (!edited) return
     const warn = (event: BeforeUnloadEvent) => event.preventDefault()
@@ -33,7 +41,8 @@ export function OperationDialog({ operation, close, formatError = workspaceMessa
   }, [edited])
   function requestClose() {
     if (pending) return
-    if (edited) setDiscard(true)
+    if (discard) setDiscard(false)
+    else if (edited) setDiscard(true)
     else close()
   }
   return <Dialog title={operation.title} onClose={requestClose}>
@@ -46,11 +55,11 @@ export function OperationDialog({ operation, close, formatError = workspaceMessa
         finally { if (!signal.aborted) setPending(false) }
       }} dangerous={operation.dangerous}
         formatError={formatError} onEdit={() => setEdited(true)} />
-      <Button variant="quiet" onClick={requestClose} disabled={pending}>Cancel</Button>
+      <Button ref={cancel} variant="quiet" onClick={requestClose} disabled={pending}>Cancel</Button>
     </div>
     {discard && <div className="org-discard" role="group" aria-label="Discard changes">
       <p>Discard your unsaved changes?</p>
-      <Button onClick={() => setDiscard(false)}>Keep editing</Button>{' '}
+      <Button ref={keepEditing} onClick={() => setDiscard(false)}>Keep editing</Button>{' '}
       <Button variant="danger" onClick={close}>Discard changes</Button>
     </div>}
   </Dialog>

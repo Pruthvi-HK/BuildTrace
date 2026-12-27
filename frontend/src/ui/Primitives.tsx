@@ -1,11 +1,11 @@
 import { useId, useLayoutEffect, useRef } from 'react'
-import type { ButtonHTMLAttributes, InputHTMLAttributes, ReactNode, SelectHTMLAttributes } from 'react'
+import type { ComponentPropsWithRef, InputHTMLAttributes, ReactNode, SelectHTMLAttributes } from 'react'
 import { Icon } from './Icon'
 import type { IconName } from './Icon'
 
 export function Button({
   variant = 'secondary', icon, children, className = '', ...props
-}: ButtonHTMLAttributes<HTMLButtonElement> & {
+}: ComponentPropsWithRef<'button'> & {
   variant?: 'primary' | 'secondary' | 'quiet' | 'danger'
   icon?: IconName
 }) {
@@ -16,7 +16,7 @@ export function Button({
 
 export function IconButton({
   icon, label, ...props
-}: Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'children'> & { icon: IconName; label: string }) {
+}: Omit<ComponentPropsWithRef<'button'>, 'children'> & { icon: IconName; label: string }) {
   return <Button variant="quiet" icon={icon} className="button--icon" aria-label={label}
     title={label} {...props} />
 }
@@ -76,7 +76,11 @@ export function Dialog({ title, children, onClose, drawer = false }: {
     dialog?.showModal()
     return () => {
       dialog?.close()
-      if (trigger instanceof HTMLElement && trigger.isConnected) trigger.focus()
+      if (trigger instanceof HTMLElement && trigger.isConnected) {
+        trigger.focus()
+      } else if (document.activeElement === document.body && dialog?.isConnected) {
+        dialog.closest('main')?.focus()
+      }
     }
   }, [])
   return <dialog ref={ref} className={drawer ? 'dialog drawer' : 'dialog'}

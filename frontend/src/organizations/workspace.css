@@ -1,6 +1,13 @@
 ﻿.org-workspace { max-width: 76rem; min-width: 0; }
 .org-heading { display: grid; gap: .7rem; margin-block: 0 1.4rem; }
 .org-heading h1 { overflow-wrap: anywhere; }
+.org-workspace:focus-visible:has(.org-heading h1) { outline: none; }
+.org-workspace:focus-visible .org-heading h1 {
+  outline: 2px solid var(--focus);
+  outline-offset: 3px;
+  width: fit-content;
+  max-width: 100%;
+}
 .org-meta { display: flex; flex-wrap: wrap; gap: .35rem 1.25rem; color: var(--muted); }
 .org-meta strong { color: var(--text); }
 .org-sections {

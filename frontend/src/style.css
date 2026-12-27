@@ -35,7 +35,7 @@ h3 { font-size: 1rem; }
 .rail-foot svg { width: .94rem; height: .94rem; }
 .topbar { min-height: 4.15rem; display: flex; align-items: center; justify-content: space-between; gap: .75rem; padding: .65rem clamp(1rem, 3.1vw, 2.9rem); border-bottom: 1px solid var(--line); background: var(--surface); }
 .topbar-start, .topbar-end, .breadcrumbs, .preview-account { display: flex; align-items: center; gap: .75rem; min-width: 0; }
-.breadcrumbs { color: var(--muted); font-size: .83rem; }
+.breadcrumbs { overflow-wrap: anywhere; color: var(--muted); font-size: .83rem; }
 .breadcrumbs svg { width: .8rem; height: .8rem; }
 .breadcrumbs [aria-current] { color: var(--text); font-weight: 650; }
 .preview-account { font-size: .78rem; font-weight: 600; color: var(--muted); padding-left: .7rem; border-left: 1px solid var(--line); }
@@ -110,7 +110,7 @@ h3 { font-size: 1rem; }
 .dialog::backdrop { background: var(--backdrop); }
 .dialog-header { display: flex; align-items: center; justify-content: space-between; gap: .6rem; margin-bottom: 1rem; }
 .dialog p { color: var(--muted); margin-bottom: 1.15rem; }
-.dialog-actions { display: flex; justify-content: flex-end; gap: .55rem; }
+.dialog-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: .55rem; }
 .drawer { inset: 0 0 0 auto; margin: 0; height: 100dvh; max-height: 100dvh; border-radius: 0; width: min(32rem, 100%); }
 .detail-title { display: flex; align-items: center; gap: .7rem; margin-bottom: .9rem; }
 .detail-list { margin: 0; }
@@ -136,13 +136,14 @@ h3 { font-size: 1rem; }
   .breadcrumbs { display: none; }
 }
 @media (max-width: 620px) {
-  .topbar { min-height: 3.7rem; }
+  .topbar { min-height: 3.7rem; flex-wrap: wrap; }
   .topbar-end { gap: .35rem; }
   .preview-account { gap: .35rem; }
   .page { padding: 1.35rem .85rem; }
   .page-heading { margin-bottom: 1.2rem; }
-  .toolbar-tools { width: 100%; flex-wrap: nowrap; }
-  .search-field { min-width: 0; flex: 1; }
+  .toolbar-tools { width: 100%; }
+  .filters { flex-wrap: wrap; }
+  .search-field { min-width: min(100%, 9rem); flex: 1; }
   .search-field input { width: 100%; }
   .filters button { min-height: 2.1rem; }
   .project-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }

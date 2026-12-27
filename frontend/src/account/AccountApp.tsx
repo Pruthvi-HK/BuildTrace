@@ -1,10 +1,9 @@
-import { ProjectArea } from '../projects/ProjectArea'
 import { projectListPath, projectRoute } from '../projects/routes'
-import { useCallback, useEffect, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react'
 import { flushSync } from 'react-dom'
 import type { MouseEvent, ReactNode } from 'react'
 import { Shell } from '../ui/Shell'
-import { Button } from '../ui/Primitives'
+import { Button, Skeleton } from '../ui/Primitives'
 import { AccountForm } from './AccountForm'
 import type { Field } from './AccountForm'
 import type { Recovery } from './api'
@@ -14,8 +13,12 @@ import { afterLogin, requiresSession, resolveRoute } from './routes'
 import type { Route } from './routes'
 import { organizationContext, workspaceRoute } from '../organizations/routes'
 import { useWorkspaceDirectory } from '../organizations/state'
-import { WorkspaceArea, WorkspaceSelector } from '../organizations/WorkspaceArea'
+import { WorkspaceSelector } from '../organizations/WorkspaceSelector'
+import '../organizations/workspace.css'
 import './account.css'
+
+const WorkspaceArea = lazy(() => import('../organizations/WorkspaceArea').then(({ WorkspaceArea }) => ({ default: WorkspaceArea })))
+const ProjectArea = lazy(() => import('../projects/ProjectArea').then(({ ProjectArea }) => ({ default: ProjectArea })))
 
 const email: Field = { name: 'email', label: 'Email address', type: 'email', autocomplete: 'username' }
 const password: Field = { name: 'password', label: 'Password', type: 'password', autocomplete: 'current-password' }
@@ -235,11 +238,11 @@ export function AccountApp() {
       </div>
     </details>}>
     {workspace ? <div className="org-workspace" tabIndex={-1} key={path}>
-      <WorkspaceArea path={workspace} api={controller.organizations} directory={directory} link={link}
-        navigate={navigate} refresh={refreshWorkspaces} claimed={() => finish('Invitation claimed. Sign in with your new password.')} />
+      <Suspense fallback={<Skeleton label="Loading workspace" />}><WorkspaceArea path={workspace} api={controller.organizations} directory={directory} link={link}
+        navigate={navigate} refresh={refreshWorkspaces} claimed={() => finish('Invitation claimed. Sign in with your new password.')} /></Suspense>
     </div> : project && account ? <div className="org-workspace" tabIndex={-1} key={path}>
-      <ProjectArea path={project} api={controller.projects} organizationApi={controller.organizations} accountId={account.id} organizations={organizations}
-        directoryState={directory.state} link={link} navigate={navigate} />
+      <Suspense fallback={<Skeleton label="Loading projects" />}><ProjectArea path={project} api={controller.projects} organizationApi={controller.organizations} accountId={account.id} organizations={organizations}
+        directoryState={directory.state} link={link} navigate={navigate} /></Suspense>
     </div> : <article className="account-sheet" key={path + ':' + view}>
       <h1 tabIndex={-1}>{title}</h1>
       {session.state === 'expired' && <p role="status" className="account-note">Your session ended. Sign in again to continue.</p>}

@@ -158,7 +158,7 @@ if ($Scenario -in @('Projects','Work','Collaboration','Evidence','Overview')) {
 function Assert-SelectionEvidence([string]$log, [string[]]$nodes, [string[]]$selection) {
     $meta = Get-Content -LiteralPath "$log.runner.json" -Raw | ConvertFrom-Json
     $expected = $nodes.Count
-    $summary = @(Select-String -LiteralPath $log -Pattern ("^=+\s+$expected passed(?:, [0-9]+ warnings?)? in [0-9.]+s\s+=+\s*$"))
+    $summary = @(Select-String -LiteralPath $log -Pattern ("^=+\s+$expected passed(?:, [0-9]+ warnings?)? in [0-9]+(?:\.[0-9]+)?s(?: \([0-9]+:[0-5][0-9]:[0-5][0-9]\))?\s+=+\s*$"))
     $collection = @(Select-String -LiteralPath $log -Pattern ("^collecting \.\.\. collected $expected items?$"))
     $unexpected = @(Select-String -LiteralPath $log -Pattern '^(?:\S+::\S+ )?(?:FAILED|ERROR|SKIPPED|XFAIL|XPASS)(?:\s|$)')
     $heartbeat = [IO.Path]::ChangeExtension($log, '.heartbeat.json')

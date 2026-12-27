@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { Icon } from './Icon'
 import type { IconName } from './Icon'
@@ -26,6 +26,7 @@ export function Shell({ workspace, page, navigation, workspaceControl, account, 
   mode?: 'account' | 'public'
   children: ReactNode
 }) {
+  const main = useRef<HTMLElement>(null)
   const [theme, setTheme] = useState(initialTheme)
   useEffect(() => {
     document.documentElement.dataset.theme = theme
@@ -42,14 +43,24 @@ export function Shell({ workspace, page, navigation, workspaceControl, account, 
   const brand = <span className="brand"><span className="brand-icon" aria-hidden="true" />BuildTrace</span>
 
   return <div className={mode ? `app-shell shell-${mode}` : 'app-shell'}>
-    <a href="#main-content" className="skip-link">Skip to content</a>
+    <a href="#main-content" className="skip-link" onClick={(event) => {
+      event.preventDefault()
+      main.current?.focus()
+    }}>Skip to content</a>
     <aside className="rail">
       {brand}
       {workspaceControl}
       {navigation && <nav aria-label="Main navigation" className="rail-nav">{links}</nav>}
     </aside>
     <div className="app-main">
-      <header className="topbar">
+      <header className="topbar" onKeyDown={(event) => {
+        if (event.key !== 'Escape' || !(event.target instanceof Element)) return
+        const disclosure = event.target.closest<HTMLDetailsElement>('details[open]')
+        if (!disclosure) return
+        event.preventDefault()
+        disclosure.open = false
+        disclosure.querySelector('summary')?.focus()
+      }}>
         <div className="topbar-start">
           <div className="mobile-brand">{brand}</div>
           {navigation && <details className="mobile-navigation">
@@ -81,7 +92,7 @@ export function Shell({ workspace, page, navigation, workspaceControl, account, 
           {account}
         </div>
       </header>
-      <main id="main-content" tabIndex={-1} className="page">{children}</main>
+      <main ref={main} id="main-content" tabIndex={-1} className="page">{children}</main>
     </div>
   </div>
 }

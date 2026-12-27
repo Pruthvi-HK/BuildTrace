@@ -459,3 +459,7 @@ Open Evidence inside a task to see authorized submissions or submit work as its 
 ### Project briefing and activity
 
 Open a project's Overview for a role-aware work briefing and authorized milestone and review context. Activity opens the recorded history of one authorized task at a time. Project membership and evidence histories stay with their original records. See the [briefing and activity contracts](docs/architecture/STAGE_6_FRONTEND.md#phase-68-project-briefing-and-activity-contracts).
+
+### Accessibility and performance refinement
+
+Phase 6.9 refines keyboard navigation and responsive behavior in the existing BuildTrace interface. Authenticated organization and project screens load on demand. See the [frontend architecture](docs/architecture/STAGE_6_FRONTEND.md#phase-69-accessibility-and-performance-refinement) for measurements and verification scope.

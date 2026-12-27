@@ -3,12 +3,25 @@ import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 
+let activeCheckpoint = 'fixture input'
+
+function deadline(promise, label, milliseconds = 8000) {
+  let timer
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`Timed out during ${label}`)), milliseconds)
+  })
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer))
+}
+
 async function until(check, checkpoint = 'browser startup') {
+  activeCheckpoint = checkpoint
   for (let i = 0; i < 80; i++) {
     try {
       const value = await check()
       if (value) return value
-    } catch { /* The browser or page may still be starting. */ }
+    } catch (error) {
+      if (checkpoint !== 'browser startup') throw error
+    }
     await delay(75)
   }
   throw new Error(`Timed out waiting for ${checkpoint}`)
@@ -24,14 +37,18 @@ const chrome = spawn(join(process.env.ProgramFiles, 'Google/Chrome/Application/c
 ], { stdio: 'ignore' })
 chrome.on('error', () => {})
 let socket
+const watchdog = setTimeout(() => {
+  chrome.kill()
+  process.stderr.write(`Browser scenario deadline at ${activeCheckpoint}\n`, () => process.exit(1))
+}, 68000)
 try {
   const port = await until(async () => Number((await readFile(join(fixture.profile, 'DevToolsActivePort'), 'utf8')).split(/\r?\n/)[0]))
-  const target = await until(async () => (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()).find((item) => item.type === 'page'))
+  const target = await until(async () => (await (await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(1000) })).json()).find((item) => item.type === 'page'))
   socket = new WebSocket(target.webSocketDebuggerUrl)
-  await new Promise((resolve, reject) => {
+  await deadline(new Promise((resolve, reject) => {
     socket.addEventListener('open', resolve, { once: true })
     socket.addEventListener('error', reject, { once: true })
-  })
+  }), 'DevTools connection')
   let id = 0
   const pending = new Map()
   socket.addEventListener('message', ({ data }) => {
@@ -44,10 +61,10 @@ try {
   })
   async function command(method, params) {
     const sequence = ++id
-    const response = await new Promise((resolve) => {
+    const response = await deadline(new Promise((resolve) => {
       pending.set(sequence, resolve)
       socket.send(JSON.stringify({ id: sequence, method, params }))
-    })
+    }), `DevTools ${method} at ${activeCheckpoint}`).finally(() => pending.delete(sequence))
     if (response.error || response.result?.exceptionDetails) throw new Error('Browser command failed')
     return response.result
   }
@@ -347,6 +364,29 @@ try {
     await title('Sign in to BuildTrace')
     await login(fixture.password)
     await text('No projects are available in this workspace.')
+    if (overview) {
+      const press = async (key, virtualKey) => {
+        await command('Input.dispatchKeyEvent', { type: 'keyDown', key, code: key, windowsVirtualKeyCode: virtualKey,
+          ...(key === 'Enter' ? { text: '\r' } : {}) })
+        await command('Input.dispatchKeyEvent', { type: 'keyUp', key, code: key, windowsVirtualKeyCode: virtualKey })
+      }
+      await evaluate("document.querySelector('.skip-link').focus()")
+      await press('Enter', 13)
+      await until(() => evaluate("document.activeElement.id === 'main-content' && !location.hash"), 'skip link focuses main content')
+      for (const selector of ['.mobile-navigation', '.account-menu']) {
+        const disclosure = JSON.stringify(selector)
+        const summary = JSON.stringify(selector + ' summary')
+        if (!await evaluate(`document.querySelector(${summary})?.getClientRects().length`)) continue
+        await evaluate(`document.querySelector(${summary}).focus()`)
+        await press('Enter', 13)
+        await until(() => evaluate(`document.querySelector(${disclosure}).open`), 'keyboard disclosure opens')
+        await press('Tab', 9)
+        await press('Escape', 27)
+        await until(() => evaluate(`!document.querySelector(${disclosure}).open &&
+          document.activeElement === document.querySelector(${summary})`), 'Escape closes disclosure and restores focus')
+      }
+    }
+
     await click('main a', 'Create project')
     await title('Create project')
     await fill('name', 'Flood response drill')
@@ -597,8 +637,16 @@ try {
     await title('Sign in to BuildTrace')
     if (await evaluate(`document.body.textContent.includes(${JSON.stringify(fixture.email)})`)) throw new Error('Account residue')
   }
-  console.log('LIVE BROWSER PASS')
+  await new Promise((resolve) => process.stdout.write('LIVE BROWSER PASS\n', resolve))
+} catch (error) {
+  // Emit only driver-generated diagnostic text. Evaluated expressions can contain fixture credentials.
+  const message = error instanceof Error ? error.message : 'Unexpected browser failure'
+  await new Promise((resolve) => process.stderr.write(`${message}\n`, resolve))
+  process.exitCode = 1
 } finally {
   socket?.close()
   chrome.kill()
+  clearTimeout(watchdog)
 }
+// A DevTools socket undergoing its closing handshake must not keep the smoke process alive.
+process.exit(process.exitCode ?? 0)
