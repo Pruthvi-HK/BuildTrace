@@ -463,3 +463,9 @@ Open a project's Overview for a role-aware work briefing and authorized mileston
 ### Accessibility and performance refinement
 
 Phase 6.9 refines keyboard navigation and responsive behavior in the existing BuildTrace interface. Authenticated organization and project screens load on demand. See the [frontend architecture](docs/architecture/STAGE_6_FRONTEND.md#phase-69-accessibility-and-performance-refinement) for measurements and verification scope.
+
+Final frontend acceptance is tracked in the [Stage 6 acceptance matrix](docs/architecture/STAGE_6_ACCEPTANCE.md). It records supported roles, guarded verification and outstanding release checks.
+
+### Stage 6 acceptance
+
+All ten frontend phases are accepted. The React and TypeScript application includes account lifecycle, organization and project administration, milestones, tasks, collaboration, Academic and Corporate evidence workflows, and attributed archived history. Authenticated feature chunks load on demand, and failed route loads leave a recovery action in the shell. Project permissions remain explicit and backend-authoritative. The [acceptance record](docs/architecture/STAGE_6_ACCEPTANCE.md) documents verification, accessibility limitations, bundle measurements and Stage 9 performance deferrals.

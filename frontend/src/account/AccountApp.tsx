@@ -3,6 +3,7 @@ import { lazy, Suspense, useCallback, useEffect, useState } from 'react'
 import { flushSync } from 'react-dom'
 import type { MouseEvent, ReactNode } from 'react'
 import { Shell } from '../ui/Shell'
+import { RouteErrorBoundary } from '../ui/RouteErrorBoundary'
 import { Button, Skeleton } from '../ui/Primitives'
 import { AccountForm } from './AccountForm'
 import type { Field } from './AccountForm'
@@ -238,11 +239,11 @@ export function AccountApp() {
       </div>
     </details>}>
     {workspace ? <div className="org-workspace" tabIndex={-1} key={path}>
-      <Suspense fallback={<Skeleton label="Loading workspace" />}><WorkspaceArea path={workspace} api={controller.organizations} directory={directory} link={link}
-        navigate={navigate} refresh={refreshWorkspaces} claimed={() => finish('Invitation claimed. Sign in with your new password.')} /></Suspense>
+      <RouteErrorBoundary><Suspense fallback={<Skeleton label="Loading workspace" />}><WorkspaceArea path={workspace} api={controller.organizations} directory={directory} link={link}
+        navigate={navigate} refresh={refreshWorkspaces} claimed={() => finish('Invitation claimed. Sign in with your new password.')} /></Suspense></RouteErrorBoundary>
     </div> : project && account ? <div className="org-workspace" tabIndex={-1} key={path}>
-      <Suspense fallback={<Skeleton label="Loading projects" />}><ProjectArea path={project} api={controller.projects} organizationApi={controller.organizations} accountId={account.id} organizations={organizations}
-        directoryState={directory.state} link={link} navigate={navigate} /></Suspense>
+      <RouteErrorBoundary><Suspense fallback={<Skeleton label="Loading projects" />}><ProjectArea path={project} api={controller.projects} organizationApi={controller.organizations} accountId={account.id} organizations={organizations}
+        directoryState={directory.state} link={link} navigate={navigate} /></Suspense></RouteErrorBoundary>
     </div> : <article className="account-sheet" key={path + ':' + view}>
       <h1 tabIndex={-1}>{title}</h1>
       {session.state === 'expired' && <p role="status" className="account-note">Your session ended. Sign in again to continue.</p>}

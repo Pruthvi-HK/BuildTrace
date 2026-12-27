@@ -1,9 +1,10 @@
 # Run from the repository root with the approved test database URL already set.
 param(
-    [ValidateSet('Account','Organizations','Projects','Work','Collaboration','Evidence','Overview')][string]$Scenario = 'Account',
+    [ValidateSet('Account','Organizations','Projects','Work','Collaboration','Evidence','Overview','CorporateEvidence')][string]$Scenario = 'Account',
     [string]$ResumeHttpEvidence,
     [ValidatePattern('^[0-9A-Fa-f]{64}$')][string]$ResumeManifestSha256,
-    [ValidatePattern('^[0-9A-Fa-f]{64}$')][string]$ResumeBrowserDriverSha256
+    [ValidatePattern('^[0-9A-Fa-f]{64}$')][string]$ResumeBrowserDriverSha256,
+    [ValidatePattern('^[0-9A-Fa-f]{64}$')][string]$ExpectedCorporateSnapshotSha256
 )
 $ErrorActionPreference = 'Stop'
 if (-not $env:BUILDTRACE_TEST_DATABASE_URL) { throw 'The approved guarded test database URL is missing.' }
@@ -149,7 +150,7 @@ $browserNode = 'frontend/tests/live_account_smoke.py::test_live_account_smoke'
 $files = @(git ls-files -- backend tests alembic alembic.ini pyproject.toml)
 if ($LASTEXITCODE -ne 0 -or $files.Count -eq 0) { throw 'Cannot enumerate backend sources.' }
 $files += @('frontend/tests/live_account_smoke.py','frontend/tests/live-account-smoke.mjs')
-if ($Scenario -in @('Projects','Work','Collaboration','Evidence','Overview')) {
+if ($Scenario -in @('Projects','Work','Collaboration','Evidence','Overview','CorporateEvidence')) {
     $frontendFiles = @(git ls-files --cached --others --exclude-standard -- frontend/src frontend/index.html frontend/package.json frontend/package-lock.json frontend/vite.config.ts frontend/tsconfig.json frontend/tsconfig.app.json frontend/tsconfig.node.json)
     if ($LASTEXITCODE -ne 0 -or $frontendFiles.Count -eq 0) { throw 'Cannot enumerate frontend sources.' }
     $files += $frontendFiles
@@ -272,6 +273,22 @@ Get-ChildItem -LiteralPath $snapshot -File -Recurse | Get-FileHash |
     Select-Object Hash, Path | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $root 'snapshot-hashes.json') -Encoding utf8
 $snapshotHashes = Get-Content -LiteralPath (Join-Path $root 'snapshot-hashes.json') -Raw | ConvertFrom-Json
 
+if ($Scenario -eq 'CorporateEvidence') {
+    if (-not $ExpectedCorporateSnapshotSha256) { throw 'Corporate evidence requires an explicit snapshot digest.' }
+    $relativeEntries = @($snapshotHashes | ForEach-Object {
+        $relative = $_.Path.Substring($snapshot.Length + 1).Replace('\','/')
+        "$($_.Hash)  $relative"
+    } | Sort-Object)
+    $content = [Text.Encoding]::UTF8.GetBytes(($relativeEntries -join "`n"))
+    $algorithm = [Security.Cryptography.SHA256]::Create()
+    try { $digest = [BitConverter]::ToString($algorithm.ComputeHash($content)).Replace('-','') }
+    finally { $algorithm.Dispose() }
+    if ($digest -cne $ExpectedCorporateSnapshotSha256.ToUpperInvariant()) {
+        throw "Corporate snapshot digest mismatch: $digest"
+    }
+    Write-Host "Corporate snapshot verified: $($snapshotHashes.Count) entries, $digest"
+}
+
 # Read-only identity, 0020, prepared protocol, database cleanliness and Alembic checks.
 & $guard -GateName E
 $environment = @{}
@@ -301,7 +318,7 @@ try {
     $env:EVIDENCE_SCANNER_MODE = 'disabled'
     $env:EVIDENCE_STORAGE_ROOT = Join-Path $root 'storage'
     $env:PYTHONDONTWRITEBYTECODE = '1'
-    if (-not $ResumeHttpEvidence) {
+    if (-not $ResumeHttpEvidence -and $Scenario -ne 'CorporateEvidence') {
         Invoke-AccountSelection 'account-http' $targets $httpNodes
         Push-Location -LiteralPath $repo
         try { & $guard -GateName E } finally { Pop-Location }
@@ -309,7 +326,7 @@ try {
     $env:PYTHONPATH = $snapshot + [IO.Path]::PathSeparator + (Join-Path $snapshot 'tests')
     $env:BT_LIVE_SCENARIO = $Scenario.ToLowerInvariant()
     Invoke-AccountSelection 'account-browser' @('-s','-p','conftest','frontend/tests/live_account_smoke.py') @($browserNode)
-    if ($Scenario -in @('Projects','Work','Collaboration','Evidence','Overview')) {
+    if ($Scenario -in @('Projects','Work','Collaboration','Evidence','Overview','CorporateEvidence')) {
         foreach ($entry in $snapshotHashes) {
             $relative = $entry.Path.Substring($snapshot.Length + 1)
             if ((Get-FileHash -LiteralPath $entry.Path).Hash -cne $entry.Hash -or

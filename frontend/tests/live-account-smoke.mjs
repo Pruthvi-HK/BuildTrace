@@ -76,10 +76,39 @@ try {
   }
   const title = (value) => until(() => evaluate(`document.querySelector('h1')?.textContent === ${JSON.stringify(value)}`), 'expected page heading')
   const text = (value) => until(() => evaluate(`document.querySelector('main')?.textContent.includes(${JSON.stringify(value)})`), 'expected page content')
+  const corporate = fixture.scenario === 'corporateevidence'
+  async function key(key, code, virtualKey) {
+    await command('Input.dispatchKeyEvent', { type: 'keyDown', key, code, windowsVirtualKeyCode: virtualKey,
+      ...(key === 'Enter' ? { text: '\r' } : {}) })
+    await command('Input.dispatchKeyEvent', { type: 'keyUp', key, code, windowsVirtualKeyCode: virtualKey })
+  }
+
+  async function tabTo(find, checkpoint) {
+    await until(() => evaluate(`(() => {
+      const node = ${find}
+      return Boolean(node && !node.matches(':disabled') && node.getClientRects().length)
+    })()`), checkpoint)
+    for (let i = 0; i < 90; i++) {
+      if (await evaluate(`document.activeElement === (${find})`)) return
+      await key('Tab', 'Tab', 9)
+    }
+    throw new Error(`Keyboard could not reach ${checkpoint}`)
+  }
+
+  async function typeField(selector, value) {
+    await tabTo(`document.querySelector(${JSON.stringify(selector)})`, selector)
+    await command('Input.insertText', { text: value })
+  }
+
   async function click(selector, label) {
     const find = label === undefined
       ? `document.querySelector(${JSON.stringify(selector)})`
       : `[...document.querySelectorAll(${JSON.stringify(selector)})].find(node => node.textContent.trim() === ${JSON.stringify(label)})`
+    if (corporate) {
+      await tabTo(find, label ?? selector)
+      await key('Enter', 'Enter', 13)
+      return
+    }
     await until(() => evaluate(`(() => {
       const node = ${find}
       if (!node || node.matches(':disabled') || node.getClientRects().length === 0) return false
@@ -93,12 +122,17 @@ try {
     input.dispatchEvent(new Event('input', { bubbles: true }))
   })()`)
   async function login(password, email = fixture.email) {
-    await fill('email', email)
-    await fill('password', password)
+    if (corporate) {
+      await typeField('input[name=email]', email)
+      await typeField('input[name=password]', password)
+    } else {
+      await fill('email', email)
+      await fill('password', password)
+    }
     await click('button[type=submit]')
   }
 
-  if (fixture.scenario === 'evidence') {
+  if (fixture.scenario === 'evidence' || corporate) {
     if (fixture.width) {
       await command('Emulation.setDeviceMetricsOverride', { width: fixture.width, height: 900, deviceScaleFactor: 1, mobile: false })
     }
@@ -114,6 +148,43 @@ try {
       return true
     })()`), 'enabled field ' + selector)
     const check = (expression, label) => until(() => evaluate(expression), label)
+    const employee = { email: fixture.employee_email, password: fixture.employee_password }
+    const supervisor = { email: fixture.reviewer_email, password: fixture.reviewer_password }
+    const manager = { email: fixture.email, password: fixture.password }
+    async function switchCorporate(path, account, role) {
+      await visit(path)
+      await title('Sign in to BuildTrace')
+      await login(account.password, account.email)
+      await title('Breakwater inspection')
+      await check(`document.querySelector('.org-meta')?.textContent.includes(${JSON.stringify(role)})`, 'expected project role')
+      await click('.account-menu:not([open]) summary')
+      await check(`document.querySelector('.account-menu[open] p')?.textContent === ${JSON.stringify(account.email)}`, 'expected signed-in identity')
+      await key('Escape', 'Escape', 27)
+      await check("!document.querySelector('.account-menu').open && document.activeElement === document.querySelector('.account-menu summary')", 'account disclosure focus restored')
+    }
+
+    async function reviewStatus(account, path, method, expectedDetail) {
+      const auth = await fetch(fixture.origin + '/api/v1/auth/login', {
+        method: 'POST', body: new URLSearchParams({ username: account.email, password: account.password }),
+        signal: AbortSignal.timeout(5000),
+      })
+      if (!auth.ok) throw new Error('Could not authenticate authorization probe')
+      const { access_token: token } = await auth.json()
+      if (!token) throw new Error('Authorization probe credential missing')
+      const response = await fetch(fixture.origin + '/api/v1' + path, {
+        method, headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+        body: method === 'POST' ? JSON.stringify({ decision: 'approved', feedback: 'Authorization probe.' }) : undefined,
+        signal: AbortSignal.timeout(5000),
+      })
+      if (expectedDetail) {
+        const { detail } = await response.json()
+        if (detail !== expectedDetail) throw new Error('Unexpected authorization denial reason')
+      } else {
+        await response.body?.cancel()
+      }
+      return response.status
+    }
+
     await visit('/projects')
     await title('Sign in to BuildTrace')
     await login(fixture.password)
@@ -123,32 +194,61 @@ try {
     await click(mobile ? '.mobile-navigation[open] nav button' : '.rail-nav button', 'Projects')
     await click('main a', 'Create project')
     await title('Create project')
-    await fill('name', 'Breakwater inspection')
+    if (corporate) {
+      await typeField('input[name=name]', 'Breakwater inspection')
+      await assign('select[name=type]', 'corporate')
+    } else {
+      await fill('name', 'Breakwater inspection')
+    }
     await click('main button[type=submit]')
     await title('Breakwater inspection')
     await section('Members')
     await click('main button', 'Add project member')
     await dialog('Add project member')
-    await assign('dialog input[name=account]', fixture.member)
+    if (corporate) await typeField('dialog input[name=account]', fixture.member)
+    else await assign('dialog input[name=account]', fixture.member)
     await assign('dialog select[name=role]', 'faculty_mentor')
     await submit()
-    await check(`Array.from(document.querySelectorAll('tbody tr')).some(row => row.textContent.includes(${JSON.stringify(fixture.reviewer_email)}) && row.textContent.includes('Faculty Mentor'))`, 'recorded reviewer membership')
+    await check(`Array.from(document.querySelectorAll('tbody tr')).some(row => row.textContent.includes(${JSON.stringify(fixture.reviewer_email)}) && row.textContent.includes(${JSON.stringify(corporate ? 'Supervisor' : 'Faculty Mentor')}))`, 'recorded reviewer membership')
+    if (corporate) {
+      await text('Project Manager')
+      await click('main button', 'Add project member')
+      await dialog('Add project member')
+      await typeField('dialog input[name=account]', fixture.employee_id)
+      await assign('dialog select[name=role]', 'student')
+      await submit()
+      await check(`Array.from(document.querySelectorAll('tbody tr')).some(row => row.textContent.includes(${JSON.stringify(employee.email)}) && row.textContent.includes('Employee'))`, 'recorded employee membership')
+    }
     await section('Tasks')
     await click('main button', 'Create task')
     await dialog('Create task')
-    await assign('dialog input[name=title]', 'Check tide marks')
-    const owner = await evaluate(`[...document.querySelector('dialog select[name=assignee]').options].find(option => option.textContent.includes(${JSON.stringify(fixture.email)}))?.value`)
+    if (corporate) await typeField('dialog input[name=title]', 'Check tide marks')
+    else await assign('dialog input[name=title]', 'Check tide marks')
+    const owner = await evaluate(`[...document.querySelector('dialog select[name=assignee]').options].find(option => option.textContent.includes(${JSON.stringify(corporate ? employee.email : fixture.email)}))?.value`)
     if (!owner) throw new Error('Eligible accountable assignee missing')
     await assign('dialog select[name=assignee]', owner)
     await submit()
     await check("document.querySelector('main section h2')?.textContent === 'Check tide marks'", 'created task')
     const taskPath = await evaluate('location.pathname')
     const project = taskPath.split('/').slice(0, 3).join('/')
+    if (corporate) {
+      await switchCorporate(taskPath, employee, 'Employee')
+      await check("document.querySelector('main section h2')?.textContent === 'Check tide marks'", 'employee assigned task')
+      if (await reviewStatus(employee, project + '/review-queue', 'GET') !== 403) {
+        throw new Error('Employee review queue authorization changed')
+      }
+    }
     await click('.evidence-section > details > summary', 'Evidence')
     await text('No evidence has been submitted.')
     await click('.evidence-section button', 'Submit evidence')
     await dialog('Submit evidence')
-    await assign('dialog textarea', 'First tide mark reading.')
+    if (corporate) {
+      await submit()
+      await check("document.querySelector('dialog[open] textarea')?.validity.valueMissing && document.activeElement === document.querySelector('dialog[open] textarea')", 'required evidence explanation')
+      await typeField('dialog textarea', 'First tide mark reading.')
+    } else {
+      await assign('dialog textarea', 'First tide mark reading.')
+    }
     const documentRoot = await command('DOM.getDocument', {})
     const picker = await command('DOM.querySelector', { nodeId: documentRoot.root.nodeId, selector: 'dialog[open] input[type=file]' })
     if (!picker.nodeId) throw new Error('Attachment picker missing')
@@ -156,61 +256,121 @@ try {
     await check("document.querySelector('dialog .evidence-records')?.textContent.includes('field-notes.txt')", 'locally selected attachment')
     await submit()
     await check("document.querySelector('.evidence-explanation')?.textContent === 'First tide mark reading.'", 'first recorded submission')
-    await text('Ask another authorized reviewer')
+    if (!corporate) await text('Ask another authorized reviewer')
     const first = await evaluate('location.pathname')
+    if (corporate) {
+      await click('details > summary', 'Submission ID')
+      await check(`[...document.querySelectorAll('main .project-account-id')].some(node => node.textContent === ${JSON.stringify(first.split('/').at(-1))})`, 'server-confirmed submission identity')
+      if (!first.startsWith(project + '/submissions/') || await reviewStatus(employee, first + '/reviews', 'POST') !== 403) {
+        throw new Error('Employee review write authorization changed')
+      }
+    }
     const switchAccount = async (path, reviewer) => {
       await visit(path)
       await title('Sign in to BuildTrace')
       await login(reviewer ? fixture.reviewer_password : fixture.password, reviewer ? fixture.reviewer_email : fixture.email)
       await title('Breakwater inspection')
     }
-    await switchAccount(project + '/review-queue', true)
+    if (corporate) await switchCorporate(project + '/review-queue', supervisor, 'Supervisor')
+    else await switchAccount(project + '/review-queue', true)
     await click('tbody a', 'First tide mark reading.')
+    if (corporate) await check(`location.pathname === ${JSON.stringify(first)}`, 'queue opened exact employee submission')
     await text('Awaiting review')
     await command('Page.setDownloadBehavior', { behavior: 'allow', downloadPath: fixture.downloads })
     await click('button[aria-label="Download field-notes.txt"]')
-    await until(async () => (await readFile(join(fixture.downloads, 'field-notes.txt'), 'utf8')) === fixture.contents, 'authorized download bytes')
-    await click('.evidence-actions button', 'Reject evidence')
-    await dialog('Reject evidence')
-    await submit()
-    await check("document.querySelector('dialog[open] [role=alert]')?.textContent.includes('Enter feedback')", 'required reviewer feedback')
-    await assign('dialog textarea', 'Include the waterline reference point.')
-    await submit()
-    await text('Rejected decision recorded.')
-    await text('Include the waterline reference point.')
-    await switchAccount(first, false)
-    await text('Include the waterline reference point.')
-    await click('.evidence-section button', 'Submit new evidence')
-    await dialog('Submit new evidence')
-    await assign('dialog textarea', 'Second reading with a waterline reference.')
-    await submit()
-    await check(`location.pathname !== ${JSON.stringify(first)} && document.querySelector('.evidence-explanation')?.textContent === 'Second reading with a waterline reference.'`, 'new recorded submission')
-    const second = await evaluate('location.pathname')
-    if (first === second) throw new Error('Resubmission did not create a fresh identity')
-    await switchAccount(project + '/review-queue', true)
-    await click('tbody a', 'Second reading with a waterline reference.')
-    await click('.evidence-actions button', 'Approve evidence')
-    await dialog('Approve evidence')
-    await submit()
-    await text('Approved decision recorded.')
-    await section('Review queue')
-    await text('No submissions are awaiting review.')
-    await switchAccount(taskPath, false)
-    await click('.evidence-section > details > summary', 'Evidence')
-    await check("Array.from(document.querySelectorAll('tbody tr')).some(row => row.textContent.includes('First tide mark reading.') && row.textContent.includes('Rejected')) && Array.from(document.querySelectorAll('tbody tr')).some(row => row.textContent.includes('Second reading with a waterline reference.') && row.textContent.includes('Approved'))", 'both immutable submissions in task register')
-    await section('Settings')
-    await click('main button', 'Archive project')
-    await dialog('Archive project')
-    await submit()
-    await text('Archived records are read-only.')
-    await section('Tasks')
-    await click('tbody a', 'Check tide marks')
-    await click('.evidence-section > details > summary', 'Evidence')
-    await click('tbody a', 'First tide mark reading.')
-    await text('Evidence history is read-only')
-    await text('Include the waterline reference point.')
-    if (await evaluate("Array.from(document.querySelectorAll('main button')).some(button => button.textContent === 'Submit new evidence')")) {
-      throw new Error('Archived submission still offers resubmission')
+    await until(async () => {
+      try {
+        return (await readFile(join(fixture.downloads, 'field-notes.txt'), 'utf8')) === fixture.contents
+      } catch (error) {
+        if (error?.code === 'ENOENT') return false
+        throw error
+      }
+    }, 'authorized download bytes')
+    if (corporate) {
+      const feedback = 'Record the waterline reference point.'
+      const outcome = () => check(`[...document.querySelectorAll('.project-trace li')].some(row =>
+        row.textContent.includes('Rejected') && row.textContent.includes(${JSON.stringify(feedback)}) &&
+        row.textContent.includes(${JSON.stringify(supervisor.email)}))`, 'attributed supervisor decision')
+      await click('.evidence-actions button', 'Reject evidence')
+      await dialog('Reject evidence')
+      await key('Escape', 'Escape', 27)
+      await check("!document.querySelector('dialog[open]') && document.activeElement?.textContent === 'Reject evidence'", 'review dialog focus restored')
+      await click('.evidence-actions button', 'Reject evidence')
+      await dialog('Reject evidence')
+      await submit()
+      await check("document.querySelector('dialog[open] [role=alert]')?.textContent.includes('Enter feedback')", 'required review feedback')
+      await typeField('dialog textarea', feedback)
+      await submit()
+      await outcome()
+      await switchCorporate(first, employee, 'Employee')
+      await outcome()
+      if (await evaluate("Boolean(document.querySelector('.evidence-actions'))")) throw new Error('Employee has review actions')
+      await switchCorporate(project + '/settings', manager, 'Project Manager')
+      await click('main button', 'Archive project')
+      await dialog('Archive project')
+      await submit()
+      await text('Archived records are read-only.')
+      await switchCorporate(first, supervisor, 'Supervisor')
+      await text('Evidence history is read-only')
+      await outcome()
+      if (await reviewStatus(supervisor, first + '/reviews', 'POST', 'Archived projects are read-only') !== 409) {
+        throw new Error('Archived project review write authorization changed')
+      }
+      await switchCorporate(first, employee, 'Employee')
+      await text('Evidence history is read-only')
+      await outcome()
+      if (await evaluate("[...document.querySelectorAll('main button')].some(node => node.textContent === 'Submit new evidence')")) {
+        throw new Error('Archived project offers another evidence submission')
+      }
+      await click('.evidence-meta a', 'Check tide marks')
+      await click('main a', 'Open task activity')
+      await check(`location.pathname === ${JSON.stringify(project + '/activity/' + taskPath.split('/').at(-1))}`, 'archived task activity route')
+      await click('main a', 'Open associated task')
+      await check(`location.pathname === ${JSON.stringify(taskPath)}`, 'return to assigned task')
+      await new Promise((resolve) => process.stdout.write('CORPORATE EVIDENCE PASS\n', resolve))
+    } else {
+      await click('.evidence-actions button', 'Reject evidence')
+      await dialog('Reject evidence')
+      await submit()
+      await check("document.querySelector('dialog[open] [role=alert]')?.textContent.includes('Enter feedback')", 'required reviewer feedback')
+      await assign('dialog textarea', 'Include the waterline reference point.')
+      await submit()
+      await text('Rejected decision recorded.')
+      await text('Include the waterline reference point.')
+      await switchAccount(first, false)
+      await text('Include the waterline reference point.')
+      await click('.evidence-section button', 'Submit new evidence')
+      await dialog('Submit new evidence')
+      await assign('dialog textarea', 'Second reading with a waterline reference.')
+      await submit()
+      await check(`location.pathname !== ${JSON.stringify(first)} && document.querySelector('.evidence-explanation')?.textContent === 'Second reading with a waterline reference.'`, 'new recorded submission')
+      const second = await evaluate('location.pathname')
+      if (first === second) throw new Error('Resubmission did not create a fresh identity')
+      await switchAccount(project + '/review-queue', true)
+      await click('tbody a', 'Second reading with a waterline reference.')
+      await click('.evidence-actions button', 'Approve evidence')
+      await dialog('Approve evidence')
+      await submit()
+      await text('Approved decision recorded.')
+      await section('Review queue')
+      await text('No submissions are awaiting review.')
+      await switchAccount(taskPath, false)
+      await click('.evidence-section > details > summary', 'Evidence')
+      await check("Array.from(document.querySelectorAll('tbody tr')).some(row => row.textContent.includes('First tide mark reading.') && row.textContent.includes('Rejected')) && Array.from(document.querySelectorAll('tbody tr')).some(row => row.textContent.includes('Second reading with a waterline reference.') && row.textContent.includes('Approved'))", 'both immutable submissions in task register')
+      await section('Settings')
+      await click('main button', 'Archive project')
+      await dialog('Archive project')
+      await submit()
+      await text('Archived records are read-only.')
+      await section('Tasks')
+      await click('tbody a', 'Check tide marks')
+      await click('.evidence-section > details > summary', 'Evidence')
+      await click('tbody a', 'First tide mark reading.')
+      await text('Evidence history is read-only')
+      await text('Include the waterline reference point.')
+      if (await evaluate("Array.from(document.querySelectorAll('main button')).some(button => button.textContent === 'Submit new evidence')")) {
+        throw new Error('Archived submission still offers resubmission')
+      }
     }
   } else if (fixture.scenario === 'collaboration') {
     if (fixture.width) {

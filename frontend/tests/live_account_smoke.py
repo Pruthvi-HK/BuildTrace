@@ -15,7 +15,7 @@ import pytest
 
 @pytest.fixture
 def evidence_browser_files(session, tmp_path, monkeypatch):
-    if os.environ.get("BT_LIVE_SCENARIO") != "evidence":
+    if os.environ.get("BT_LIVE_SCENARIO") not in {"evidence", "corporateevidence"}:
         yield {}
         return
 
@@ -72,7 +72,7 @@ def test_live_account_smoke(session, tmp_path, evidence_browser_files):
     scenario = os.environ.get("BT_LIVE_SCENARIO", "account")
     member = None
     member_password = secrets.token_urlsafe(24)
-    if scenario in {"projects", "collaboration", "evidence"}:
+    if scenario in {"projects", "collaboration", "evidence", "corporateevidence"}:
         member = User(
             email=f"phase64-{secrets.token_hex(8)}@example.com",
             password_hash=hash_password(member_password),
@@ -83,6 +83,23 @@ def test_live_account_smoke(session, tmp_path, evidence_browser_files):
         session.flush()
     member_id = str(member.id) if member else None
     member_email = member.email if member else None
+    reviewer = scenario in {"evidence", "corporateevidence"}
+    employee_details = {}
+    if scenario == "corporateevidence":
+        employee_password = secrets.token_urlsafe(24)
+        employee = User(
+            email=f"phase610-{secrets.token_hex(8)}@example.com",
+            password_hash=hash_password(employee_password),
+            email_verification_state=EmailVerificationState.VERIFIED,
+            email_verified_at=datetime.now(UTC),
+        )
+        session.add(employee)
+        session.flush()
+        employee_details = {
+            "employee_id": str(employee.id),
+            "employee_email": employee.email,
+            "employee_password": employee_password,
+        }
     session.commit()
     session.close()
     app.mount("/assets", StaticFiles(directory=assets / "assets"), name="smoke-assets")
@@ -125,8 +142,9 @@ def test_live_account_smoke(session, tmp_path, evidence_browser_files):
                         replacement=replacement,
                         scenario=scenario,
                         member=member_id,
-                        reviewer_email=member_email if scenario == "evidence" else None,
-                        reviewer_password=member_password if scenario == "evidence" else None,
+                        reviewer_email=member_email if reviewer else None,
+                        reviewer_password=member_password if reviewer else None,
+                        **employee_details,
                         **evidence_browser_files,
                     )
                 ),
@@ -137,6 +155,9 @@ def test_live_account_smoke(session, tmp_path, evidence_browser_files):
             )
             assert result.returncode == 0, "Chromium failed a live account checkpoint"
             assert "LIVE BROWSER PASS" in result.stdout
+            if scenario == "corporateevidence":
+                assert "CORPORATE EVIDENCE PASS" in result.stdout
+                print("CORPORATE EVIDENCE PASS")
             print("LIVE BROWSER PASS")
         finally:
             server.should_exit = True

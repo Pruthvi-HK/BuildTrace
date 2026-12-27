@@ -339,3 +339,15 @@ The accepted guarded resume reused ten HTTP passes and completed one live Chromi
 The original HTTP parser rejected pytest's optional parenthesized clock duration. A later browser attempt reached the Python subprocess deadline. The driver now bounds DevTools waits, has an internal scenario deadline and explicitly exits after closing browser resources. The accepted live scenario exercises skip navigation and Escape focus restoration. The synthetic rehearsal also exercised delayed feature chunks and API responses. The local suite includes 49 frontend tests. On Windows, run the standalone evidence validator check with `powershell.exe -NoProfile -File frontend/tests/evidence-validator.test.ps1` from the repository root. It covers both summary formats and rejects missing, duplicated, incorrect and non-passing results, truncated logs and altered runner metadata.
 
 Phase 6.10 carries forward representative keyboard-only workflows, browser zoom, Firefox and WebKit where available, actual screen-reader testing where available, broader performance traces and integrated cross-feature acceptance.
+
+## Phase 6.10 integrated acceptance
+
+The authenticated workspace and project views use a route-scoped error boundary around their lazy loading fallback. A failed chunk leaves the authenticated shell available with a generic recovery action. The protected view is cleared on failure. The browser evidence driver distinguishes a file that has yet to appear from other filesystem errors while checking exact download bytes.
+
+The [acceptance matrix](STAGE_6_ACCEPTANCE.md) documents workflow scope, verification results and remaining release blocks. The owner procedure retains the approved database identity checks and existing guarded browser runner.
+
+### Delivered Stage 6 architecture
+
+The accepted frontend covers all ten Stage 6 phases, including account lifecycle, role-aware independent and organization-linked workspaces, collaboration, evidence reviews and archived activity. The register-and-trail design uses shared typography, responsive layout and light and dark theme tokens. Its authenticated feature chunks load by route, with an error boundary preserving the shell after a chunk failure. Backend authorization remains the authority for membership, role, evidence and archived access.
+
+The academic Evidence and corporate Employee-to-Supervisor journeys passed in guarded Chromium, including isolated test storage teardown. The scoped browser verifier retains bounded waits, containment, heartbeat and snapshot checks. The [final acceptance record](STAGE_6_ACCEPTANCE.md) contains the scenario accounting, viewport and keyboard evidence, measured asset and transfer sizes, and deferred Stage 9 work.
