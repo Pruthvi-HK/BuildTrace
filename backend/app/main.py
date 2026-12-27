@@ -25,6 +25,7 @@ SUPPORTED_DATABASE_REVISIONS = frozenset(
         "0018_invitation_integrity",
         "0019_project_tenant_integrity",
         "0020_task_collaboration",
+        "0021_reporting_notifications",
     }
 )
 REQUIRED_PHASE6_DATABASE_REVISION = "0019_project_tenant_integrity"
@@ -80,10 +81,11 @@ def validate_security_compatibility() -> str:
             )
         ):
             raise RuntimeError("Database security protocol is unavailable or unsupported")
-        if (
-            schema_capability == "account_security_v4"
-            and revision not in {REQUIRED_PHASE6_DATABASE_REVISION, "0020_task_collaboration"}
-        ):
+        if schema_capability == "account_security_v4" and revision not in {
+            REQUIRED_PHASE6_DATABASE_REVISION,
+            "0020_task_collaboration",
+            "0021_reporting_notifications",
+        }:
             raise RuntimeError("Database security protocol is unavailable or unsupported")
         if schema_capability in {
             "account_security_v2",

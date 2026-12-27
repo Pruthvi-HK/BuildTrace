@@ -3122,6 +3122,7 @@ class TaskActivity(SQLModel, table=True):
             "'assignee_changed', 'milestone_changed')",
             name="ck_task_activities_valid_event_type",
         ),
+        UniqueConstraint("id", "task_id", name="uq_task_activity_id_task"),
         Index("ix_task_activities_task_created", "task_id", "created_at"),
     )
 

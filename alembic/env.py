@@ -5,6 +5,7 @@ from sqlalchemy import engine_from_config, pool
 
 from alembic import context
 from backend.app import collaboration_models as _collaboration_models  # noqa: F401
+from backend.app import notification_models as _notification_models  # noqa: F401
 from backend.app.config import get_settings
 from backend.app.migration_database import migration_database_url
 from backend.app.models import SQLModel

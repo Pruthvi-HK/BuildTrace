@@ -69,7 +69,7 @@ MAX_PROJECT_DEPENDENCIES = 5000
 def _require_schema(session: Session) -> None:
     configure_evidence_transaction(session)
     revision = session.exec(text("SELECT version_num FROM alembic_version")).scalar_one_or_none()
-    if revision != "0020_task_collaboration":
+    if revision not in {"0020_task_collaboration", "0021_reporting_notifications"}:
         raise NotFoundError("Task collaboration is unavailable")
 
 

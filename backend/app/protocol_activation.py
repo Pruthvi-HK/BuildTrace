@@ -26,6 +26,7 @@ SUPPORTED_SCHEMA_REVISIONS = frozenset(
         "0018_invitation_integrity",
         "0019_project_tenant_integrity",
         "0020_task_collaboration",
+        "0021_reporting_notifications",
     }
 )
 REQUIRED_CAPABILITY = "account_security_v4"

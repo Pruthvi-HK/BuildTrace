@@ -469,3 +469,7 @@ Final frontend acceptance is tracked in the [Stage 6 acceptance matrix](docs/arc
 ### Stage 6 acceptance
 
 All ten frontend phases are accepted. The React and TypeScript application includes account lifecycle, organization and project administration, milestones, tasks, collaboration, Academic and Corporate evidence workflows, and attributed archived history. Authenticated feature chunks load on demand, and failed route loads leave a recovery action in the shell. Project permissions remain explicit and backend-authoritative. The [acceptance record](docs/architecture/STAGE_6_ACCEPTANCE.md) documents verification, accessibility limitations, bundle measurements and Stage 9 performance deferrals.
+
+### Stage 7.1 reporting and notification foundation
+
+Project task summaries use existing project authorization and the task register's role boundaries. Revision `0021_reporting_notifications` adds internal assignment events and recipient records. See the [Stage 7 architecture](docs/architecture/STAGE_7_ARCHITECTURE.md) for metric definitions, planned dashboards and delivery, and the guarded verification procedure.
