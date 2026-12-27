@@ -400,6 +400,7 @@ class OrganizationMembership(SQLModel, table=True):
 class OrganizationMembershipEpisode(SQLModel, table=True):
     __tablename__ = "organization_membership_episodes"
     __table_args__ = (
+        UniqueConstraint("organization_id", "id", name="uq_org_notice_source_scope"),
         CheckConstraint(
             "role IN ('owner', 'admin', 'member')", name="ck_org_membership_episodes_valid_role"
         ),
@@ -3081,6 +3082,7 @@ class EvidenceReview(SQLModel, table=True):
 
     __tablename__ = "evidence_reviews"
     __table_args__ = (
+        UniqueConstraint("project_id", "id", name="uq_evidence_notice_review_scope"),
         UniqueConstraint("submission_id", name="uq_evidence_reviews_submission"),
         ForeignKeyConstraint(
             ["submission_id", "project_id"],

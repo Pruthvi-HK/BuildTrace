@@ -556,6 +556,10 @@ def _task_response(task: Task) -> TaskRead:
     )
 
 
+def _notification_schema_revision(session: Session) -> str | None:
+    return session.execute(text("SELECT version_num FROM alembic_version")).scalar_one_or_none()
+
+
 def _add_task_activity(
     session: Session,
     task: Task,
@@ -563,16 +567,47 @@ def _add_task_activity(
     event_type: TaskActivityType,
     old_values: dict[str, object],
     new_values: dict[str, object],
+    *,
+    notify: bool = False,
 ) -> None:
-    session.add(
-        TaskActivity(
-            task_id=task.id,
-            actor_user_id=actor_id,
-            event_type=event_type,
-            old_values=old_values,
-            new_values=new_values,
-        )
+    activity = TaskActivity(
+        task_id=task.id,
+        actor_user_id=actor_id,
+        event_type=event_type,
+        old_values=old_values,
+        new_values=new_values,
     )
+    session.add(activity)
+    if event_type == TaskActivityType.STATUS_CHANGED:
+        from backend.app.notification_catalogue import record_event
+        from backend.app.notification_models import NotificationKind
+
+        record_event(
+            session,
+            NotificationKind.WATCHED_TASK_STATUS,
+            actor_id,
+            project_id=task.project_id,
+            task_id=task.id,
+            activity_id=activity.id,
+            fanout_pending=True,
+        )
+    if (
+        notify
+        and event_type in {TaskActivityType.CREATED, TaskActivityType.ASSIGNEE_CHANGED}
+        and task.assignee_user_id != actor_id
+        and task.assignee_user_id is not None
+        and _notification_schema_revision(session)
+        in {
+            "0022_notification_jobs",
+            "0023_milestone_status_history",
+            "0024_notification_catalogue",
+            "0025_notification_fanout_retry",
+        }
+    ):
+        from backend.app.notifications import project_assignment_event
+
+        session.flush()
+        project_assignment_event(session, task.project_id, activity.id, actor_id, enqueue=True)
 
 
 def _require_active_leader(session: Session, project_id: UUID, actor_id: UUID) -> Membership:
@@ -1168,6 +1203,42 @@ def create_milestone(
     return response
 
 
+def _record_milestone_transition(
+    session: Session, milestone: Milestone, previous: MilestoneStatus, actor_id: UUID
+) -> None:
+    if milestone.status == previous:
+        return
+    if _notification_schema_revision(session) not in {
+        "0023_milestone_status_history",
+        "0024_notification_catalogue",
+        "0025_notification_fanout_retry",
+    }:
+        return
+    from backend.app.notification_models import MilestoneStatusTransition
+
+    transition = MilestoneStatusTransition(
+        project_id=milestone.project_id,
+        milestone_id=milestone.id,
+        actor_user_id=actor_id,
+        previous_status=previous,
+        new_status=milestone.status,
+        occurred_at=milestone.updated_at,
+    )
+    session.add(transition)
+    if milestone.status == MilestoneStatus.COMPLETED:
+        from backend.app.notification_catalogue import record_event
+        from backend.app.notification_models import NotificationKind
+
+        record_event(
+            session,
+            NotificationKind.MILESTONE_COMPLETED,
+            actor_id,
+            project_id=milestone.project_id,
+            milestone_transition_id=transition.id,
+            fanout_pending=True,
+        )
+
+
 def update_milestone(
     session: Session,
     actor_id: UUID,
@@ -1196,9 +1267,11 @@ def update_milestone(
             ).one()
             if incomplete_count:
                 raise ConflictError("All milestone tasks must be completed first")
+        previous = milestone.status
         for field, value in changes.items():
             setattr(milestone, field, value)
         milestone.updated_at = _database_now(session)
+        _record_milestone_transition(session, milestone, previous, actor_id)
         session.flush()
         _organization_project_audit(
             session,
@@ -1276,7 +1349,7 @@ def _validate_task_milestone(
 
 
 def _create_task_locked(
-    session: Session, project: Project, actor_id: UUID, data: TaskCreate
+    session: Session, project: Project, actor_id: UUID, data: TaskCreate, *, notify: bool = False
 ) -> Task:
     project_id = project.id
     _validate_task_milestone(session, project_id, data.milestone_id, TaskStatus.TODO)
@@ -1311,6 +1384,7 @@ def _create_task_locked(
                 "milestone_id",
             ),
         ),
+        notify=notify,
     )
     session.flush()
     _organization_project_audit(
@@ -1330,7 +1404,9 @@ def create_task(session: Session, actor_id: UUID, project_id: UUID, data: TaskCr
         _require_active_leader(session, project_id, actor_id)
         _require_writable(project)
         _require_eligible_assignee(session, project_id, data.assignee_user_id)
-        response = _task_response(_create_task_locked(session, project, actor_id, data))
+        response = _task_response(
+            _create_task_locked(session, project, actor_id, data, notify=True)
+        )
     return response
 
 
@@ -1542,6 +1618,9 @@ def update_task(
         ):
             target_milestone.status = MilestoneStatus.IN_PROGRESS
             target_milestone.updated_at = transition_time
+            _record_milestone_transition(
+                session, target_milestone, MilestoneStatus.COMPLETED, actor_id
+            )
             auto_reopened_milestone = target_milestone
         elif (
             target_milestone is not None
@@ -1598,6 +1677,7 @@ def update_task(
                     TaskActivityType.ASSIGNEE_CHANGED,
                     {"assignee_user_id": old_snapshot["assignee_user_id"]},
                     {"assignee_user_id": new_snapshot["assignee_user_id"]},
+                    notify=True,
                 )
             if "milestone_id" in changed_fields:
                 _add_task_activity(
@@ -1778,6 +1858,17 @@ def create_evidence_submission(
             status=EvidenceSubmissionStatus.SUBMITTED,
         )
         session.add(submission)
+        from backend.app.notification_catalogue import record_event
+        from backend.app.notification_models import NotificationKind
+
+        record_event(
+            session,
+            NotificationKind.EVIDENCE_SUBMITTED,
+            actor_id,
+            project_id=project_id,
+            submission_id=submission.id,
+            fanout_pending=True,
+        )
         session.flush()
         files = [
             EvidenceFile(
@@ -1994,6 +2085,17 @@ def create_evidence_review(
             feedback=data.feedback,
         )
         session.add(review)
+        from backend.app.notification_catalogue import record_event
+        from backend.app.notification_models import NotificationKind
+
+        record_event(
+            session,
+            NotificationKind("evidence_" + review.decision),
+            actor_id,
+            project_id=project_id,
+            review_id=review.id,
+            fanout_pending=True,
+        )
         session.flush()
         _organization_project_audit(
             session,
@@ -2263,6 +2365,8 @@ def add_project_member(
     project_id: UUID,
     user_id: UUID,
     role: ProjectRole,
+    *,
+    notify: bool = False,
 ) -> Membership:
     if role == ProjectRole.LEADER:
         raise ConflictError("A Leader can only be appointed through leadership transfer")
@@ -2326,6 +2430,13 @@ def add_project_member(
         if project.organization_id is not None and membership.organization_membership_id is None:
             raise NotFoundError("Project not found")
         session.add(membership)
+        if notify:
+            from backend.app.notification_catalogue import enqueue_member_notice
+            from backend.app.notification_models import NotificationKind
+
+            enqueue_member_notice(
+                session, NotificationKind.PROJECT_MEMBER_ADDED, actor_id, membership
+            )
         _organization_project_audit(
             session,
             project,
@@ -2344,6 +2455,8 @@ def change_member_role(
     project_id: UUID,
     user_id: UUID,
     role: ProjectRole,
+    *,
+    notify: bool = False,
 ) -> Membership:
     if role == ProjectRole.LEADER:
         raise ConflictError("Leadership can only be changed through leadership transfer")
@@ -2379,6 +2492,11 @@ def change_member_role(
             **current_project_membership_provenance(session, project, user_id),
         )
         session.add(updated)
+        if notify:
+            from backend.app.notification_catalogue import enqueue_member_notice
+            from backend.app.notification_models import NotificationKind
+
+            enqueue_member_notice(session, NotificationKind.PROJECT_ROLE_CHANGED, actor_id, updated)
         _organization_project_audit(
             session,
             project,
@@ -2427,6 +2545,8 @@ def transfer_project_leadership(
     actor_id: UUID,
     project_id: UUID,
     successor_user_id: UUID,
+    *,
+    notify: bool = False,
 ) -> tuple[Membership, Membership]:
     if actor_id == successor_user_id:
         raise ConflictError("The current Leader is already the project Leader")
@@ -2481,6 +2601,13 @@ def transfer_project_leadership(
         )
         session.add_all([new_leader_membership, outgoing_leader_membership])
         session.flush()
+        if notify:
+            from backend.app.notification_catalogue import enqueue_member_notice
+            from backend.app.notification_models import NotificationKind
+
+            enqueue_member_notice(
+                session, NotificationKind.PROJECT_ROLE_CHANGED, actor_id, new_leader_membership
+            )
         _organization_project_audit(
             session,
             project,

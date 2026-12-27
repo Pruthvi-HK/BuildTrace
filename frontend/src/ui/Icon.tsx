@@ -1,6 +1,7 @@
 import type { SVGProps } from 'react'
 
 const paths = {
+  bell: 'M5 17h14l-2-3V9a5 5 0 0 0-10 0v5l-2 3Zm5 3h4',
   layers: 'M12 3 3 8l9 5 9-5-9-5Z M3 12l9 5 9-5 M3 16l9 5 9-5',
   projects: 'M3 7h6l2 2h10v10H3z M3 7V5h6l2 2h8',
   grid: 'M4 4h6v6H4z M14 4h6v6h-6z M4 14h6v6H4z M14 14h6v6h-6z',

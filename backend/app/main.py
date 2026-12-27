@@ -15,6 +15,7 @@ from backend.app.dashboard_routes import router as dashboard_router
 from backend.app.db import engine
 from backend.app.evidence_db import is_evidence_database_timeout
 from backend.app.models import SecurityProtocolState
+from backend.app.notification_routes import router as notification_router
 from backend.app.routes import router
 from backend.app.services import ServiceError
 
@@ -27,6 +28,10 @@ SUPPORTED_DATABASE_REVISIONS = frozenset(
         "0019_project_tenant_integrity",
         "0020_task_collaboration",
         "0021_reporting_notifications",
+        "0022_notification_jobs",
+        "0023_milestone_status_history",
+        "0024_notification_catalogue",
+        "0025_notification_fanout_retry",
     }
 )
 REQUIRED_PHASE6_DATABASE_REVISION = "0019_project_tenant_integrity"
@@ -86,6 +91,10 @@ def validate_security_compatibility() -> str:
             REQUIRED_PHASE6_DATABASE_REVISION,
             "0020_task_collaboration",
             "0021_reporting_notifications",
+            "0022_notification_jobs",
+            "0023_milestone_status_history",
+            "0024_notification_catalogue",
+            "0025_notification_fanout_retry",
         }:
             raise RuntimeError("Database security protocol is unavailable or unsupported")
         if schema_capability in {
@@ -127,6 +136,7 @@ app.add_middleware(
 app.include_router(router)
 app.include_router(collaboration_router)
 app.include_router(dashboard_router)
+app.include_router(notification_router)
 
 
 @app.exception_handler(ServiceError)

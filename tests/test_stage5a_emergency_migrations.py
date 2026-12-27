@@ -440,7 +440,7 @@ def test_emergency_security_upgrade_is_additive_and_keeps_protocol_prepared(test
         _upgrade(connection, "0012_account_lifecycle")
         _upgrade(connection, "head")
         command.check(_config(connection))
-        assert _revision(connection) == "0021_reporting_notifications"
+        assert _revision(connection) == "0025_notification_fanout_retry"
         assert connection.execute(
             text(
                 "SELECT schema_capability, state FROM security_protocol_state WHERE singleton_id=1"

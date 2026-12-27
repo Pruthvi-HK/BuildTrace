@@ -17,11 +17,12 @@ function initialTheme(): Theme {
   return matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
 }
 
-export function Shell({ workspace, page, navigation, workspaceControl, account, mode, children }: {
+export function Shell({ workspace, page, navigation, workspaceControl, notification, account, mode, children }: {
   workspace: string
   page: string
   navigation?: Destination[]
   workspaceControl?: ReactNode
+  notification?: ReactNode
   account?: ReactNode
   mode?: 'account' | 'public'
   children: ReactNode
@@ -89,6 +90,7 @@ export function Shell({ workspace, page, navigation, workspaceControl, account, 
           <IconButton icon={theme === 'dark' ? 'sun' : 'moon'}
             label={theme === 'dark' ? 'Use light theme' : 'Use dark theme'}
             onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')} />
+          {notification}
           {account}
         </div>
       </header>

@@ -14,11 +14,12 @@ import type { Session } from './session'
 import { afterLogin, requiresSession, resolveRoute } from './routes'
 import type { Route } from './routes'
 import { organizationContext, workspaceRoute } from '../organizations/routes'
-import { useWorkspaceDirectory } from '../organizations/state'
+import { useWorkspaceRead, useWorkspaceDirectory } from '../organizations/state'
 import { WorkspaceSelector } from '../organizations/WorkspaceSelector'
 import '../organizations/workspace.css'
 import './account.css'
 
+const NotificationArea = lazy(() => import('../notifications/NotificationArea').then(({ NotificationArea }) => ({ default: NotificationArea })))
 const DashboardArea = lazy(() => import('../dashboards/DashboardArea').then(({ DashboardArea }) => ({ default: DashboardArea })))
 const WorkspaceArea = lazy(() => import('../organizations/WorkspaceArea').then(({ WorkspaceArea }) => ({ default: WorkspaceArea })))
 const ProjectArea = lazy(() => import('../projects/ProjectArea').then(({ ProjectArea }) => ({ default: ProjectArea })))
@@ -54,6 +55,19 @@ export function AccountApp() {
   const signingIn = (protectedPage && !account) || route === '/login'
   const directory = useWorkspaceDirectory(controller.organizations, account?.id, workspaceRevision)
   const view = signingIn ? '/login' : route
+  const accountId = account?.id
+  const [countRevision, setCountRevision] = useState(0)
+  const refreshCount = useCallback(() => setCountRevision((value) => value + 1), [])
+  const loadCount = useCallback((signal: AbortSignal) => accountId
+    ? controller.notifications.count(signal) : Promise.resolve(undefined), [controller, accountId])
+  const count = useWorkspaceRead(loadCount, countRevision)
+  const unread = count.state === 'ready' ? count.data : undefined
+  useEffect(() => {
+    if (!accountId) return
+    const onVisibility = () => { if (document.visibilityState === 'visible') refreshCount() }
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => document.removeEventListener('visibilitychange', onVisibility)
+  }, [accountId, refreshCount])
 
   useEffect(() => {
     function back() {
@@ -211,15 +225,16 @@ export function AccountApp() {
     return { title: 'Page not found', body: link(account ? '/account' : '/login', account ? 'Go to your account' : 'Go to sign in') }
   }
 
+  const notifications = view === '/notifications' && Boolean(account)
   const dashboard = view && dashboardRoute(view)
   const workspace = view && workspaceRoute(view)
   const project = view && projectRoute(view)
-  const { title, body } = workspace || project || dashboard ? { title: '', body: null } : renderView()
+  const { title, body } = workspace || project || dashboard || notifications ? { title: '', body: null } : renderView()
   const selected = workspace && organizationContext(workspace)
   const projectOrganization = project && /^\/projects\/(?:new|organization)\/([^/]+)$/.exec(project)?.[1]
   const independent = workspace === '/independent' || project === '/projects/independent'
   const organizations = directory.state === 'ready' ? directory.data : []
-  return <Shell workspace={independent ? 'Independent' : 'BuildTrace'} page={dashboard ? 'Reporting' : project ? 'Projects' : workspace ? 'Workspaces' : account ? 'Account' : 'Account access'} mode={account ? 'account' : 'public'}
+  return <Shell workspace={independent ? 'Independent' : 'BuildTrace'} page={notifications ? 'Notifications' : dashboard ? 'Reporting' : project ? 'Projects' : workspace ? 'Workspaces' : account ? 'Account' : 'Account access'} mode={account ? 'account' : 'public'}
     workspaceControl={account ? <WorkspaceSelector organizations={organizations} id={projectOrganization || (selected ? selected.id : undefined)}
       independent={independent} choose={(next) => navigate(project && next !== '/organizations'
         ? projectListPath(organizationContext(next)?.id ?? null) : next)} status={directory.state} /> : undefined}
@@ -227,8 +242,11 @@ export function AccountApp() {
       { label: 'My work', icon: 'projects', current: dashboard === '/dashboard', action: () => navigate('/dashboard') },
       { label: 'Workspaces', icon: 'building', current: Boolean(workspace), action: () => navigate('/organizations') },
       { label: 'Projects', icon: 'projects', current: Boolean(project), action: () => navigate('/projects') },
-      { label: 'Account settings', icon: 'lock', current: protectedPage && !workspace && !project && !dashboard, action: () => navigate('/account') },
+      { label: 'Account settings', icon: 'lock', current: protectedPage && !workspace && !project && !dashboard && !notifications, action: () => navigate('/account') },
     ] : undefined}
+    notification={account && <Button variant="quiet" icon="bell" aria-current={notifications ? 'page' : undefined}
+      aria-label={unread === undefined ? 'Notifications' : `Notifications, ${unread} unread`}
+      onClick={() => { refreshCount(); navigate('/notifications') }}>{unread ? (unread > 99 ? '99+' : unread) : null}</Button>}
     account={account && <details className="account-menu">
       <summary>Account</summary><div className="account-menu-popover">
         <p>{account.email}</p><a href="/account" onClick={(event) => {
@@ -242,7 +260,11 @@ export function AccountApp() {
         <Button variant="quiet" onClick={() => finish('Signed out on this device.')}>Sign out</Button>
       </div>
     </details>}>
-    {dashboard && account ? <div className="org-workspace" tabIndex={-1} key={account.id + ':' + path}>
+    {notifications && account ? <div className="org-workspace" tabIndex={-1} key={account.id + ':notifications'}>
+      <RouteErrorBoundary><Suspense fallback={<Skeleton label="Loading notifications" />}>
+        <NotificationArea api={controller.notifications} link={link} refreshCount={refreshCount} />
+      </Suspense></RouteErrorBoundary>
+    </div> : dashboard && account ? <div className="org-workspace" tabIndex={-1} key={account.id + ':' + path}>
       <RouteErrorBoundary><Suspense fallback={<Skeleton label="Loading dashboard" />}>
         <DashboardArea path={dashboard} api={controller.reporting} link={link} />
       </Suspense></RouteErrorBoundary>

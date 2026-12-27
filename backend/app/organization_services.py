@@ -634,6 +634,12 @@ def change_member(
             target=result,
             metadata={"from_role": str(old.role), "to_role": role.value},
         )
+        from backend.app.notification_catalogue import enqueue_organization_notice
+        from backend.app.notification_models import NotificationKind
+
+        enqueue_organization_notice(
+            session, NotificationKind.ORGANIZATION_ROLE_CHANGED, actor.id, result
+        )
     else:
         raise OrganizationInputError("Membership action is invalid")
     _commit(session)
@@ -727,6 +733,12 @@ def transfer_owner(
             "old_generation": prior_owner.generation,
             "new_generation": target_next.generation,
         },
+    )
+    from backend.app.notification_catalogue import enqueue_organization_notice
+    from backend.app.notification_models import NotificationKind
+
+    enqueue_organization_notice(
+        session, NotificationKind.ORGANIZATION_ROLE_CHANGED, actor.id, target_next
     )
     _commit(session)
     session.refresh(owner_next)
@@ -1433,6 +1445,12 @@ def accept_invitation(
     _audit(
         session, org, actor.id, episode, OrganizationAuditType.INVITATION_ACCEPTED, target=episode
     )
+    from backend.app.notification_catalogue import enqueue_organization_notice
+    from backend.app.notification_models import NotificationKind
+
+    enqueue_organization_notice(
+        session, NotificationKind.ORGANIZATION_MEMBER_ADDED, row.inviter_user_id, episode
+    )
     _commit(session)
     session.refresh(episode)
     return episode
@@ -1582,6 +1600,12 @@ def claim_invitation(
         episode,
         OrganizationAuditType.INVITATION_ACCEPTED,
         target=episode,
+    )
+    from backend.app.notification_catalogue import enqueue_organization_notice
+    from backend.app.notification_models import NotificationKind
+
+    enqueue_organization_notice(
+        session, NotificationKind.ORGANIZATION_MEMBER_ADDED, row.inviter_user_id, episode
     )
     _commit(session)
     session.refresh(episode)

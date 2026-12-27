@@ -11,6 +11,7 @@ from sqlmodel import Session, select
 from backend.app.models import Task, TaskActivity, TaskActivityType
 from backend.app.notification_models import (
     NotificationEvent,
+    NotificationJob,
     NotificationKind,
     RecipientNotification,
 )
@@ -34,7 +35,7 @@ class AssignmentNotification:
 
 
 def project_assignment_event(
-    session: Session, project_id: UUID, activity_id: UUID, actor_id: UUID
+    session: Session, project_id: UUID, activity_id: UUID, actor_id: UUID, *, enqueue: bool = False
 ) -> UUID | None:
     """Project one assignment activity in the caller's transaction, without committing."""
     activity = session.exec(
@@ -76,20 +77,44 @@ def project_assignment_event(
             activity_id=activity_id,
             kind=NotificationKind.TASK_ASSIGNED,
         )
-        .on_conflict_do_nothing(index_elements=[NotificationEvent.activity_id])
+        .on_conflict_do_nothing()
         .returning(NotificationEvent.id)
     ).scalar_one_or_none()
     if event_id is None:
         event_id = session.exec(
-            select(NotificationEvent.id).where(NotificationEvent.activity_id == activity_id)
+            select(NotificationEvent.id).where(
+                NotificationEvent.activity_id == activity_id,
+                NotificationEvent.kind == NotificationKind.TASK_ASSIGNED,
+            )
         ).one()
+    if enqueue:
+        session.execute(
+            insert(NotificationJob)
+            .values(
+                event_id=event_id,
+                project_id=project_id,
+                membership_id=membership.id,
+                user_id=recipient_id,
+                state="pending",
+                attempts=0,
+                next_attempt_at=func.clock_timestamp(),
+            )
+            .on_conflict_do_nothing()
+        )
+        return event_id
+    return insert_recipient(session, project_id, event_id, membership.id, recipient_id)
+
+
+def insert_recipient(
+    session: Session, project_id: UUID, event_id: UUID, membership_id: UUID, recipient_id: UUID
+) -> UUID:
     row_id = session.execute(
         insert(RecipientNotification)
         .values(
             id=uuid4(),
             project_id=project_id,
             event_id=event_id,
-            membership_id=membership.id,
+            membership_id=membership_id,
             user_id=recipient_id,
             created_at=func.clock_timestamp(),
         )
@@ -101,7 +126,7 @@ def project_assignment_event(
     return session.exec(
         select(RecipientNotification.id).where(
             RecipientNotification.event_id == event_id,
-            RecipientNotification.membership_id == membership.id,
+            RecipientNotification.membership_id == membership_id,
         )
     ).one()
 
@@ -112,7 +137,13 @@ def get_assignment_notification(
     """Return an owned, currently accessible notification without granting task access."""
     _, membership = _project_for_active_member(session, project_id, actor_id)
     result = session.exec(
-        select(RecipientNotification, NotificationEvent)
+        select(
+            RecipientNotification.id,
+            NotificationEvent.task_id,
+            NotificationEvent.kind,
+            RecipientNotification.created_at,
+            RecipientNotification.read_at,
+        )
         .join(NotificationEvent, NotificationEvent.id == RecipientNotification.event_id)
         .join(Task, Task.id == NotificationEvent.task_id)
         .where(
@@ -125,8 +156,7 @@ def get_assignment_notification(
     ).one_or_none()
     if result is None:
         raise NotFoundError("Notification not found")
-    row, event = result
-    return AssignmentNotification(row.id, event.task_id, event.kind, row.created_at, row.read_at)
+    return AssignmentNotification(*result)
 
 
 def mark_assignment_notification_read(

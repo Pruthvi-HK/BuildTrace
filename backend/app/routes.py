@@ -1399,7 +1399,9 @@ def get_project_membership_history(
 def add_project_member_route(
     project_id: UUID, data: MembershipCreate, user: CurrentUser, session: SessionDep
 ) -> MembershipRead:
-    membership = add_project_member(session, user.id, project_id, data.user_id, data.role)
+    membership = add_project_member(
+        session, user.id, project_id, data.user_id, data.role, notify=True
+    )
     return _membership_read(membership)
 
 
@@ -1411,7 +1413,7 @@ def change_project_member_role(
     user: CurrentUser,
     session: SessionDep,
 ) -> MembershipRead:
-    membership = change_member_role(session, user.id, project_id, user_id, data.role)
+    membership = change_member_role(session, user.id, project_id, user_id, data.role, notify=True)
     return _membership_read(membership)
 
 
@@ -1431,7 +1433,7 @@ def transfer_project_leadership_route(
     session: SessionDep,
 ) -> LeadershipTransferRead:
     current_leader, outgoing_leader = transfer_project_leadership(
-        session, user.id, project_id, data.successor_user_id
+        session, user.id, project_id, data.successor_user_id, notify=True
     )
     return LeadershipTransferRead(
         current_leader=_membership_read(current_leader),

@@ -50,7 +50,9 @@ def test_live_account_smoke(session, tmp_path, evidence_browser_files):
     run_live_smoke(session, tmp_path, evidence_browser_files)
 
 
-def run_live_smoke(session, tmp_path, evidence_browser_files, *, dashboard_fixture=None):
+def run_live_smoke(
+    session, tmp_path, evidence_browser_files, *, dashboard_fixture=None, notification_fixture=None
+):
     import uvicorn
     from fastapi.responses import FileResponse
     from fastapi.staticfiles import StaticFiles
@@ -76,6 +78,8 @@ def run_live_smoke(session, tmp_path, evidence_browser_files, *, dashboard_fixtu
     scenario = os.environ.get("BT_LIVE_SCENARIO", "account")
     if dashboard_fixture:
         scenario = "dashboards"
+    if notification_fixture:
+        scenario = "notifications"
     member = None
     member_password = secrets.token_urlsafe(24)
     if scenario in {"projects", "collaboration", "evidence", "corporateevidence"}:
@@ -155,6 +159,7 @@ def run_live_smoke(session, tmp_path, evidence_browser_files, *, dashboard_fixtu
                             **evidence_browser_files,
                         ),
                         **(dashboard_fixture or {}),
+                        **(notification_fixture or {}),
                     }
                 ),
                 text=True,
@@ -162,6 +167,10 @@ def run_live_smoke(session, tmp_path, evidence_browser_files, *, dashboard_fixtu
                 capture_output=True,
                 check=False,
             )
+            if notification_fixture and result.returncode:
+                pytest.fail(
+                    "Notification Chromium checkpoint: " + result.stderr.strip(), pytrace=False
+                )
             if dashboard_fixture and result.returncode:
                 detail = result.stderr.strip()
                 pytest.fail("Dashboard Chromium checkpoint: " + detail, pytrace=False)
@@ -170,6 +179,9 @@ def run_live_smoke(session, tmp_path, evidence_browser_files, *, dashboard_fixtu
             if dashboard_fixture:
                 assert "LIVE DASHBOARDS PASS" in result.stdout
                 print("LIVE DASHBOARDS PASS")
+            if notification_fixture:
+                assert "LIVE NOTIFICATIONS PASS" in result.stdout
+                print("LIVE NOTIFICATIONS PASS")
             if scenario == "corporateevidence":
                 assert "CORPORATE EVIDENCE PASS" in result.stdout
                 print("CORPORATE EVIDENCE PASS")

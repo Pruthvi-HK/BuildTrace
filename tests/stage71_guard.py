@@ -12,9 +12,11 @@ from sqlalchemy.pool import NullPool
 
 from alembic import command
 
-OLD = "0020_task_collaboration"
-NEW = "0021_reporting_notifications"
+OLD = "0024_notification_catalogue"
+NEW = "0025_notification_fanout_retry"
 TABLES = {"notification_events", "recipient_notifications"}
+JOB_TABLES = TABLES | {"notification_jobs"}
+CATALOGUE_TABLES = JOB_TABLES | {"milestone_status_transitions"}
 PREFIX = "tests/test_stage7_reporting_notifications.py::"
 NODES = [
     PREFIX + name
@@ -68,6 +70,30 @@ DASHBOARD_CLOSURE = [
 ]
 
 
+NOTIFICATION_NODES = [
+    "tests/test_stage73_complete_catalogue.py::test_catalogue_fanout_retries_with_transactional_cursor",
+    "tests/test_stage73_catalogue_migration.py::test_catalogue_migration_preserves_assignment_state",
+    "tests/test_stage73_complete_catalogue.py::test_catalogue_project_lifecycle[approved]",
+    "tests/test_stage73_complete_catalogue.py::test_catalogue_project_lifecycle[rejected]",
+    "tests/test_stage73_complete_catalogue.py::test_catalogue_project_lifecycle[changes_requested]",
+    "tests/test_stage73_complete_catalogue.py::test_catalogue_organization_recipient_without_project_membership",
+    "tests/test_stage3_api.py::test_task_status_graph_completion_milestone_reopen_and_archived_project",
+    "tests/test_stage73_catalogue_preservation.py::test_history_migration_preserves_populated_assignment_tables",
+    "tests/test_stage73_catalogue_history.py::test_milestone_transition_history_is_attributed_and_immutable",
+    "tests/test_stage73_catalogue_history.py::test_milestone_history_empty_downgrade",
+    "tests/test_stage73_notifications.py::test_notification_inbox_assignment_routes",
+    "tests/test_stage73_notifications.py::test_assignment_failure_rolls_back_task_and_inbox",
+    "tests/test_stage73_notifications.py::test_notification_worker_retries_and_rolls_back_recipient",
+    "tests/test_stage73_notifications.py::test_notification_worker_suppresses_revoked_assignment",
+    "tests/test_stage73_notifications.py::test_notification_workers_project_once",
+    "tests/test_stage73_notifications.py::test_notification_migration_empty_round_trip",
+    "tests/test_stage73_notifications.py::test_collaboration_assignment_routes_enqueue",
+    "tests/test_stage73_notification_plans.py::test_notification_query_shape",
+]
+
+
+CATALOGUE_BROWSER = "tests/stage73_catalogue_browser.py::test_live_notification_catalogue"
+NOTIFICATION_BROWSER = "tests/stage73_notifications_browser.py::test_live_notifications"
 DASHBOARD_BROWSER = "tests/stage72_dashboard_browser.py::test_live_dashboards"
 
 
@@ -75,7 +101,11 @@ def main():
     stage, directory, original, guard_path, runner, validator, *requested = sys.argv[1:]
     selected = requested or NODES
     if len(set(selected)) != len(selected) or not set(selected).issubset(
-        NODES + DASHBOARD_NODES + DASHBOARD_CLOSURE + [DASHBOARD_BROWSER]
+        NODES
+        + DASHBOARD_NODES
+        + DASHBOARD_CLOSURE
+        + NOTIFICATION_NODES
+        + [DASHBOARD_BROWSER, NOTIFICATION_BROWSER, CATALOGUE_BROWSER]
     ):
         raise RuntimeError("Unexpected focused selection")
     evidence, repo, guard = map(Path, (directory, original, guard_path))
@@ -133,13 +163,13 @@ def main():
         scope["include_auxiliary_counts"](conn, result)
         visible = {
             table
-            for table in TABLES
+            for table in CATALOGUE_TABLES
             if conn.execute(
                 text("SELECT to_regclass(:name) IS NOT NULL"), {"name": "public." + table}
             ).scalar_one()
         }
         require(
-            visible == (TABLES if result["revision"] == NEW else set()),
+            visible == CATALOGUE_TABLES,
             "Notification tables disagree with revision",
         )
         result["notification_counts"] = {

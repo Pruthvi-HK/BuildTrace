@@ -132,7 +132,85 @@ try {
     await click('button[type=submit]')
   }
 
-  if (fixture.scenario === 'dashboards') {
+  if (fixture.scenario === 'notificationcatalogue') {
+    const enter = async (selector) => {
+      await tabTo(`document.querySelector(${JSON.stringify(selector)})`, selector)
+      await key('Enter', 'Enter', 13)
+    }
+    const signIn = async (email, width) => {
+      await command('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: false })
+      await visit('/notifications')
+      await title('Sign in to BuildTrace')
+      await typeField('input[name=email]', email)
+      await typeField('input[name=password]', fixture.password)
+      await enter('button[type=submit]')
+      await title('Notifications')
+    }
+    const category = (value) => until(() => evaluate(
+      `document.querySelector('.notification-register')?.textContent.includes(${JSON.stringify(value)})`
+    ), value)
+    await signIn(fixture.email, 1440)
+    await category('Project membership')
+    await category('Comment mentions')
+    await category('Evidence approved')
+    await enter(`.notification-register a[href="${fixture.submission_path}"]`)
+    await until(() => evaluate(`location.pathname === ${JSON.stringify(fixture.submission_path)}`), 'exact reviewed submission')
+    await text('Field notes')
+    await signIn(fixture.mentor_email, 390)
+    await category('Milestone completions')
+    await enter(`.notification-register a[href="${fixture.milestone_path}"]`)
+    await until(() => evaluate(`location.pathname === ${JSON.stringify(fixture.milestone_path)}`), 'exact completed milestone')
+    await text('Approve field record')
+    await signIn(fixture.outsider_email, 390)
+    await text('No notifications yet.')
+    await until(() => evaluate("Boolean(document.querySelector('button[aria-label=\"Notifications, 0 unread\"]'))"), 'outsider count')
+    console.log('LIVE NOTIFICATIONS PASS')
+  } else if (fixture.scenario === 'notifications') {
+    const enter = async (selector) => {
+      await tabTo(`document.querySelector(${JSON.stringify(selector)})`, selector)
+      await key('Enter', 'Enter', 13)
+    }
+    const noticeText = (expected, checkpoint = expected) => until(() => evaluate(
+      `document.querySelector('main')?.textContent.includes(${JSON.stringify(expected)})`
+    ), checkpoint)
+    const size = (width) => command('Emulation.setDeviceMetricsOverride', {
+      width, height: 900, deviceScaleFactor: 1, mobile: false,
+    })
+    const signIn = async (email) => {
+      await title('Sign in to BuildTrace')
+      await typeField('input[name=email]', email)
+      await typeField('input[name=password]', fixture.password)
+      await enter('button[type=submit]')
+    }
+    await size(1440)
+    await visit('/login')
+    await signIn(fixture.email)
+    await enter('button[aria-label="Notifications, 2 unread"]')
+    await title('Notifications')
+    await noticeText('Verify survey baseline', 'academic notice in inbox')
+    await noticeText('Check control points')
+    await noticeText('Assigned by the Project Leader')
+    await noticeText('Assigned by the Project Manager')
+    await enter('button[aria-label="Mark Check control points as read"]')
+    await noticeText('Notification marked as read.')
+    await until(() => evaluate("Boolean(document.querySelector('button[aria-label=\"Notifications, 1 unread\"]'))"), 'one unread notification')
+    const markAll = "[...document.querySelectorAll('.notification-heading button')].find(node => node.textContent === 'Mark all as read')"
+    await tabTo(markAll, 'mark all as read')
+    await key('Enter', 'Enter', 13)
+    await noticeText('Unread notifications marked as read.')
+    await until(() => evaluate("Boolean(document.querySelector('button[aria-label=\"Notifications, 0 unread\"]'))"), 'no unread notifications')
+    await enter(`.notification-register a[href="${fixture.destination}"]`)
+    await until(() => evaluate(`location.pathname === ${JSON.stringify(fixture.destination)}`), 'exact task destination')
+    await noticeText('Verify survey baseline', 'authorized destination content')
+    await size(390)
+    await visit('/notifications')
+    await signIn(fixture.outsider_email)
+    await title('Notifications')
+    await noticeText('No notifications yet.')
+    await until(() => evaluate("Boolean(document.querySelector('button[aria-label=\"Notifications, 0 unread\"]'))"), 'outsider has no private notifications')
+    if (await evaluate("Boolean(document.querySelector('.notification-register'))")) throw new Error('Outsider saw notifications')
+    console.log('LIVE NOTIFICATIONS PASS')
+  } else if (fixture.scenario === 'dashboards') {
     const personal = '/dashboard'
     const projectRoute = (id) => '/dashboard/projects/' + id
     const organizationRoute = '/dashboard/organizations/' + fixture.organization
@@ -857,6 +935,27 @@ try {
 } catch (error) {
   // Emit only driver-generated diagnostic text. Evaluated expressions can contain fixture credentials.
   const message = error instanceof Error ? error.message : 'Unexpected browser failure'
+  if (fixture.scenario === 'notifications' && socket?.readyState === WebSocket.OPEN) {
+    const diagnostic = await deadline(new Promise((resolve) => {
+      const diagnosticId = 999999
+      socket.addEventListener('message', function diagnosticListener({ data }) {
+        const result = JSON.parse(data)
+        if (result.id !== diagnosticId) return
+        socket.removeEventListener('message', diagnosticListener)
+        resolve(result.result?.result?.value)
+      })
+      socket.send(JSON.stringify({ id: diagnosticId, method: 'Runtime.evaluate', params: {
+        expression: `JSON.stringify({ centre: !!document.querySelector('.notification-centre'),
+          rows: document.querySelectorAll('.notification-register li').length,
+          accessDenied: document.body.textContent.includes('no longer have access'),
+          loadError: !!document.querySelector('main [role=alert]'),
+          taskPath: location.pathname.includes('/tasks/'),
+          retry: document.body.textContent.includes('Try again') })`,
+        returnByValue: true,
+      } }))
+    }), 'notification diagnostics', 1000).catch(() => undefined)
+    if (diagnostic) process.stderr.write(diagnostic + '\n')
+  }
   await new Promise((resolve) => process.stderr.write(`${message}\n`, resolve))
   process.exitCode = 1
 } finally {

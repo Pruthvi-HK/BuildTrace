@@ -479,3 +479,9 @@ Project task summaries use existing project authorization and the task register'
 Open **My work** for personal reporting across authorized workspaces. Project and organization overviews link to their respective dashboards. Project statistics use current project roles and organization reporting lists organization membership and divisions. See the [dashboard design and API contract](docs/architecture/STAGE_7_DASHBOARDS.md) for the definitions and bounds.
 
 Personal reporting covers up to 100 candidate projects. If that scope is too large, open the project register and choose a project dashboard.
+
+### Phase 7.3 notifications
+
+Use the authenticated notification centre to see current task assignments and manage read state. The local notification worker runs one bounded batch per explicit invocation. See the [notification contract](docs/architecture/STAGE_7_NOTIFICATIONS.md) for migration, retry behavior and approved database verification.
+
+The notification register also covers membership and role changes, evidence and review decisions, mentions, watched task status and milestone completion. Use revision `0025_notification_fanout_retry` for the expanded explicit worker.

@@ -86,3 +86,9 @@ Owner acceptance closed Phase 7.1. Public reporting APIs, ordinary-route notific
 The [dashboard design and API contract](STAGE_7_DASHBOARDS.md) describes the three read-only endpoints, metric definitions, scope boundaries and verification record. Dashboard reads use the existing authorization locks and do not emit notifications.
 
 Phase 7.2 closure verified the reporting boundaries against committed membership removal, demotion and offboarding. The bounded personal authorization path and observed SELECT counts are recorded in the dashboard contract. PostgreSQL remains at `0021_reporting_notifications` and the security protocol remains prepared.
+
+## Phase 7.3 notification centre
+
+See the [notification contract and operations record](STAGE_7_NOTIFICATIONS.md) for the implemented assignment catalogue, durable batch projection, retry states, authorized read contracts and frontend verification. The worker runs on explicit invocation. Scheduled reminders, escalations and external delivery remain later work.
+
+The expanded immediate catalogue uses scoped event sources and recipient-specific jobs in the same notification tables. Project and organization membership have separate visibility rules. A bounded PostgreSQL fan-out pass preserves source-time membership eligibility and retries a failed page without advancing its cursor. See the [expanded catalogue and verification record](STAGE_7_NOTIFICATIONS.md).

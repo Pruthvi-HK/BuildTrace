@@ -69,7 +69,14 @@ MAX_PROJECT_DEPENDENCIES = 5000
 def _require_schema(session: Session) -> None:
     configure_evidence_transaction(session)
     revision = session.exec(text("SELECT version_num FROM alembic_version")).scalar_one_or_none()
-    if revision not in {"0020_task_collaboration", "0021_reporting_notifications"}:
+    if revision not in {
+        "0020_task_collaboration",
+        "0021_reporting_notifications",
+        "0022_notification_jobs",
+        "0023_milestone_status_history",
+        "0024_notification_catalogue",
+        "0025_notification_fanout_retry",
+    }:
         raise NotFoundError("Task collaboration is unavailable")
 
 
@@ -383,7 +390,7 @@ def create_subtask(
         ):
             raise ConflictError("Subtasks cannot have subtasks")
         _require_eligible_assignee(session, project_id, data.assignee_user_id)
-        child = _create_task_locked(session, project, actor, data)
+        child = _create_task_locked(session, project, actor, data, notify=True)
         _new_relationship(
             session, parent, child, actor, "subtask", children[-1].position + 1 if children else 0
         )
@@ -681,6 +688,19 @@ def create_comment(
                     created_at=now,
                 )
             )
+        if targets - {actor}:
+            from backend.app.notification_catalogue import record_event
+            from backend.app.notification_models import NotificationKind
+
+            record_event(
+                session,
+                NotificationKind.COMMENT_MENTIONED,
+                actor,
+                project_id=project,
+                task_id=task_id,
+                comment_id=row.id,
+                fanout_pending=True,
+            )
         _event(session, task, actor, "comment_created", comment_id=str(row.id))
         return _comment_response(row, [target.user_id for target in recipients])
 
@@ -844,6 +864,7 @@ def apply_template(
                     assignee_user_id=data.assignee_user_id,
                     due_date=due,
                 ),
+                notify=True,
             )
             for item_index, label in enumerate(entry.checklist):
                 _new_item(session, task, actor, label, item_index)

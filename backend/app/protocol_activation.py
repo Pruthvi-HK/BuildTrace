@@ -27,6 +27,10 @@ SUPPORTED_SCHEMA_REVISIONS = frozenset(
         "0019_project_tenant_integrity",
         "0020_task_collaboration",
         "0021_reporting_notifications",
+        "0022_notification_jobs",
+        "0023_milestone_status_history",
+        "0024_notification_catalogue",
+        "0025_notification_fanout_retry",
     }
 )
 REQUIRED_CAPABILITY = "account_security_v4"

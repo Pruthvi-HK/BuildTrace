@@ -1,6 +1,7 @@
 import { createApiClient } from '../api/client.ts'
 import { organizationApi } from '../organizations/api.ts'
 import { projectApi } from '../projects/api.ts'
+import { notificationApi } from '../notifications/api.ts'
 import { reportingApi } from '../dashboards/api.ts'
 import { accountApi } from './api.ts'
 import type { Account } from './api.ts'
@@ -39,5 +40,5 @@ export function createSession(publish: (snapshot: Session) => void, request?: ty
     }
   }
 
-  return { api, reporting: reportingApi(transport), projects: projectApi(transport), organizations: organizationApi(transport), login, logout: () => end('signed-out') }
+  return { api, notifications: notificationApi(transport), reporting: reportingApi(transport), projects: projectApi(transport), organizations: organizationApi(transport), login, logout: () => end('signed-out') }
 }
