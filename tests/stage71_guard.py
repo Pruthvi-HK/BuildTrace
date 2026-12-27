@@ -45,10 +45,38 @@ NODES += [
 ]
 
 
+DASHBOARD_NODES = [
+    "tests/test_stage7_dashboards.py::" + name
+    for name in (
+        "test_dashboard_project_scope_and_deadlines[None]",
+        "test_dashboard_project_scope_and_deadlines[corporate]",
+        "test_dashboard_organization_admin_has_no_implicit_project_access",
+        "test_dashboard_bounds_and_current_membership",
+    )
+]
+
+
+DASHBOARD_CLOSURE = [
+    "tests/test_stage7_dashboard_closure.py::" + name
+    for name in (
+        "test_dashboard_waits_for_committed_authorization_change[remove]",
+        "test_dashboard_waits_for_committed_authorization_change[demote]",
+        "test_dashboard_waits_for_committed_authorization_change[offboard]",
+        "test_dashboard_waits_for_committed_authorization_change[personal-remove]",
+        "test_personal_candidate_limit_and_reporting_plans",
+    )
+]
+
+
+DASHBOARD_BROWSER = "tests/stage72_dashboard_browser.py::test_live_dashboards"
+
+
 def main():
     stage, directory, original, guard_path, runner, validator, *requested = sys.argv[1:]
     selected = requested or NODES
-    if len(set(selected)) != len(selected) or not set(selected).issubset(NODES):
+    if len(set(selected)) != len(selected) or not set(selected).issubset(
+        NODES + DASHBOARD_NODES + DASHBOARD_CLOSURE + [DASHBOARD_BROWSER]
+    ):
         raise RuntimeError("Unexpected focused selection")
     evidence, repo, guard = map(Path, (directory, original, guard_path))
     raw = guard.read_bytes()

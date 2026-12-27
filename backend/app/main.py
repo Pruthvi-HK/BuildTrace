@@ -11,6 +11,7 @@ from sqlmodel import Session, select
 from backend.app.authorization import AccountAuthorizationFailure
 from backend.app.collaboration_routes import router as collaboration_router
 from backend.app.config import get_settings
+from backend.app.dashboard_routes import router as dashboard_router
 from backend.app.db import engine
 from backend.app.evidence_db import is_evidence_database_timeout
 from backend.app.models import SecurityProtocolState
@@ -125,6 +126,7 @@ app.add_middleware(
 )
 app.include_router(router)
 app.include_router(collaboration_router)
+app.include_router(dashboard_router)
 
 
 @app.exception_handler(ServiceError)

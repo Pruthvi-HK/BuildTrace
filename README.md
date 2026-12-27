@@ -473,3 +473,9 @@ All ten frontend phases are accepted. The React and TypeScript application inclu
 ### Stage 7.1 reporting and notification foundation
 
 Project task summaries use existing project authorization and the task register's role boundaries. Revision `0021_reporting_notifications` adds internal assignment events and recipient records. See the [Stage 7 architecture](docs/architecture/STAGE_7_ARCHITECTURE.md) for metric definitions, planned dashboards and delivery, and the guarded verification procedure.
+
+### Stage 7.2 dashboards
+
+Open **My work** for personal reporting across authorized workspaces. Project and organization overviews link to their respective dashboards. Project statistics use current project roles and organization reporting lists organization membership and divisions. See the [dashboard design and API contract](docs/architecture/STAGE_7_DASHBOARDS.md) for the definitions and bounds.
+
+Personal reporting covers up to 100 candidate projects. If that scope is too large, open the project register and choose a project dashboard.

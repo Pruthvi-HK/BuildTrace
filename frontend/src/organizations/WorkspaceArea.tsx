@@ -1,4 +1,4 @@
-﻿import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import type { ReactNode } from 'react'
 import { ApiError } from '../api/client'
 import { AccountForm } from '../account/AccountForm'
@@ -18,7 +18,7 @@ const labels: Record<OrganizationSection, string> = {
   overview: 'Overview', members: 'Members', history: 'Membership history', departments: 'Departments',
   teams: 'Teams', invitations: 'Invitations', settings: 'Settings',
 }
-type Link = (route: WorkspaceRoute | import('../projects/routes').ProjectRoute, text: string, current?: boolean) => ReactNode
+type Link = (route: WorkspaceRoute | import('../projects/routes').ProjectRoute | import('../dashboards/routes').DashboardRoute, text: string, current?: boolean) => ReactNode
 type Navigate = (route: WorkspaceRoute) => void
 const email: Field = { name: 'email', label: 'Recipient email', type: 'email', autocomplete: 'email' }
 const code: Field = { name: 'code', label: 'Invitation code', type: 'token', min: 40, max: 128, autocomplete: 'off' }
@@ -184,6 +184,7 @@ function OrganizationView({ id, section, api, refresh, link }: {
     {section === 'overview' && <section className="org-section"><h2>Workspace overview</h2>
       <p>Your organization membership gives you access to the organization records allowed by your role.</p>
       <ul className="org-links">
+        <li>{link(`/dashboard/organizations/${org.id}`, 'Organization dashboard')}</li>
         {org.state !== 'suspended' && <li>{link(`/projects/organization/${org.id}`, 'View authorized projects')}</li>}
         <li>{link(organizationPath(org.id, 'members'), 'View members')}</li>
         <li>{link(organizationPath(org.id, 'departments'), 'View departments')}</li>

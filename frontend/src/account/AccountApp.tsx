@@ -1,3 +1,4 @@
+import { dashboardRoute } from '../dashboards/routes'
 import { projectListPath, projectRoute } from '../projects/routes'
 import { lazy, Suspense, useCallback, useEffect, useState } from 'react'
 import { flushSync } from 'react-dom'
@@ -18,6 +19,7 @@ import { WorkspaceSelector } from '../organizations/WorkspaceSelector'
 import '../organizations/workspace.css'
 import './account.css'
 
+const DashboardArea = lazy(() => import('../dashboards/DashboardArea').then(({ DashboardArea }) => ({ default: DashboardArea })))
 const WorkspaceArea = lazy(() => import('../organizations/WorkspaceArea').then(({ WorkspaceArea }) => ({ default: WorkspaceArea })))
 const ProjectArea = lazy(() => import('../projects/ProjectArea').then(({ ProjectArea }) => ({ default: ProjectArea })))
 
@@ -209,21 +211,23 @@ export function AccountApp() {
     return { title: 'Page not found', body: link(account ? '/account' : '/login', account ? 'Go to your account' : 'Go to sign in') }
   }
 
+  const dashboard = view && dashboardRoute(view)
   const workspace = view && workspaceRoute(view)
   const project = view && projectRoute(view)
-  const { title, body } = workspace || project ? { title: '', body: null } : renderView()
+  const { title, body } = workspace || project || dashboard ? { title: '', body: null } : renderView()
   const selected = workspace && organizationContext(workspace)
   const projectOrganization = project && /^\/projects\/(?:new|organization)\/([^/]+)$/.exec(project)?.[1]
   const independent = workspace === '/independent' || project === '/projects/independent'
   const organizations = directory.state === 'ready' ? directory.data : []
-  return <Shell workspace={independent ? 'Independent' : 'BuildTrace'} page={project ? 'Projects' : workspace ? 'Workspaces' : account ? 'Account' : 'Account access'} mode={account ? 'account' : 'public'}
+  return <Shell workspace={independent ? 'Independent' : 'BuildTrace'} page={dashboard ? 'Reporting' : project ? 'Projects' : workspace ? 'Workspaces' : account ? 'Account' : 'Account access'} mode={account ? 'account' : 'public'}
     workspaceControl={account ? <WorkspaceSelector organizations={organizations} id={projectOrganization || (selected ? selected.id : undefined)}
       independent={independent} choose={(next) => navigate(project && next !== '/organizations'
         ? projectListPath(organizationContext(next)?.id ?? null) : next)} status={directory.state} /> : undefined}
     navigation={account ? [
+      { label: 'My work', icon: 'projects', current: dashboard === '/dashboard', action: () => navigate('/dashboard') },
       { label: 'Workspaces', icon: 'building', current: Boolean(workspace), action: () => navigate('/organizations') },
       { label: 'Projects', icon: 'projects', current: Boolean(project), action: () => navigate('/projects') },
-      { label: 'Account settings', icon: 'lock', current: protectedPage && !workspace && !project, action: () => navigate('/account') },
+      { label: 'Account settings', icon: 'lock', current: protectedPage && !workspace && !project && !dashboard, action: () => navigate('/account') },
     ] : undefined}
     account={account && <details className="account-menu">
       <summary>Account</summary><div className="account-menu-popover">
@@ -238,7 +242,11 @@ export function AccountApp() {
         <Button variant="quiet" onClick={() => finish('Signed out on this device.')}>Sign out</Button>
       </div>
     </details>}>
-    {workspace ? <div className="org-workspace" tabIndex={-1} key={path}>
+    {dashboard && account ? <div className="org-workspace" tabIndex={-1} key={account.id + ':' + path}>
+      <RouteErrorBoundary><Suspense fallback={<Skeleton label="Loading dashboard" />}>
+        <DashboardArea path={dashboard} api={controller.reporting} link={link} />
+      </Suspense></RouteErrorBoundary>
+    </div> : workspace ? <div className="org-workspace" tabIndex={-1} key={path}>
       <RouteErrorBoundary><Suspense fallback={<Skeleton label="Loading workspace" />}><WorkspaceArea path={workspace} api={controller.organizations} directory={directory} link={link}
         navigate={navigate} refresh={refreshWorkspaces} claimed={() => finish('Invitation claimed. Sign in with your new password.')} /></Suspense></RouteErrorBoundary>
     </div> : project && account ? <div className="org-workspace" tabIndex={-1} key={path}>

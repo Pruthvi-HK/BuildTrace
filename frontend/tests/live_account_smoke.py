@@ -47,6 +47,10 @@ def evidence_browser_files(session, tmp_path, monkeypatch):
 
 
 def test_live_account_smoke(session, tmp_path, evidence_browser_files):
+    run_live_smoke(session, tmp_path, evidence_browser_files)
+
+
+def run_live_smoke(session, tmp_path, evidence_browser_files, *, dashboard_fixture=None):
     import uvicorn
     from fastapi.responses import FileResponse
     from fastapi.staticfiles import StaticFiles
@@ -70,6 +74,8 @@ def test_live_account_smoke(session, tmp_path, evidence_browser_files):
         )
     )
     scenario = os.environ.get("BT_LIVE_SCENARIO", "account")
+    if dashboard_fixture:
+        scenario = "dashboards"
     member = None
     member_password = secrets.token_urlsafe(24)
     if scenario in {"projects", "collaboration", "evidence", "corporateevidence"}:
@@ -134,27 +140,36 @@ def test_live_account_smoke(session, tmp_path, evidence_browser_files):
                 ["node", str(root / "frontend/tests/live-account-smoke.mjs")],
                 env=public_env,
                 input=json.dumps(
-                    dict(
-                        origin=f"http://127.0.0.1:{port}",
-                        profile=str(tmp_path / "chromium"),
-                        email=email,
-                        password=password,
-                        replacement=replacement,
-                        scenario=scenario,
-                        member=member_id,
-                        reviewer_email=member_email if reviewer else None,
-                        reviewer_password=member_password if reviewer else None,
-                        **employee_details,
-                        **evidence_browser_files,
-                    )
+                    {
+                        **dict(
+                            origin=f"http://127.0.0.1:{port}",
+                            profile=str(tmp_path / "chromium"),
+                            email=email,
+                            password=password,
+                            replacement=replacement,
+                            scenario=scenario,
+                            member=member_id,
+                            reviewer_email=member_email if reviewer else None,
+                            reviewer_password=member_password if reviewer else None,
+                            **employee_details,
+                            **evidence_browser_files,
+                        ),
+                        **(dashboard_fixture or {}),
+                    }
                 ),
                 text=True,
                 timeout=75,
                 capture_output=True,
                 check=False,
             )
+            if dashboard_fixture and result.returncode:
+                detail = result.stderr.strip()
+                pytest.fail("Dashboard Chromium checkpoint: " + detail, pytrace=False)
             assert result.returncode == 0, "Chromium failed a live account checkpoint"
             assert "LIVE BROWSER PASS" in result.stdout
+            if dashboard_fixture:
+                assert "LIVE DASHBOARDS PASS" in result.stdout
+                print("LIVE DASHBOARDS PASS")
             if scenario == "corporateevidence":
                 assert "CORPORATE EVIDENCE PASS" in result.stdout
                 print("CORPORATE EVIDENCE PASS")

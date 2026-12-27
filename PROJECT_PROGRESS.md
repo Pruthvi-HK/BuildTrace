@@ -1009,3 +1009,11 @@ Final acceptance accounts for 846 backend passes and five approved Windows skips
 Added a project-scoped task summary and an internal task assignment notification projection with exact project and membership provenance, replay protection and owned read state. Revision `0021_reporting_notifications` is additive and refuses downgrade with notification history. Existing application capability checks recognize the new head. The [Stage 7 architecture](docs/architecture/STAGE_7_ARCHITECTURE.md) records reporting rules and the remaining dashboard, worker, reminder and export phases.
 
 Guarded Phase 7.1 verification accounted for all 17 cases. Four original passes were retained and 13 passed after recovery. The suspended and stale-generation fixtures now use existing lifecycle services. Final postflight at `0021_reporting_notifications` found no schema drift or unexpected residue and confirmed prepared protocol state. Owner acceptance closed Phase 7.1. Phase 7.2 has not started.
+
+## Stage 7 Phase 7.2 implementation
+
+Added personal, project and organization dashboards and three read-only reporting endpoints. The [Phase 7.2 design and API record](docs/architecture/STAGE_7_DASHBOARDS.md) explains the design revisions, authorization and metrics. No migration, notification rollout or dependencies were introduced. The owner accepted the Phase 7.2 dashboards and their existing guarded evidence.
+
+Verification passed on the guarded test environment with four exact reporting HTTP cases and one opt-in live Chromium scenario. The final browser snapshot verified 171 entries. Frontend checks passed with 55 tests. The reporting phase requires no migration and leaves the security protocol prepared at the existing Alembic head.
+
+Final acceptance closure verified lifecycle lock ordering, the personal reporting boundary and representative PostgreSQL plans with five additional passing cases. Four accepted reporting HTTP cases and one accepted live Chromium scenario were preserved. The over-limit UI now directs users to per-project reporting. Phase 7.2 is complete, with scale evaluation carried to Stage 9 and dashboard zoom carried to Phase 7.6.

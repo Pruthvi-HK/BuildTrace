@@ -80,3 +80,9 @@ The final 12-case batch completed with both exit codes zero, 198 heartbeats, Win
 The guarded procedure is `& .\tests\verify-stage71.ps1` in PowerShell with the existing approved test environment. For an interrupted run, preserve the evidence and use `-Step Verify -Node @(...)` with only the approved outstanding exact identities. This uses the existing pinned Docker check, Guard A predicates, Job Object runner and evidence validator, with Phase 7 notification-table checks. No further owner execution is required for the current snapshot. Production notification wiring, worker and provider behavior, public dashboard/reporting APIs, and production-scale performance remain later work.
 
 Owner acceptance closed Phase 7.1. Public reporting APIs, ordinary-route notification producers, notification workers, reminders, exports and delivery remain planned. The accepted foundation provides a project task summary and single-recipient assignment projection through internal services.
+
+## Phase 7.2 dashboards
+
+The [dashboard design and API contract](STAGE_7_DASHBOARDS.md) describes the three read-only endpoints, metric definitions, scope boundaries and verification record. Dashboard reads use the existing authorization locks and do not emit notifications.
+
+Phase 7.2 closure verified the reporting boundaries against committed membership removal, demotion and offboarding. The bounded personal authorization path and observed SELECT counts are recorded in the dashboard contract. PostgreSQL remains at `0021_reporting_notifications` and the security protocol remains prepared.

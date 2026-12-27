@@ -262,8 +262,10 @@ def _lock_project(
                 raise NotFoundError("Project not found")
         actor_tenant = tenant[actor_id]
         owner = locked_accounts.get(owner_id) if owner_id is not None else None
-        if actor_tenant is not None and actor_tenant[1].role == OrganizationRole.ADMIN and (
-            owner is None or owner.security_held_at is not None
+        if (
+            actor_tenant is not None
+            and actor_tenant[1].role == OrganizationRole.ADMIN
+            and (owner is None or owner.security_held_at is not None)
         ):
             raise ForbiddenError("Organization is limited to containment operations")
         if leader_membership is not None and (
@@ -891,7 +893,9 @@ def create_project_with_leader(
     return project, membership
 
 
-def list_projects_for_user(session: Session, user_id: UUID) -> list[Project]:
+def list_projects_for_user(
+    session: Session, user_id: UUID, *, candidate_budget: int | None = None
+) -> list[Project]:
     settings = get_settings()
     apply_request_deadlines(
         session,
@@ -933,7 +937,12 @@ def list_projects_for_user(session: Session, user_id: UUID) -> list[Project]:
         Membership.user_membership_epoch
         == select(User.membership_epoch).where(User.id == user_id).scalar_subquery(),
     )
+    if candidate_budget is not None:
+        candidate_statement = candidate_statement.limit(candidate_budget + 1)
     candidate_ids = list(session.exec(candidate_statement.order_by(Project.id)).all())
+    if candidate_budget is not None and len(candidate_ids) > candidate_budget:
+        _account_authz(session, user_id)
+        raise ConflictError("Personal reporting scope exceeds the project budget")
     projects: dict[UUID, Project] = {}
     for project_id in sorted(set(candidate_ids), key=str):
         project = session.exec(
@@ -1095,6 +1104,7 @@ def list_active_project_members(session: Session, project_id: UUID, actor_id: UU
             tenant.get(membership.user_id),
         )
     ]
+
 
 def list_membership_history(session: Session, project_id: UUID, actor_id: UUID):
     get_project_for_member(session, project_id, actor_id)
@@ -2257,9 +2267,7 @@ def add_project_member(
     if role == ProjectRole.LEADER:
         raise ConflictError("A Leader can only be appointed through leadership transfer")
     with _atomic(session):
-        project = _lock_project(
-            session, project_id, actor_id=actor_id, grant_recipient_id=user_id
-        )
+        project = _lock_project(session, project_id, actor_id=actor_id, grant_recipient_id=user_id)
         _require_active_leader(session, project_id, actor_id)
         _require_writable(project)
         user = session.exec(

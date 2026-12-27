@@ -132,7 +132,63 @@ try {
     await click('button[type=submit]')
   }
 
-  if (fixture.scenario === 'evidence' || corporate) {
+  if (fixture.scenario === 'dashboards') {
+    const personal = '/dashboard'
+    const projectRoute = (id) => '/dashboard/projects/' + id
+    const organizationRoute = '/dashboard/organizations/' + fixture.organization
+    const accountRoute = async (path, email, width) => {
+      await command('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: false })
+      await visit(path)
+      await title('Sign in to BuildTrace')
+      await login(fixture.password, email)
+    }
+    const ready = async (heading, role) => {
+      await title(heading)
+      await until(() => evaluate(`document.querySelector('.dash-heading')?.textContent.includes(${JSON.stringify(role)})`), 'authorized dashboard heading')
+    }
+    const metric = (label, expected) => until(() => evaluate(`[...document.querySelectorAll('.dash-facts div')].some(
+      row => row.querySelector('dt')?.textContent === ${JSON.stringify(label)} &&
+      row.querySelector('dd')?.textContent === ${JSON.stringify(String(expected))})`), 'dashboard metric ' + label)
+    const dashboardNav = async () => {
+      const mobile = await evaluate("Boolean(document.querySelector('.mobile-navigation summary')?.getClientRects().length)")
+      if (mobile) await click('.mobile-navigation summary')
+      await click(mobile ? '.mobile-menu button' : '.rail button', 'My work')
+    }
+    await accountRoute(projectRoute(fixture.corporate_project), fixture.email, 1440)
+    await ready('Private field review', 'Employee')
+    await text('0 of 1 completed')
+    await metric('Open tasks', 1)
+    if (await evaluate("document.querySelector('.dashboard').textContent.includes('Pending reviews')")) {
+      throw new Error('Employee dashboard exposed a review queue')
+    }
+    await dashboardNav()
+    await ready('My work', '2 accessible projects')
+    await text('0 of 2 completed')
+    await metric('Open tasks', 1)
+    await accountRoute(projectRoute(fixture.academic_project), fixture.email, 390)
+    await ready('Independent research', 'Project Leader')
+    await text('Archived')
+    await text('0 of 1 completed')
+    await dashboardNav()
+    await ready('My work', '2 accessible projects')
+    await accountRoute(organizationRoute, fixture.admin_email, 390)
+    await ready('Harbor Operations', 'Organization Administrator')
+    await metric('Active members', 3)
+    if (await evaluate("document.querySelector('.dashboard').textContent.includes('Private field review')")) {
+      throw new Error('Organization dashboard disclosed an inaccessible project')
+    }
+    await click('.dashboard a', 'Open authorized project register')
+    await title('Projects')
+    await text('No projects')
+    await accountRoute(projectRoute(fixture.corporate_project), fixture.admin_email, 1440)
+    await title('Dashboard unavailable')
+    await text('no longer have access')
+    if (await evaluate("document.querySelector('.dashboard') !== null")) throw new Error('Denied dashboard retained protected data')
+    await dashboardNav()
+    await ready('My work', '0 accessible projects')
+    await text('No tasks in this scope')
+    console.log('LIVE DASHBOARDS PASS')
+  } else if (fixture.scenario === 'evidence' || corporate) {
     if (fixture.width) {
       await command('Emulation.setDeviceMetricsOverride', { width: fixture.width, height: 900, deviceScaleFactor: 1, mobile: false })
     }
