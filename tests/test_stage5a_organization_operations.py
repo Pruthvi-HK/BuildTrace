@@ -65,9 +65,7 @@ def _user(session: Session, label: str) -> User:
 
 def _set_verification_state(session: Session, user: User, state: EmailVerificationState) -> None:
     user.email_verification_state = state
-    user.email_verified_at = (
-        datetime.now(UTC) if state == EmailVerificationState.VERIFIED else None
-    )
+    user.email_verified_at = datetime.now(UTC) if state == EmailVerificationState.VERIFIED else None
     session.add(user)
     session.commit()
     session.refresh(user)
@@ -783,8 +781,7 @@ def test_pre_registration_invitation_claim_resets_existing_pending_account(sessi
             session.exec(
                 select(OrganizationAuditEvent).where(
                     OrganizationAuditEvent.organization_id == organization.id,
-                    OrganizationAuditEvent.event_type
-                    == OrganizationAuditType.INVITATION_ACCEPTED,
+                    OrganizationAuditEvent.event_type == OrganizationAuditType.INVITATION_ACCEPTED,
                 )
             ).all()
         )
@@ -846,18 +843,40 @@ def test_pending_claim_mandatory_audit_failure_rolls_back_claim_atomically(sessi
     assert pending.auth_version == original_auth_version
     assert pending.email_verification_state == EmailVerificationState.PENDING_CLAIM
     assert invitation.state == OrganizationInvitationState.PENDING
-    assert session.exec(
-        select(OrganizationMembershipEpisode).where(
-            OrganizationMembershipEpisode.organization_id == org.id,
-            OrganizationMembershipEpisode.user_id == pending.id,
-        )
-    ).all() == []
-    assert session.exec(
-        select(OrganizationAuditEvent).where(
-            OrganizationAuditEvent.organization_id == org.id,
-            OrganizationAuditEvent.event_type == OrganizationAuditType.INVITATION_ACCEPTED,
-        )
-    ).all() == []
+    assert (
+        session.exec(
+            select(OrganizationMembershipEpisode).where(
+                OrganizationMembershipEpisode.organization_id == org.id,
+                OrganizationMembershipEpisode.user_id == pending.id,
+            )
+        ).all()
+        == []
+    )
+    assert (
+        session.exec(
+            select(OrganizationAuditEvent).where(
+                OrganizationAuditEvent.organization_id == org.id,
+                OrganizationAuditEvent.event_type == OrganizationAuditType.INVITATION_ACCEPTED,
+            )
+        ).all()
+        == []
+    )
+    from backend.app.notification_models import NotificationEvent, NotificationJob
+
+    assert (
+        session.exec(
+            select(NotificationEvent.id).where(NotificationEvent.organization_id == org.id)
+        ).all()
+        == []
+    )
+    assert (
+        session.exec(
+            select(NotificationJob.event_id).where(NotificationJob.organization_id == org.id)
+        ).all()
+        == []
+    )
+
+
 def test_invitation_can_bind_existing_pending_recipient_for_mailbox_claim(session: Session):
     owner = _user(session, "pending-recipient-inviter")
     recipient = User(
@@ -1025,12 +1044,15 @@ def test_pre_registration_claim_cannot_replace_existing_legacy_account(session: 
 
     session.refresh(invitation)
     assert invitation.state == "pending"
-    assert session.exec(
-        select(OrganizationMembershipEpisode).where(
-            OrganizationMembershipEpisode.organization_id == organization.id,
-            OrganizationMembershipEpisode.user_id == legacy.id,
-        )
-    ).all() == []
+    assert (
+        session.exec(
+            select(OrganizationMembershipEpisode).where(
+                OrganizationMembershipEpisode.organization_id == organization.id,
+                OrganizationMembershipEpisode.user_id == legacy.id,
+            )
+        ).all()
+        == []
+    )
 
 
 def test_cross_tenant_team_department_association_is_rejected(session: Session):

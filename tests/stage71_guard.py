@@ -71,6 +71,9 @@ DASHBOARD_CLOSURE = [
 
 
 NOTIFICATION_NODES = [
+    "tests/test_stage5a_organization_operations.py::test_pending_claim_mandatory_audit_failure_rolls_back_claim_atomically",
+    "tests/test_stage5a_organization_operations.py::test_pre_registration_invitation_claim_resets_existing_pending_account",
+    "tests/test_stage5a_organization_operations.py::test_role_change_preserves_generation_and_owner_transfer_is_atomic",
     "tests/test_stage73_complete_catalogue.py::test_catalogue_fanout_retries_with_transactional_cursor",
     "tests/test_stage73_catalogue_migration.py::test_catalogue_migration_preserves_assignment_state",
     "tests/test_stage73_complete_catalogue.py::test_catalogue_project_lifecycle[approved]",

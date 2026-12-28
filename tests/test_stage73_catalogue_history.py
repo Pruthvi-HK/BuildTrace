@@ -32,7 +32,9 @@ def test_milestone_transition_history_is_attributed_and_immutable(session, monke
     for mutation in (
         "UPDATE milestone_status_transitions SET new_status = 'planned'",
         "DELETE FROM milestone_status_transitions",
-        "TRUNCATE milestone_status_transitions",
+        # Include foreign-key dependents so PostgreSQL reaches the append-only trigger.
+        "TRUNCATE milestone_status_transitions, notification_events, "
+        "notification_jobs, recipient_notifications",
     ):
         with pytest.raises(IntegrityError, match="append-only"):
             with session.begin_nested():

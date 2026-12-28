@@ -213,15 +213,27 @@ def test_assignment_rollback_deduplication_and_inbox_ownership(session):
 
 def test_reporting_migration_round_trip(test_engine):
     previous = "0020_task_collaboration"
-    head = "0021_reporting_notifications"
+    reporting = "0021_reporting_notifications"
     with _isolated_schema(test_engine) as (conn, _schema):
+
+        def assert_reporting_schema():
+            assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == (
+                reporting
+            )
+            for table in ("notification_events", "recipient_notifications"):
+                assert conn.execute(
+                    text("SELECT to_regclass(:table)"), {"table": table}
+                ).scalar_one()
+
         _upgrade(conn, previous)
-        _upgrade(conn, head)
-        command.check(_config(conn))
-        assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == head
+        _upgrade(conn, reporting)
+        assert_reporting_schema()
         command.downgrade(_config(conn), previous)
         assert conn.execute(text("SELECT to_regclass('notification_events')")).scalar_one() is None
-        _upgrade(conn, head)
+        _upgrade(conn, reporting)
+        assert_reporting_schema()
+        # Alembic compares against current ORM metadata only on the current head.
+        _upgrade(conn, "head")
         command.check(_config(conn))
 
 
