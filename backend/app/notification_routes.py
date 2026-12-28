@@ -1,6 +1,6 @@
 """Recipient-owned assignment inbox with statement-consistent authorization."""
 
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import Literal
 from uuid import UUID
 
@@ -46,6 +46,7 @@ class Notice(BaseModel):
     task_id: UUID | None
     submission_id: UUID | None
     milestone_id: UUID | None
+    deadline_on: date | None
     kind: NotificationKind
     title: str
     project_name: str
@@ -111,7 +112,10 @@ def visible(user):
             func.coalesce(NotificationEvent.submission_id, EvidenceReview.submission_id).label(
                 "submission_id"
             ),
-            MilestoneStatusTransition.milestone_id,
+            func.coalesce(
+                NotificationEvent.deadline_milestone_id, MilestoneStatusTransition.milestone_id
+            ).label("milestone_id"),
+            NotificationEvent.deadline_on,
             NotificationEvent.kind,
             func.coalesce(Task.title, Milestone.name, Project.name, org.name).label("title"),
             func.coalesce(Project.name, org.name).label("project_name"),
@@ -133,7 +137,13 @@ def visible(user):
             MilestoneStatusTransition,
             MilestoneStatusTransition.id == NotificationEvent.milestone_transition_id,
         )
-        .outerjoin(Milestone, Milestone.id == MilestoneStatusTransition.milestone_id)
+        .outerjoin(
+            Milestone,
+            Milestone.id
+            == func.coalesce(
+                NotificationEvent.deadline_milestone_id, MilestoneStatusTransition.milestone_id
+            ),
+        )
         .outerjoin(org, org.id == RecipientNotification.organization_id)
         .outerjoin(episode, episode.id == RecipientNotification.organization_episode_id)
         .outerjoin(identity, identity.id == episode.membership_id)

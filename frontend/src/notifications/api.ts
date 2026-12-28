@@ -26,6 +26,12 @@ export const categories = {
   comment_mentioned: 'Comment mentions',
   watched_task_status: 'Watched task updates',
   milestone_completed: 'Milestone completions',
+  task_due_soon: 'Tasks due soon',
+  task_overdue: 'Overdue tasks',
+  task_escalated: 'Escalated tasks',
+  milestone_due_soon: 'Milestones due soon',
+  milestone_overdue: 'Overdue milestones',
+  milestone_escalated: 'Escalated milestones',
 }
 export type Kind = keyof typeof categories
 export function isNotificationKind(value: unknown): value is Kind {
@@ -41,7 +47,14 @@ function decodeNotice(value: unknown) {
   const mode = row.project_type
   if (mode !== null && mode !== 'academic' && mode !== 'corporate') return invalid()
   const projectMode: ProjectType | null = mode
+  const scheduled = kind.endsWith('_due_soon') || kind.endsWith('_overdue') || kind.endsWith('_escalated')
+  const deadline = row.deadline_on == null ? null : string(row.deadline_on)
+  if (scheduled !== (deadline !== null)) return invalid()
+  if (deadline !== null && (!/^\d{4}-\d{2}-\d{2}$/.test(deadline) ||
+    !Number.isFinite(Date.parse(deadline)) ||
+    new Date(deadline).toISOString().slice(0, 10) !== deadline)) return invalid()
   const notice = {
+    deadline,
     id: id(row.id), project: optionalId(row.project_id), organization: optionalId(row.organization_id),
     task: optionalId(row.task_id), submission: optionalId(row.submission_id), milestone: optionalId(row.milestone_id),
     kind, title: string(row.title), projectName: string(row.project_name), mode: projectMode,
@@ -66,6 +79,9 @@ export function noticePath(row: Notice) {
     case 'evidence_rejected':
     case 'evidence_changes_requested':
       return row.project && row.submission ? `/projects/${row.project}/submissions/${row.submission}` as const : invalid()
+    case 'milestone_due_soon':
+    case 'milestone_overdue':
+    case 'milestone_escalated':
     case 'milestone_completed':
       return row.project && row.milestone ? `/projects/${row.project}/milestones/${row.milestone}` as const : invalid()
     default:

@@ -92,3 +92,5 @@ Phase 7.2 closure verified the reporting boundaries against committed membership
 See the [notification contract and operations record](STAGE_7_NOTIFICATIONS.md) for the implemented assignment catalogue, durable batch projection, retry states, authorized read contracts and frontend verification. The worker runs on explicit invocation. Scheduled reminders, escalations and external delivery remain later work.
 
 The expanded immediate catalogue uses scoped event sources and recipient-specific jobs in the same notification tables. Project and organization membership have separate visibility rules. A bounded PostgreSQL fan-out pass preserves source-time membership eligibility and retries a failed page without advancing its cursor. See the [expanded catalogue and verification record](STAGE_7_NOTIFICATIONS.md).
+
+Phase 7.4 uses typed PostgreSQL deadline occurrences and the existing notification worker. The architecture defines UTC windows for accountable-assignee reminders and escalations to active project management and review roles. See the [reminder architecture](STAGE_7_REMINDERS.md).

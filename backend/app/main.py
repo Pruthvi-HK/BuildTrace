@@ -32,6 +32,7 @@ SUPPORTED_DATABASE_REVISIONS = frozenset(
         "0023_milestone_status_history",
         "0024_notification_catalogue",
         "0025_notification_fanout_retry",
+        "0026_deadline_reminders",
     }
 )
 REQUIRED_PHASE6_DATABASE_REVISION = "0019_project_tenant_integrity"
@@ -95,6 +96,7 @@ def validate_security_compatibility() -> str:
             "0023_milestone_status_history",
             "0024_notification_catalogue",
             "0025_notification_fanout_retry",
+            "0026_deadline_reminders",
         }:
             raise RuntimeError("Database security protocol is unavailable or unsupported")
         if schema_capability in {

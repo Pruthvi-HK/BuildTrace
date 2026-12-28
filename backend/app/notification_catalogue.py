@@ -11,7 +11,11 @@ from backend.app.notification_models import NotificationEvent, NotificationJob, 
 def catalogue_supported(session: Session) -> bool:
     return session.execute(
         text("SELECT version_num FROM alembic_version")
-    ).scalar_one_or_none() in {"0024_notification_catalogue", "0025_notification_fanout_retry"}
+    ).scalar_one_or_none() in {
+        "0024_notification_catalogue",
+        "0025_notification_fanout_retry",
+        "0026_deadline_reminders",
+    }
 
 
 def record_event(session: Session, kind: NotificationKind, actor_id, **source):

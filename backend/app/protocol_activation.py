@@ -31,6 +31,7 @@ SUPPORTED_SCHEMA_REVISIONS = frozenset(
         "0023_milestone_status_history",
         "0024_notification_catalogue",
         "0025_notification_fanout_retry",
+        "0026_deadline_reminders",
     }
 )
 REQUIRED_CAPABILITY = "account_security_v4"

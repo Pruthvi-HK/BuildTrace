@@ -891,9 +891,7 @@ class Membership(SQLModel, table=True):
         return {
             "properties": {
                 "organization_id": deferred(cls.__table__.c.organization_id),
-                "organization_membership_id": deferred(
-                    cls.__table__.c.organization_membership_id
-                ),
+                "organization_membership_id": deferred(cls.__table__.c.organization_membership_id),
                 "organization_authorization_generation": deferred(
                     cls.__table__.c.organization_authorization_generation
                 ),
@@ -2902,6 +2900,14 @@ class Milestone(SQLModel, table=True):
             "status IN ('planned', 'in_progress', 'completed')",
             name="ck_milestones_valid_status",
         ),
+        Index(
+            "ix_milestones_reminder_candidates",
+            "target_date",
+            "id",
+            postgresql_where=text(
+                "target_date IS NOT NULL AND status <> 'completed' AND archived_at IS NULL"
+            ),
+        ),
         CheckConstraint("position >= 0", name="ck_milestones_nonnegative_position"),
         CheckConstraint(
             "length(name) > 0 AND name = btrim(name)",
@@ -2954,6 +2960,12 @@ class Task(SQLModel, table=True):
         Index("ix_tasks_project_assignee", "project_id", "assignee_user_id"),
         Index("ix_tasks_project_milestone", "project_id", "milestone_id"),
         Index("ix_tasks_project_priority", "project_id", "priority"),
+        Index(
+            "ix_tasks_reminder_candidates",
+            "due_date",
+            "id",
+            postgresql_where=text("due_date IS NOT NULL AND status <> 'completed'"),
+        ),
         Index("ix_tasks_project_due_date", "project_id", "due_date"),
     )
 

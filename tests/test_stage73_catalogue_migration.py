@@ -71,5 +71,11 @@ def test_catalogue_migration_preserves_assignment_state(test_engine):
                     {"id": uuid4(), "project": uuid4(), "member": membership_id, "actor": oid},
                 )
         connection.commit()
+        _upgrade(connection, "0025_notification_fanout_retry")
+        _upgrade(connection, "0026_deadline_reminders")
+        assert snapshot() == before
+        command.downgrade(_config(connection), "0025_notification_fanout_retry")
+        assert snapshot() == before
+        connection.commit()
         command.downgrade(_config(connection), "0023_milestone_status_history")
         assert snapshot() == before

@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process'
-import { readFile } from 'node:fs/promises'
+import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 
@@ -132,7 +132,7 @@ try {
     await click('button[type=submit]')
   }
 
-  if (fixture.scenario === 'notificationcatalogue') {
+  if (['notificationcatalogue', 'deadlinereminders'].includes(fixture.scenario)) {
     const enter = async (selector) => {
       await tabTo(`document.querySelector(${JSON.stringify(selector)})`, selector)
       await key('Enter', 'Enter', 13)
@@ -149,18 +149,67 @@ try {
     const category = (value) => until(() => evaluate(
       `document.querySelector('.notification-register')?.textContent.includes(${JSON.stringify(value)})`
     ), value)
-    await signIn(fixture.email, 1440)
-    await category('Project membership')
-    await category('Comment mentions')
-    await category('Evidence approved')
-    await enter(`.notification-register a[href="${fixture.submission_path}"]`)
-    await until(() => evaluate(`location.pathname === ${JSON.stringify(fixture.submission_path)}`), 'exact reviewed submission')
-    await text('Field notes')
-    await signIn(fixture.mentor_email, 390)
-    await category('Milestone completions')
-    await enter(`.notification-register a[href="${fixture.milestone_path}"]`)
-    await until(() => evaluate(`location.pathname === ${JSON.stringify(fixture.milestone_path)}`), 'exact completed milestone')
-    await text('Approve field record')
+    if (fixture.scenario === 'deadlinereminders') {
+      const openReminder = async (path, due, label) => {
+        await category(label)
+        const link = `.notification-register a[href="${path}"]`
+        await until(() => evaluate(`Boolean(document.querySelector(${JSON.stringify(link)})?.closest('li')?.querySelector('time[datetime="${due}"]'))`), 'recorded due date')
+        await enter(link)
+        await until(() => evaluate(`location.pathname === ${JSON.stringify(path)}`), 'exact reminder destination')
+      }
+      if (fixture.rehearse) {
+        await command('Network.enable')
+        await command('Network.emulateNetworkConditions', {
+          offline: false, latency: 120, downloadThroughput: 4000000, uploadThroughput: 4000000,
+        })
+      }
+      await signIn(fixture.email, 1440)
+      await openReminder(fixture.task_path, fixture.task_due, 'Tasks due soon')
+      await until(() => evaluate("[...document.querySelectorAll('main h2')].some(node => node.textContent === 'Verify trial observations')"), 'authorized task detail')
+      await signIn(fixture.mentor_email, 390)
+      await category('Escalated milestones')
+      if (fixture.axe_path) {
+        await command('Runtime.evaluate', { expression: await readFile(fixture.axe_path, 'utf8') })
+      }
+      for (const width of [390, 768, 1440]) {
+        await command('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: false })
+        for (const theme of ['light', 'dark']) {
+          if (await evaluate('document.documentElement.dataset.theme') !== theme) {
+            await click(`button[aria-label="Use ${theme} theme"]`)
+          }
+          await until(() => evaluate(`document.documentElement.dataset.theme === "${theme}" &&
+            document.documentElement.clientWidth === ${width} &&
+            document.documentElement.scrollWidth <= ${width}`), `notification reflow ${width} ${theme}`)
+          await until(() => evaluate("document.getAnimations().every(animation => animation.playState !== 'running')"), 'notification theme settled')
+          if (fixture.axe_path && width !== 768) {
+            const { result } = await command('Runtime.evaluate', {
+              expression: "axe.run({runOnly:['wcag2a','wcag2aa','wcag21aa','wcag22aa']}).then(r=>r.violations.flatMap(v=>v.nodes.map(n=>v.id+' '+n.target.join(' '))))",
+              awaitPromise: true, returnByValue: true,
+            })
+            if (result.value.length > 0) throw new Error(`Notification axe ${width} ${theme}: ${result.value.join(', ')}`)
+            console.log(`Notification axe ${width} ${theme}: zero violations`)
+          }
+          const shot = await command('Page.captureScreenshot', { format: 'png' })
+          await writeFile(join(fixture.profile, '..', `deadline-${width}-${theme}.png`), Buffer.from(shot.data, 'base64'))
+        }
+      }
+      await command('Emulation.setDeviceMetricsOverride', { width: 390, height: 900, deviceScaleFactor: 1, mobile: false })
+      await openReminder(fixture.milestone_path, fixture.milestone_due, 'Escalated milestones')
+      await until(() => evaluate("[...document.querySelectorAll('main h2')].some(node => node.textContent === 'Approve field record')"), 'authorized milestone detail')
+    } else {
+      await signIn(fixture.email, 1440)
+      await category('Project membership')
+      await category('Comment mentions')
+      await category('Evidence approved')
+      await enter(`.notification-register a[href="${fixture.submission_path}"]`)
+      await until(() => evaluate(`location.pathname === ${JSON.stringify(fixture.submission_path)}`), 'exact reviewed submission')
+      await text('Field notes')
+      await signIn(fixture.mentor_email, 390)
+      await category('Milestone completions')
+      await enter(`.notification-register a[href="${fixture.milestone_path}"]`)
+      await until(() => evaluate(`location.pathname === ${JSON.stringify(fixture.milestone_path)}`), 'exact completed milestone')
+      await text('Approve field record')
+    }
     await signIn(fixture.outsider_email, 390)
     await text('No notifications yet.')
     await until(() => evaluate("Boolean(document.querySelector('button[aria-label=\"Notifications, 0 unread\"]'))"), 'outsider count')

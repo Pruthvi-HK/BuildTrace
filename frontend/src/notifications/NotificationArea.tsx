@@ -10,6 +10,7 @@ import type { Cursor, Kind, Notice, NotificationApi } from './api'
 import './notifications.css'
 
 const format = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+const deadlineFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeZone: 'UTC' })
 function toCursor(row: Notice): Cursor { return { created: row.created, id: row.id } }
 
 export function NotificationArea({ api, link, refreshCount }: {
@@ -90,7 +91,11 @@ export function NotificationArea({ api, link, refreshCount }: {
             {link(noticePath(row), row.title)}
             <p>{row.kind === 'task_assigned' && row.mode ? `Assigned by the ${roleLabel(row.mode, 'leader')}` : categories[row.kind]}{!row.read && <strong>Unread</strong>}</p>
           </div>
-          <div className="notification-meta"><time dateTime={row.occurred}>{format.format(new Date(row.occurred))}</time>
+          <div className="notification-meta">
+            <div className={row.deadline ? 'notification-dates' : undefined}>
+              {row.deadline && <span>Due <time dateTime={row.deadline}>{deadlineFormat.format(new Date(row.deadline))}</time></span>}
+              <span>{row.deadline && 'Recorded '}<time dateTime={row.occurred}>{format.format(new Date(row.occurred))}</time></span>
+            </div>
             {!row.read && <Button variant="quiet" disabled={busy} onClick={() => void mark(row)} aria-label={`Mark ${row.title} as read`}>Mark as read</Button>}
           </div>
         </li>)}

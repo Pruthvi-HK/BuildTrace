@@ -602,6 +602,7 @@ def _add_task_activity(
             "0023_milestone_status_history",
             "0024_notification_catalogue",
             "0025_notification_fanout_retry",
+            "0026_deadline_reminders",
         }
     ):
         from backend.app.notifications import project_assignment_event
@@ -1212,6 +1213,7 @@ def _record_milestone_transition(
         "0023_milestone_status_history",
         "0024_notification_catalogue",
         "0025_notification_fanout_retry",
+        "0026_deadline_reminders",
     }:
         return
     from backend.app.notification_models import MilestoneStatusTransition

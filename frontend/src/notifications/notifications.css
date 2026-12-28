@@ -13,6 +13,8 @@
 .notification-register a { font-weight: 600; }
 .notification-register strong { color: var(--accent-text); margin-inline-start: .75rem; }
 .notification-meta { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: .5rem; }
+.notification-dates { display: grid; gap: .2rem; font-size: .9rem; }
+.notification-dates span:last-child { color: var(--muted); }
 @media (max-width: 650px) {
   .notification-register li { grid-template-columns: minmax(0, 1fr); padding-inline: .65rem; }
   .notification-meta { justify-content: flex-start; }

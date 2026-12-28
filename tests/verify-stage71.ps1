@@ -1,6 +1,6 @@
 # Run from the repository root with the existing approved test environment.
 param(
-    [ValidateSet('All','Verify','Browser','NotificationBrowser','CatalogueBrowser','Migrate')][string]$Step = 'All',
+    [ValidateSet('All','Verify','Browser','NotificationBrowser','CatalogueBrowser','RemindersBrowser','Migrate')][string]$Step = 'All',
     [string[]]$Node = @()
 )
 $ErrorActionPreference = 'Stop'
@@ -42,12 +42,14 @@ $root = Join-Path $base ('BuildTrace-Stage71-' + [guid]::NewGuid().ToString('N')
 $snapshot = Join-Path $root 'snapshot'
 $evidence = Join-Path $root 'evidence'
 [void][IO.Directory]::CreateDirectory($evidence)
-if ($Step -in @('Browser','NotificationBrowser','CatalogueBrowser')) {
+if ($Step -in @('Browser','NotificationBrowser','CatalogueBrowser','RemindersBrowser')) {
     if ($Node.Count) { throw 'Browser mode uses its fixed scenario.' }
     $nodeVersion = & node --version
     if ($LASTEXITCODE -or $nodeVersion -notmatch '^v(?<major>\d+)\.') { throw 'Node version is unavailable.' }
     if ([int]$Matches.major -lt 22) { throw 'Node 22 or newer is required.' }
-    $Node = if ($Step -eq 'CatalogueBrowser') {
+    $Node = if ($Step -eq 'RemindersBrowser') {
+        @('tests/stage74_reminders_browser.py::test_live_deadline_reminders')
+    } elseif ($Step -eq 'CatalogueBrowser') {
         @('tests/stage73_catalogue_browser.py::test_live_notification_catalogue')
     } elseif ($Step -eq 'NotificationBrowser') {
         @('tests/stage73_notifications_browser.py::test_live_notifications')
@@ -55,7 +57,7 @@ if ($Step -in @('Browser','NotificationBrowser','CatalogueBrowser')) {
 }
 $files = @(git ls-files --cached --others --exclude-standard -- backend tests alembic alembic.ini pyproject.toml)
 if ($LASTEXITCODE -or -not $files.Count) { throw 'Unable to enumerate backend inputs.' }
-if ($Step -in @('Browser','NotificationBrowser','CatalogueBrowser')) {
+if ($Step -in @('Browser','NotificationBrowser','CatalogueBrowser','RemindersBrowser')) {
     $frontendFiles = @(git ls-files --cached --others --exclude-standard -- frontend/src frontend/public frontend/index.html frontend/package.json frontend/package-lock.json 'frontend/tsconfig*.json' frontend/vite.config.ts frontend/tests/live_account_smoke.py frontend/tests/live-account-smoke.mjs)
     if ($LASTEXITCODE -or -not $frontendFiles.Count) { throw 'Unable to enumerate frontend inputs.' }
     $dist = Join-Path $repoRoot 'frontend/dist'
@@ -68,7 +70,7 @@ if ($Step -in @('Browser','NotificationBrowser','CatalogueBrowser')) {
 $manifest = @{}
 foreach ($file in ($files | Sort-Object -Unique)) {
     if ($file -cnotmatch '^(?:(?:tests|backend|alembic)/(?:[a-zA-Z0-9_]+/)*[a-zA-Z0-9_]+\.(?:py|ps1)|tests/verify-stage71\.ps1|alembic/script\.py\.mako|alembic\.ini|pyproject\.toml)$') {
-        if ($Step -notin @('Browser','NotificationBrowser','CatalogueBrowser') -or $file -cnotmatch '^frontend/(?:[a-zA-Z0-9_-]+/)*[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)+$') {
+        if ($Step -notin @('Browser','NotificationBrowser','CatalogueBrowser','RemindersBrowser') -or $file -cnotmatch '^frontend/(?:[a-zA-Z0-9_-]+/)*[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)+$') {
             throw "Unexpected input path: $file"
         }
     }

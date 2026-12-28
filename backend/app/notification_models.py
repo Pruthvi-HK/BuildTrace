@@ -1,6 +1,6 @@
 """Project-bound notification records for the first internal event projection."""
 
-from datetime import datetime
+from datetime import date, datetime
 from enum import StrEnum
 from uuid import UUID, uuid4
 
@@ -36,6 +36,12 @@ class NotificationKind(StrEnum):
     COMMENT_MENTIONED = "comment_mentioned"
     WATCHED_TASK_STATUS = "watched_task_status"
     MILESTONE_COMPLETED = "milestone_completed"
+    TASK_DUE_SOON = "task_due_soon"
+    TASK_OVERDUE = "task_overdue"
+    TASK_ESCALATED = "task_escalated"
+    MILESTONE_DUE_SOON = "milestone_due_soon"
+    MILESTONE_OVERDUE = "milestone_overdue"
+    MILESTONE_ESCALATED = "milestone_escalated"
 
 
 class NotificationEvent(SQLModel, table=True):
@@ -113,24 +119,54 @@ class NotificationEvent(SQLModel, table=True):
             "fanout_attempts BETWEEN 0 AND 5 AND (fanout_attempts < 5 OR NOT fanout_pending)",
             name="ck_notification_fanout_attempts",
         ),
+        ForeignKeyConstraint(
+            ["deadline_milestone_id", "project_id"],
+            ["milestones.id", "milestones.project_id"],
+            name="fk_notice_deadline_milestone",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["deadline_assignee_id"],
+            ["users.id"],
+            name="fk_notice_deadline_assignee",
+            ondelete="RESTRICT",
+        ),
+        UniqueConstraint(
+            "kind", "task_id", "deadline_on", "deadline_assignee_id", name="uq_notice_task_deadline"
+        ),
+        UniqueConstraint(
+            "kind", "deadline_milestone_id", "deadline_on", name="uq_notice_milestone_deadline"
+        ),
         CheckConstraint(
-            "num_nonnulls(activity_id, membership_source_id, organization_source_id, "
-            "submission_id, review_id, comment_id, milestone_transition_id) = 1 AND ((kind = "
-            "'project_member_added' AND membership_source_id IS NOT NULL) OR (kind = "
-            "'project_role_changed' AND membership_source_id IS NOT NULL) OR (kind = "
-            "'organization_member_added' AND organization_source_id IS NOT NULL) OR (kind = "
-            "'organization_role_changed' AND organization_source_id IS NOT NULL) OR (kind = "
-            "'evidence_submitted' AND submission_id IS NOT NULL) OR (kind = 'evidence_approved' "
-            "AND review_id IS NOT NULL) OR (kind = 'evidence_rejected' AND review_id IS NOT "
-            "NULL) OR (kind = 'evidence_changes_requested' AND review_id IS NOT NULL) OR (kind "
-            "= 'comment_mentioned' AND comment_id IS NOT NULL) OR (kind = 'watched_task_status' "
-            "AND activity_id IS NOT NULL) OR (kind = 'milestone_completed' AND "
-            "milestone_transition_id IS NOT NULL) OR (kind = 'task_assigned' AND activity_id IS "
-            "NOT NULL)) AND ((organization_source_id IS NULL AND project_id IS NOT NULL AND "
-            "organization_id IS NULL) OR (organization_source_id IS NOT NULL AND "
-            "organization_id IS NOT NULL AND project_id IS NULL)) AND ((task_id IS NOT NULL) = "
-            "(activity_id IS NOT NULL OR comment_id IS NOT NULL)) AND (kind = 'task_assigned' "
-            "OR (actor_user_id IS NOT NULL AND occurred_at IS NOT NULL))",
+            "((num_nonnulls(activity_id, membership_source_id, organization_source_id, "
+            "submission_id, review_id, comment_id, milestone_transition_id) = 1 AND "
+            "((kind = 'project_member_added' AND membership_source_id IS NOT NULL) OR "
+            "(kind = 'project_role_changed' AND membership_source_id IS NOT NULL) OR "
+            "(kind = 'organization_member_added' AND organization_source_id IS NOT NULL) "
+            "OR (kind = 'organization_role_changed' AND organization_source_id IS NOT "
+            "NULL) OR (kind = 'evidence_submitted' AND submission_id IS NOT NULL) OR "
+            "(kind = 'evidence_approved' AND review_id IS NOT NULL) OR (kind = "
+            "'evidence_rejected' AND review_id IS NOT NULL) OR (kind = "
+            "'evidence_changes_requested' AND review_id IS NOT NULL) OR (kind = "
+            "'comment_mentioned' AND comment_id IS NOT NULL) OR (kind = "
+            "'watched_task_status' AND activity_id IS NOT NULL) OR (kind = "
+            "'milestone_completed' AND milestone_transition_id IS NOT NULL) OR (kind = "
+            "'task_assigned' AND activity_id IS NOT NULL)) AND ((organization_source_id "
+            "IS NULL AND project_id IS NOT NULL AND organization_id IS NULL) OR "
+            "(organization_source_id IS NOT NULL AND organization_id IS NOT NULL AND "
+            "project_id IS NULL)) AND ((task_id IS NOT NULL) = (activity_id IS NOT NULL "
+            "OR comment_id IS NOT NULL)) AND (kind = 'task_assigned' OR (actor_user_id "
+            "IS NOT NULL AND occurred_at IS NOT NULL))) AND deadline_on IS NULL AND "
+            "deadline_milestone_id IS NULL AND deadline_assignee_id IS NULL) OR "
+            "(num_nonnulls(activity_id, membership_source_id, organization_source_id, "
+            "submission_id, review_id, comment_id, milestone_transition_id) = 0 AND "
+            "project_id IS NOT NULL AND organization_id IS NULL AND actor_user_id IS "
+            "NULL AND occurred_at IS NOT NULL AND deadline_on IS NOT NULL AND ((kind IN "
+            "('task_due_soon', 'task_overdue', 'task_escalated') AND task_id IS NOT NULL "
+            "AND deadline_milestone_id IS NULL AND deadline_assignee_id IS NOT NULL) OR "
+            "(kind IN ('milestone_due_soon', 'milestone_overdue', 'milestone_escalated') "
+            "AND task_id IS NULL AND deadline_milestone_id IS NOT NULL AND "
+            "deadline_assignee_id IS NULL)))",
             name="ck_notification_event_kind",
         ),
     )
@@ -156,6 +192,9 @@ class NotificationEvent(SQLModel, table=True):
     review_id: UUID | None = None
     comment_id: UUID | None = None
     milestone_transition_id: UUID | None = None
+    deadline_on: date | None = None
+    deadline_milestone_id: UUID | None = None
+    deadline_assignee_id: UUID | None = None
     kind: NotificationKind = Field(sa_column=Column(String(32), nullable=False))
 
 

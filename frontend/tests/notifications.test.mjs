@@ -72,3 +72,17 @@ test('catalogue notifications resolve only their typed and authorized route shap
   await assert.rejects(notificationApi(transport).list(false, false, undefined, new AbortController().signal),
     { kind: 'invalid-response' })
 })
+
+test('deadline notices retain civil dates and validate exact task and milestone destinations', async () => {
+  const load = (event) => notificationApi(createApiClient({
+    request: async () => Response.json({ items: [{ ...row, ...event }], more: false }),
+  })).list(false, false, undefined, new AbortController().signal)
+  const date = '2026-12-27'
+  const [{ deadline, ...notice }] = (await load({ kind: 'task_due_soon', deadline_on: date })).items
+  assert.equal(deadline, date)
+  assert.equal(noticePath({ deadline, ...notice }), `/projects/${project}/tasks/${task}`)
+  const milestone = (await load({ kind: 'milestone_escalated', task_id: null, milestone_id: task, deadline_on: date })).items[0]
+  assert.equal(noticePath(milestone), `/projects/${project}/milestones/${task}`)
+  await assert.rejects(load({ kind: 'task_overdue' }), { kind: 'invalid-response' })
+  await assert.rejects(load({ kind: 'task_overdue', deadline_on: '2026-02-30' }), { kind: 'invalid-response' })
+})

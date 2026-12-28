@@ -12,8 +12,8 @@ from sqlalchemy.pool import NullPool
 
 from alembic import command
 
-OLD = "0024_notification_catalogue"
-NEW = "0025_notification_fanout_retry"
+OLD = "0025_notification_fanout_retry"
+NEW = "0026_deadline_reminders"
 TABLES = {"notification_events", "recipient_notifications"}
 JOB_TABLES = TABLES | {"notification_jobs"}
 CATALOGUE_TABLES = JOB_TABLES | {"milestone_status_transitions"}
@@ -71,6 +71,12 @@ DASHBOARD_CLOSURE = [
 
 
 NOTIFICATION_NODES = [
+    "tests/test_stage74_reminder_history.py::test_reminder_reassignment_account_and_milestone_suppression",
+    "tests/test_stage74_reminder_history.py::test_reminder_downgrade_refuses_occurrence_history",
+    "tests/test_stage74_reminder_access.py::test_deadline_organization_and_episode_revocation",
+    "tests/test_stage74_reminders.py::test_reminder_staleness_rollback_and_plan",
+    "tests/test_stage74_reminders.py::test_deadline_windows_and_delivery",
+    "tests/test_stage74_reminders.py::test_deadline_batches_are_bounded_and_serialized",
     "tests/test_stage5a_organization_operations.py::test_pending_claim_mandatory_audit_failure_rolls_back_claim_atomically",
     "tests/test_stage5a_organization_operations.py::test_pre_registration_invitation_claim_resets_existing_pending_account",
     "tests/test_stage5a_organization_operations.py::test_role_change_preserves_generation_and_owner_transfer_is_atomic",
@@ -95,6 +101,7 @@ NOTIFICATION_NODES = [
 ]
 
 
+REMINDERS_BROWSER = "tests/stage74_reminders_browser.py::test_live_deadline_reminders"
 CATALOGUE_BROWSER = "tests/stage73_catalogue_browser.py::test_live_notification_catalogue"
 NOTIFICATION_BROWSER = "tests/stage73_notifications_browser.py::test_live_notifications"
 DASHBOARD_BROWSER = "tests/stage72_dashboard_browser.py::test_live_dashboards"
@@ -108,7 +115,7 @@ def main():
         + DASHBOARD_NODES
         + DASHBOARD_CLOSURE
         + NOTIFICATION_NODES
-        + [DASHBOARD_BROWSER, NOTIFICATION_BROWSER, CATALOGUE_BROWSER]
+        + [DASHBOARD_BROWSER, NOTIFICATION_BROWSER, CATALOGUE_BROWSER, REMINDERS_BROWSER]
     ):
         raise RuntimeError("Unexpected focused selection")
     evidence, repo, guard = map(Path, (directory, original, guard_path))

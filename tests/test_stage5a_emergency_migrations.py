@@ -440,7 +440,7 @@ def test_emergency_security_upgrade_is_additive_and_keeps_protocol_prepared(test
         _upgrade(connection, "0012_account_lifecycle")
         _upgrade(connection, "head")
         command.check(_config(connection))
-        assert _revision(connection) == "0025_notification_fanout_retry"
+        assert _revision(connection) == "0026_deadline_reminders"
         assert connection.execute(
             text(
                 "SELECT schema_capability, state FROM security_protocol_state WHERE singleton_id=1"
@@ -1987,22 +1987,33 @@ def test_emergency_transfer_service_serializes_with_actual_downgrade(
                     == nominee_id
                 )
                 if operation == "execution":
-                    assert verify.execute(
-                        text("SELECT state FROM platform_security_cases WHERE id=:id"),
-                        {"id": case_id},
-                    ).scalar_one() == "pending"
-                    assert verify.execute(
-                        text("SELECT count(*) FROM platform_security_approvals WHERE case_id=:id"),
-                        {"id": case_id},
-                    ).scalar_one() == 0
+                    assert (
+                        verify.execute(
+                            text("SELECT state FROM platform_security_cases WHERE id=:id"),
+                            {"id": case_id},
+                        ).scalar_one()
+                        == "pending"
+                    )
+                    assert (
+                        verify.execute(
+                            text(
+                                "SELECT count(*) FROM platform_security_approvals WHERE case_id=:id"
+                            ),
+                            {"id": case_id},
+                        ).scalar_one()
+                        == 0
+                    )
                 else:
-                    assert verify.execute(
-                        text(
-                            "SELECT count(*) FROM emergency_operation_snapshots "
-                            "WHERE operation_type='emergency_transfer' AND project_id=:id"
-                        ),
-                        {"id": project_id},
-                    ).scalar_one() == 0
+                    assert (
+                        verify.execute(
+                            text(
+                                "SELECT count(*) FROM emergency_operation_snapshots "
+                                "WHERE operation_type='emergency_transfer' AND project_id=:id"
+                            ),
+                            {"id": project_id},
+                        ).scalar_one()
+                        == 0
+                    )
             verify.commit()
         engine.dispose()
 

@@ -71,7 +71,7 @@ def _expand_one(session: Session, event_id: UUID) -> None:
         .where(
             NotificationEvent.id == event.id,
             Membership.left_at.is_(None),
-            Membership.user_id != event.actor_user_id,
+            NotificationEvent.actor_user_id.is_distinct_from(Membership.user_id),
             func.timezone("UTC", Membership.joined_at) <= event.occurred_at,
             project_category(),
         )

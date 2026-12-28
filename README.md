@@ -485,3 +485,5 @@ Personal reporting covers up to 100 candidate projects. If that scope is too lar
 Use the authenticated notification centre to see current task assignments and manage read state. The local notification worker runs one bounded batch per explicit invocation. See the [notification contract](docs/architecture/STAGE_7_NOTIFICATIONS.md) for migration, retry behavior and approved database verification.
 
 The notification register also covers membership and role changes, evidence and review decisions, mentions, watched task status and milestone completion. Use revision `0025_notification_fanout_retry` for the expanded explicit worker.
+
+Phase 7.4 extends the notification catalogue with in-app task and milestone deadline reminders and overdue escalations. [Timing, authorization and scheduler operation](docs/architecture/STAGE_7_REMINDERS.md)
