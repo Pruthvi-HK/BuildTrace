@@ -71,6 +71,10 @@ DASHBOARD_CLOSURE = [
 
 
 NOTIFICATION_NODES = [
+    "tests/test_stage75_reports.py::test_personal_and_organization_report_scopes",
+    "tests/test_stage75_reports.py::test_report_limits_are_exact_and_preview_order_is_stable",
+    "tests/test_stage75_reports.py::test_export_revalidates_episode_after_render",
+    "tests/test_stage75_reports.py::test_project_report_preview_export_and_isolation",
     "tests/test_stage74_reminder_history.py::test_reminder_reassignment_account_and_milestone_suppression",
     "tests/test_stage74_reminder_history.py::test_reminder_downgrade_refuses_occurrence_history",
     "tests/test_stage74_reminder_access.py::test_deadline_organization_and_episode_revocation",
@@ -101,6 +105,7 @@ NOTIFICATION_NODES = [
 ]
 
 
+REPORTS_BROWSER = "tests/stage75_reports_browser.py::test_live_project_reports"
 REMINDERS_BROWSER = "tests/stage74_reminders_browser.py::test_live_deadline_reminders"
 CATALOGUE_BROWSER = "tests/stage73_catalogue_browser.py::test_live_notification_catalogue"
 NOTIFICATION_BROWSER = "tests/stage73_notifications_browser.py::test_live_notifications"
@@ -115,7 +120,13 @@ def main():
         + DASHBOARD_NODES
         + DASHBOARD_CLOSURE
         + NOTIFICATION_NODES
-        + [DASHBOARD_BROWSER, NOTIFICATION_BROWSER, CATALOGUE_BROWSER, REMINDERS_BROWSER]
+        + [
+            DASHBOARD_BROWSER,
+            NOTIFICATION_BROWSER,
+            CATALOGUE_BROWSER,
+            REMINDERS_BROWSER,
+            REPORTS_BROWSER,
+        ]
     ):
         raise RuntimeError("Unexpected focused selection")
     evidence, repo, guard = map(Path, (directory, original, guard_path))

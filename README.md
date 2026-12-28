@@ -487,3 +487,7 @@ Use the authenticated notification centre to see current task assignments and ma
 The notification register also covers membership and role changes, evidence and review decisions, mentions, watched task status and milestone completion. Use revision `0025_notification_fanout_retry` for the expanded explicit worker.
 
 Phase 7.4 extends the notification catalogue with in-app task and milestone deadline reminders and overdue escalations. [Timing, authorization and scheduler operation](docs/architecture/STAGE_7_REMINDERS.md)
+
+### Phase 7.5 reports and exports
+
+Open **Project reports** from a project or its dashboard. Personal and organization dashboards link to their scoped summary reports. Preview filters apply to CSV, XLSX and PDF downloads, with a clear error when more than 500 rows match. [Catalogue, permissions and export limits](docs/architecture/STAGE_7_REPORTING.md)

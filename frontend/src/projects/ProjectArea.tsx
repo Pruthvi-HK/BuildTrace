@@ -1,3 +1,4 @@
+import type { ReportRoute } from '../reports/api'
 import { useCallback, useEffect, useState } from 'react'
 import type { ReactNode } from 'react'
 import { AccountForm } from '../account/AccountForm'
@@ -20,7 +21,7 @@ import { ReviewQueue, SubmissionDetail } from '../evidence/EvidenceArea'
 import { ProjectActivity, ProjectOverview } from './ProjectBriefing'
 import { canAccessReviewQueue } from './briefing'
 
-type Link = (path: ProjectRoute | import('../dashboards/routes').DashboardRoute, label: string, current?: boolean) => ReactNode
+type Link = (path: ProjectRoute | import('../dashboards/routes').DashboardRoute | ReportRoute, label: string, current?: boolean) => ReactNode
 const sections: Record<ProjectSection, string> = { overview: 'Overview', milestones: 'Milestones', tasks: 'Tasks', templates: 'Task templates',
   'review-queue': 'Review queue', activity: 'Activity', submissions: 'Evidence', members: 'Members', history: 'Membership history', settings: 'Settings' }
 const descriptionField: Field = { name: 'description', label: 'Description (optional)', type: 'textarea', max: 5000 }
@@ -262,6 +263,7 @@ function ProjectDetail({ api, accountId, id, section, resource, link, navigate }
       {link(projectListPath(project.organizationId), organization?.name ?? 'Independent projects')}
       <h1>{project.name}</h1>
       {link(`/dashboard/projects/${project.id}`, 'Project dashboard')}
+      {link(`/reports/${project.id}`, 'Project reports')}
       <div className="org-meta"><span className="capitalize">{project.type}</span>
         <span>{roleLabel(project.type, self.role)}</span><strong>{project.archivedAt ? 'Archived' : 'Active'}</strong></div>
     </header>

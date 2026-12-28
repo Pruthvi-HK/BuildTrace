@@ -94,3 +94,5 @@ See the [notification contract and operations record](STAGE_7_NOTIFICATIONS.md) 
 The expanded immediate catalogue uses scoped event sources and recipient-specific jobs in the same notification tables. Project and organization membership have separate visibility rules. A bounded PostgreSQL fan-out pass preserves source-time membership eligibility and retries a failed page without advancing its cursor. See the [expanded catalogue and verification record](STAGE_7_NOTIFICATIONS.md).
 
 Phase 7.4 uses typed PostgreSQL deadline occurrences and the existing notification worker. The architecture defines UTC windows for accountable-assignee reminders and escalations to active project management and review roles. See the [reminder architecture](STAGE_7_REMINDERS.md).
+
+Phase 7.5 provides project reports and authorized personal and organization summaries, using bounded synchronous exports with the existing reporting and authorization paths. [Reporting architecture and metrics](STAGE_7_REPORTING.md)

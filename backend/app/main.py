@@ -16,6 +16,7 @@ from backend.app.db import engine
 from backend.app.evidence_db import is_evidence_database_timeout
 from backend.app.models import SecurityProtocolState
 from backend.app.notification_routes import router as notification_router
+from backend.app.report_routes import router as report_router
 from backend.app.routes import router
 from backend.app.services import ServiceError
 
@@ -139,6 +140,7 @@ app.include_router(router)
 app.include_router(collaboration_router)
 app.include_router(dashboard_router)
 app.include_router(notification_router)
+app.include_router(report_router)
 
 
 @app.exception_handler(ServiceError)

@@ -132,7 +132,65 @@ try {
     await click('button[type=submit]')
   }
 
-  if (['notificationcatalogue', 'deadlinereminders'].includes(fixture.scenario)) {
+  if (fixture.scenario === 'projectreports') {
+    async function signIn(email, width) {
+      await command('Emulation.setDeviceMetricsOverride', {
+        width, height: 900, deviceScaleFactor: 1, mobile: false,
+      })
+      await visit(fixture.report_path)
+      await title('Sign in to BuildTrace')
+      await typeField('input[name=email]', email)
+      await typeField('input[name=password]', fixture.password)
+      await tabTo("document.querySelector('button[type=submit]')", 'report sign in')
+      await key('Enter', 'Enter', 13)
+      await title('Project reports')
+    }
+    if (fixture.rehearse) {
+      await command('Network.enable')
+      await command('Network.emulateNetworkConditions', {
+        offline: false, latency: 120, downloadThroughput: 4000000, uploadThroughput: 4000000,
+      })
+    }
+    await signIn(fixture.email, 1440)
+    await until(() => evaluate("Boolean(document.querySelector('.report-table table tbody tr'))"), 'project progress')
+    await tabTo("document.querySelector('.report-sheet select')", 'report selector')
+    await key('Home', 'Home', 36)
+    await key('ArrowDown', 'ArrowDown', 40)
+    await key('ArrowDown', 'ArrowDown', 40)
+    await until(() => evaluate(
+      `document.querySelector('.report-table tbody')?.textContent.includes(${JSON.stringify(fixture.task_title)})`
+    ), 'persisted task row')
+    await until(() => evaluate("Boolean(document.querySelector('.report-filters select[name=assignee]'))"),
+      'authorized report filters')
+    for (const width of [390, 768, 1440]) {
+      await command('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: false })
+      for (const theme of ['light', 'dark']) {
+        if (await evaluate('document.documentElement.dataset.theme') !== theme) {
+          await click(`button[aria-label="Use ${theme} theme"]`)
+        }
+        await until(() => evaluate(`document.documentElement.dataset.theme === "${theme}" &&
+          innerWidth === ${width} &&
+          document.documentElement.scrollWidth <= document.documentElement.clientWidth`), `report reflow ${width} ${theme}`)
+        const shot = await command('Page.captureScreenshot', { format: 'png' })
+        await writeFile(join(fixture.profile, '..', `report-${width}-${theme}.png`), Buffer.from(shot.data, 'base64'))
+      }
+    }
+    await command('Page.setDownloadBehavior', { behavior: 'allow', downloadPath: fixture.downloads })
+    for (const format of ['csv', 'xlsx', 'pdf']) {
+      await click('.report-actions button', 'Download ' + format.toUpperCase())
+      const expected = join(fixture.downloads, `buildtrace-tasks.${format}`)
+      await until(async () => {
+        try { return (await readFile(expected)).length > 0 }
+        catch (error) { if (error.code === 'ENOENT') return false; throw error }
+      }, `downloaded ${format}`)
+    }
+    await signIn(fixture.outsider_email, 390)
+    await text('Could not load records')
+    if (await evaluate("Boolean(document.querySelector('.report-table, .report-actions'))")) {
+      throw new Error('Unauthorized account saw report data or download actions')
+    }
+    console.log('LIVE NOTIFICATIONS PASS')
+  } else if (['notificationcatalogue', 'deadlinereminders'].includes(fixture.scenario)) {
     const enter = async (selector) => {
       await tabTo(`document.querySelector(${JSON.stringify(selector)})`, selector)
       await key('Enter', 'Enter', 13)

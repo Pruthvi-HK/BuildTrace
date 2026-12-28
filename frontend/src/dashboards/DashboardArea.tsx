@@ -85,7 +85,8 @@ export function DashboardArea({ path, api, link }: { path: DashboardRoute; api: 
   if (data.scope === 'organization') return <article className="dashboard">
     <header className="dash-heading"><div><p>Organization reporting</p><h1>{data.name}</h1>
       <p>{roleName[data.role]} · <strong className="capitalize">{data.state}</strong></p></div>
-      {link(organizationPath(data.id), 'Organization overview')}</header>
+      <nav className="dash-links" aria-label="Organization report actions">{link(organizationPath(data.id), 'Organization overview')}
+        {link(`/reports/organization/${data.id}`, 'Organization report')}</nav></header>
     <div className="dash-grid dash-organization-grid">
       <section className="dash-section" aria-labelledby="dash-members"><h2 id="dash-members">Membership</h2>
         <Facts values={[[ 'Active members', data.active ], [ 'Suspended members', data.suspended ]]} />
@@ -108,7 +109,8 @@ export function DashboardArea({ path, api, link }: { path: DashboardRoute; api: 
       <h1>{project ? data.name : 'My work'}</h1>
       <p>{project ? <>{roleLabel(data.projectType, data.role)} · <strong>{data.archived ? 'Archived' : 'Active'}</strong></> :
         `${data.projects.toLocaleString()} accessible ${data.projects === 1 ? 'project' : 'projects'}`} · {dateLabel(data.asOf)} UTC</p>
-    </div>{link(project ? projectPath(data.id) : '/projects', project ? 'Project overview' : 'Project register')}</header>
+    </div><nav className="dash-links" aria-label="Report actions">{link(project ? projectPath(data.id) : '/projects', project ? 'Project overview' : 'Project register')}
+      {link(project ? `/reports/${data.id}` : '/reports/personal', project ? 'Project reports' : 'Personal report')}</nav></header>
     <WorkPanels work={data} link={link} assigned={!project || data.role === 'student'} archived={project && data.archived} />
     {project && data.milestoneCount !== null && <section className="dash-section"><h2>Milestones <span className="dash-inline-count">{data.milestoneCount}</span></h2>
       {data.milestones.length ? <ul className="dash-register">{data.milestones.map((row) => <li key={row.id}>

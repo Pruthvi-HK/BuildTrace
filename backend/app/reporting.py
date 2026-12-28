@@ -34,10 +34,18 @@ def project_task_summary(session: Session, project_id: UUID, actor_id: UUID) -> 
     )
 
 
+def task_deadline_window(today: date):
+    """Shared dashboard and report boundaries for an eligible unfinished task."""
+    return Task.due_date < today, (Task.due_date >= today) & (
+        Task.due_date < today + timedelta(days=7)
+    )
+
+
 def summarize_tasks(
     session: Session, project_ids: list[UUID], active_ids: list[UUID], assignee: UUID | None
 ) -> ProjectTaskSummary:
     today = session.exec(select(cast(func.timezone("UTC", func.statement_timestamp()), Date))).one()
+    overdue, upcoming = task_deadline_window(today)
     count = func.count()
     status_counts = [count.filter(Task.status == status) for status in TaskStatus]
     actionable = Task.project_id.in_(active_ids) & (Task.status != TaskStatus.COMPLETED)
@@ -45,10 +53,8 @@ def summarize_tasks(
         select(
             count,
             *status_counts,
-            count.filter(actionable, Task.due_date < today),
-            count.filter(
-                actionable, Task.due_date >= today, Task.due_date < today + timedelta(days=7)
-            ),
+            count.filter(actionable, overdue),
+            count.filter(actionable, upcoming),
         )
         .select_from(Task)
         .where(

@@ -1,0 +1,16 @@
+.report-sheet { max-width: 76rem; overflow-wrap: anywhere; }
+.report-sheet > header { border-bottom: 2px solid var(--brand-mark); margin-bottom: 1rem; }
+.report-sheet > .field { max-width: 24rem; }
+.report-filters, .report-actions, .report-heading {
+  display: flex; flex-wrap: wrap; align-items: end; gap: .75rem;
+}
+.report-filters { margin-block: 1rem; }
+.report-filters .field { min-width: 0; max-width: min(100%, 19rem); }
+.report-filters :is(select, input) { min-width: 0; max-width: 100%; }
+.report-heading { justify-content: space-between; }
+.report-table { overflow: auto; border-block: 1px solid var(--line); margin-block: 1rem; }
+.report-table table { width: 100%; border-collapse: collapse; }
+.report-table :is(th, td) { text-align: start; padding: .65rem; vertical-align: top; border-bottom: 1px solid var(--line); }
+.report-table thead { background: var(--rail); }
+.report-table td { min-width: 6rem; max-width: 20rem; }
+.report-table td:first-child { min-width: 12rem; }

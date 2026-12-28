@@ -1035,3 +1035,9 @@ The Phase 7.3 CI correction placed organization notice enqueueing inside the tra
 Phase 7.4 adds UTC date-only task and milestone reminders and persistent overdue escalations to the existing notification worker and register. Revision `0026_deadline_reminders` adds typed deadline source fields and candidate indexes, and refuses to discard meaningful reminder history on downgrade. The scheduler runs on explicit invocation and leaves business state unchanged. See [deadline timing, recipient rules and measured behavior](docs/architecture/STAGE_7_REMINDERS.md).
 
 Focused guarded verification passed 13 distinct PostgreSQL cases and one live Chromium case. The browser matched 199 fingerprints and exercised real scheduler-to-worker delivery, exact detail routes and outsider exclusion. Database postflight confirmed prepared security state and no residue. All 61 frontend tests passed. The acceptance record includes the first browser fixture correction, query plans, bundle measurements and sampled accessibility results.
+
+## Stage 7 Phase 7.5 reports and professional exports
+
+Phase 7.5 adds an authenticated reporting register with bounded previews and CSV, XLSX and PDF downloads. Project reports preserve role and assignment scope. Personal reporting uses the existing candidate limit, and organization reports use directory aggregates without revealing private projects. [Reporting architecture](docs/architecture/STAGE_7_REPORTING.md)
+
+The final focused acceptance passed four guarded PostgreSQL cases, six file-format checks, 63 frontend tests and the live Chromium report-and-download scenario. The live and HTTP snapshots matched 210 and 136 fingerprints. Download cleanup and database postflight passed. Reporting required no new database revision. Production-scale throughput and PDF font coverage beyond the embedded font remain limitations.
