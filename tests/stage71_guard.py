@@ -71,6 +71,8 @@ DASHBOARD_CLOSURE = [
 
 
 NOTIFICATION_NODES = [
+    "tests/test_stage76_integration.py::test_stage7_integrated_authorization[academic]",
+    "tests/test_stage76_integration.py::test_stage7_integrated_authorization[corporate]",
     "tests/test_stage75_reports.py::test_personal_and_organization_report_scopes",
     "tests/test_stage75_reports.py::test_report_limits_are_exact_and_preview_order_is_stable",
     "tests/test_stage75_reports.py::test_export_revalidates_episode_after_render",
@@ -105,6 +107,10 @@ NOTIFICATION_NODES = [
 ]
 
 
+STAGE7_BROWSER = [
+    "tests/stage76_integrated_browser.py::test_stage7_integrated_browser[academic]",
+    "tests/stage76_integrated_browser.py::test_stage7_integrated_browser[corporate]",
+]
 REPORTS_BROWSER = "tests/stage75_reports_browser.py::test_live_project_reports"
 REMINDERS_BROWSER = "tests/stage74_reminders_browser.py::test_live_deadline_reminders"
 CATALOGUE_BROWSER = "tests/stage73_catalogue_browser.py::test_live_notification_catalogue"
@@ -120,6 +126,7 @@ def main():
         + DASHBOARD_NODES
         + DASHBOARD_CLOSURE
         + NOTIFICATION_NODES
+        + STAGE7_BROWSER
         + [
             DASHBOARD_BROWSER,
             NOTIFICATION_BROWSER,

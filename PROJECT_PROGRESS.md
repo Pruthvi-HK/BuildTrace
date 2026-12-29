@@ -1041,3 +1041,7 @@ Focused guarded verification passed 13 distinct PostgreSQL cases and one live Ch
 Phase 7.5 adds an authenticated reporting register with bounded previews and CSV, XLSX and PDF downloads. Project reports preserve role and assignment scope. Personal reporting uses the existing candidate limit, and organization reports use directory aggregates without revealing private projects. [Reporting architecture](docs/architecture/STAGE_7_REPORTING.md)
 
 The final focused acceptance passed four guarded PostgreSQL cases, six file-format checks, 63 frontend tests and the live Chromium report-and-download scenario. The live and HTTP snapshots matched 210 and 136 fingerprints. Download cleanup and database postflight passed. Reporting required no new database revision. Production-scale throughput and PDF font coverage beyond the embedded font remain limitations.
+
+## Stage 7 Phase 7.6 integrated acceptance
+
+Two academic and corporate HTTP cases and two final guarded Chromium cases passed on persisted data. The earlier two live passes were retained and repeated only after narrowing report focus and correcting numeric summary columns for 200% zoom. All 64 frontend tests passed. The final live manifest matched 212 entries. Guarded postflight confirmed prepared security state, no drift or residue at `0026_deadline_reminders`, and isolated evidence cleanup. [Stage 7 requirement coverage and evidence](docs/architecture/STAGE_7_ACCEPTANCE.md)

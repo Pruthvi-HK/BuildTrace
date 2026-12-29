@@ -96,3 +96,5 @@ The expanded immediate catalogue uses scoped event sources and recipient-specifi
 Phase 7.4 uses typed PostgreSQL deadline occurrences and the existing notification worker. The architecture defines UTC windows for accountable-assignee reminders and escalations to active project management and review roles. See the [reminder architecture](STAGE_7_REMINDERS.md).
 
 Phase 7.5 provides project reports and authorized personal and organization summaries, using bounded synchronous exports with the existing reporting and authorization paths. [Reporting architecture and metrics](STAGE_7_REPORTING.md)
+
+Phase 7.6 consolidates the requirements, operating limits and evidence for the academic and corporate journeys in the [Stage 7 acceptance record](STAGE_7_ACCEPTANCE.md).

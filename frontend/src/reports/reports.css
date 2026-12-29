@@ -14,3 +14,10 @@
 .report-table thead { background: var(--rail); }
 .report-table td { min-width: 6rem; max-width: 20rem; }
 .report-table td:first-child { min-width: 12rem; }
+
+.report-summary td, .report-summary td:first-child { min-width: 0; }
+.report-summary th { overflow-wrap: normal; }
+.org-workspace:focus-visible:has(.report-sheet h1) { outline: none; }
+.org-workspace:focus-visible .report-sheet h1 {
+  outline: 2px solid var(--focus); outline-offset: 3px; width: fit-content;
+}

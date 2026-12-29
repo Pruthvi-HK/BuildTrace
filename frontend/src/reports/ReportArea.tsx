@@ -114,7 +114,7 @@ export function ReportArea({ project, api, projects }: {
       {busy && <p role="status">Generating report…</p>}
       {message && <p role="status">{message}</p>}
       {error && <p role="alert">{error}</p>}
-      {report.data.rows.length ? <div className="report-table" tabIndex={0} role="region" aria-label="Report preview">
+      {report.data.rows.length ? <div className={category === 'progress' ? 'report-table report-summary' : 'report-table'} tabIndex={0} role="region" aria-label="Report preview">
         <table>
           <thead><tr>{report.data.columns.map((column) => <th key={column} scope="col">{column}</th>)}</tr></thead>
           <tbody>{report.data.rows.map((row, index) => <tr key={offset + index}>{row.map((cell, column) =>

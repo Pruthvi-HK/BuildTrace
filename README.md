@@ -491,3 +491,7 @@ Phase 7.4 extends the notification catalogue with in-app task and milestone dead
 ### Phase 7.5 reports and exports
 
 Open **Project reports** from a project or its dashboard. Personal and organization dashboards link to their scoped summary reports. Preview filters apply to CSV, XLSX and PDF downloads, with a clear error when more than 500 rows match. [Catalogue, permissions and export limits](docs/architecture/STAGE_7_REPORTING.md)
+
+### Stage 7 integrated acceptance
+
+The acceptance record links the academic and corporate scenarios, verified authorization boundaries, preserved performance and download evidence, and scheduler and worker operating limits. [Stage 7 acceptance](docs/architecture/STAGE_7_ACCEPTANCE.md)

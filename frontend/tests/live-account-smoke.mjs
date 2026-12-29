@@ -30,7 +30,10 @@ async function until(check, checkpoint = 'browser startup') {
 const chunks = []
 for await (const chunk of process.stdin) chunks.push(chunk)
 const fixture = JSON.parse(Buffer.concat(chunks).toString('utf8'))
-const chrome = spawn(join(process.env.ProgramFiles, 'Google/Chrome/Application/chrome.exe'), [
+const chrome = spawn(fixture.zoom
+  ? 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe'
+  : join(process.env.ProgramFiles, 'Google/Chrome/Application/chrome.exe'), [
+  ...(fixture.zoom ? ['--disable-extensions-except=' + fixture.zoom, '--load-extension=' + fixture.zoom] : []),
   '--headless=new', '--disable-gpu', '--no-first-run', '--disable-background-networking',
   '--disable-component-update', '--no-default-browser-check',
   '--remote-debugging-port=0', '--user-data-dir=' + fixture.profile, 'about:blank',
@@ -59,11 +62,11 @@ try {
       resolve(message)
     }
   })
-  async function command(method, params) {
+  async function command(method, params, sessionId) {
     const sequence = ++id
     const response = await deadline(new Promise((resolve) => {
       pending.set(sequence, resolve)
-      socket.send(JSON.stringify({ id: sequence, method, params }))
+      socket.send(JSON.stringify({ id: sequence, method, params, sessionId }))
     }), `DevTools ${method} at ${activeCheckpoint}`).finally(() => pending.delete(sequence))
     if (response.error || response.result?.exceptionDetails) throw new Error('Browser command failed')
     return response.result
@@ -132,7 +135,139 @@ try {
     await click('button[type=submit]')
   }
 
-  if (fixture.scenario === 'projectreports') {
+  if (fixture.scenario === 'stage7integrated') {
+    if (fixture.rehearse) {
+      await command('Network.enable')
+      await command('Network.emulateNetworkConditions', {
+        offline: false, latency: 120, downloadThroughput: 4000000, uploadThroughput: 4000000,
+      })
+    }
+    const resize = (width) => command('Emulation.setDeviceMetricsOverride', {
+      width, height: 900, deviceScaleFactor: 1, mobile: false,
+    })
+    const press = async (find, checkpoint) => {
+      await tabTo(find, checkpoint)
+      await key('Enter', 'Enter', 13)
+    }
+    const select = (selector) => `document.querySelector(${JSON.stringify(selector)})`
+    const signIn = async (email, width) => {
+      await resize(width)
+      await visit(`/dashboard/projects/${fixture.project}`)
+      await title('Sign in to BuildTrace')
+      if (await evaluate("performance.getEntriesByType('resource').some(item => /(?:Dashboard|Notification|Report)Area-/.test(item.name))")) {
+        throw new Error('Protected feature chunk fetched before sign-in')
+      }
+      await typeField('input[name=email]', email)
+      await typeField('input[name=password]', fixture.password)
+      await press(select('button[type=submit]'), 'sign in to project dashboard')
+    }
+    const chunkLoaded = (feature) => until(() => evaluate(
+      `performance.getEntriesByType('resource').some(item => item.name.includes(${JSON.stringify(feature + 'Area-')}))`
+    ), feature + ' lazy chunk')
+    if (fixture.rehearse) {
+      await command('Emulation.setEmulatedMedia', {
+        features: [{ name: 'prefers-reduced-motion', value: 'reduce' }],
+      })
+      if (!await evaluate("matchMedia('(prefers-reduced-motion: reduce)').matches")) {
+        throw new Error('Reduced motion emulation unavailable')
+      }
+    }
+    let zoomSession
+    const setZoom = async (factor) => {
+      if (!zoomSession) {
+        const worker = await until(async () => (await command('Target.getTargets')).targetInfos.find(
+          item => item.type === 'service_worker' && item.url.startsWith('chrome-extension:')
+        ), 'isolated Edge zoom extension')
+        zoomSession = (await command('Target.attachToTarget', { targetId: worker.targetId, flatten: true })).sessionId
+      }
+      const { result } = await command('Runtime.evaluate', {
+        expression: `(async()=>{const [tab]=await chrome.tabs.query({active:true});
+          await chrome.tabs.setZoom(tab.id,${factor}); return chrome.tabs.getZoom(tab.id)})()`,
+        awaitPromise: true, returnByValue: true,
+      }, zoomSession)
+      if (result.value !== factor) throw new Error('Wrong browser zoom factor')
+    }
+    const shot = async (name) => {
+      const result = await command('Page.captureScreenshot', { format: 'png' })
+      await writeFile(join(fixture.profile, '..', name + '.png'), Buffer.from(result.data, 'base64'))
+    }
+    const fits = 'document.documentElement.scrollWidth <= document.documentElement.clientWidth'
+    async function inspectSurface(name) {
+      for (const width of fixture.rehearse ? [320, 768, 1920] : [390, 1440]) {
+        await resize(width)
+        for (const theme of ['light', 'dark']) {
+          if (await evaluate('document.documentElement.dataset.theme') !== theme) {
+            await click(`button[aria-label="Use ${theme} theme"]`)
+          }
+          await until(() => evaluate(`document.documentElement.dataset.theme === "${theme}" &&
+            innerWidth === ${width} && ${fits} &&
+            document.getAnimations().every(animation => animation.playState !== 'running')`),
+          `${name} ${width} ${theme} layout`)
+          if (fixture.axe_path && width === 320 && theme === 'dark') {
+            await command('Runtime.evaluate', { expression: await readFile(fixture.axe_path, 'utf8') })
+            const { result } = await command('Runtime.evaluate', {
+              expression: "axe.run({runOnly:['wcag2a','wcag2aa','wcag21aa','wcag22aa']}).then(r=>r.violations.flatMap(v=>v.nodes.map(n=>v.id+' '+n.target.join(' '))))",
+              returnByValue: true, awaitPromise: true,
+            })
+            if (result.value.length) throw new Error(`${name} axe ${result.value.join(', ')}`)
+            console.log(`${name}: sampled axe passed`)
+          }
+          await shot(`${name}-${width}-${theme}`)
+        }
+      }
+      if (fixture.zoom) {
+        await resize(1440)
+        await setZoom(2)
+        await until(() => evaluate(`innerWidth === 720 && devicePixelRatio === 2 && ${fits}`), `${name} browser zoom 200%`)
+        await shot(`${name}-200-percent`)
+        console.log(`${name}: Edge browser zoom 200%`)
+        await setZoom(1)
+      }
+    }
+    await signIn(fixture.email, 1440)
+    await until(() => evaluate(`document.querySelector('.dash-heading')?.textContent.includes(${JSON.stringify(fixture.role)}) &&
+      document.querySelector('.dash-completion')?.textContent.includes('0 of 1 completed')`),
+    'authorized role and task totals')
+    await chunkLoaded('Dashboard')
+    await inspectSurface('dashboard')
+    await press(select(`a[href="${fixture.report_path}"]`), 'project reports link')
+    await title('Project reports')
+    await until(() => evaluate("document.querySelector('.report-table tbody tr td:last-child')?.textContent === '0'"), 'persisted progress preview')
+    await chunkLoaded('Report')
+    await inspectSurface('report')
+    await press(select('button[aria-label^="Notifications,"]'), 'notification centre button')
+    await title('Notifications')
+    const overdue = "[...document.querySelectorAll('.notification-register li')].find(row => row.textContent.includes('Overdue tasks'))"
+    await until(() => evaluate(`Boolean(${overdue}) &&
+      document.querySelector('.notification-register').textContent.includes(${JSON.stringify('Assigned by the ' + fixture.leader_role)})`),
+    'overdue reminder and role terminology')
+    await chunkLoaded('Notification')
+    await inspectSurface('notifications')
+    await press(`(${overdue})?.querySelector('button')`, 'mark exact reminder read')
+    await text('Notification marked as read.')
+    await until(() => evaluate(`Boolean(${overdue}) && !(${overdue}).textContent.includes('Unread')`), 'read state refreshed')
+    await press(`(${overdue})?.querySelector('a')`, 'overdue task destination')
+    await until(() => evaluate(`location.pathname === ${JSON.stringify(fixture.task_path)}`), 'exact task path')
+    try {
+      await until(() => evaluate(`[...document.querySelectorAll('main h2')].some(node => node.textContent === ${JSON.stringify(fixture.task_title)})`),
+        'authorized task heading')
+    } catch (error) {
+      if (fixture.rehearse) {
+        console.error('Synthetic task headings', await evaluate("[...document.querySelectorAll('main h1, main h2')].map(node=>node.textContent)"))
+        await shot('task-diagnostic')
+      }
+      throw error
+    }
+    await press(select('.account-menu summary'), 'account disclosure')
+    await press(select('.account-menu-popover button'), 'sign out')
+    await title('Sign in to BuildTrace')
+    await signIn(fixture.outsider_email, 390)
+    await title('Dashboard unavailable')
+    if (await evaluate("Boolean(document.querySelector('.dash-completion, .report-table, .notification-register'))")) {
+      throw new Error('Private report or inbox residue after account switch')
+    }
+    console.log('LIVE NOTIFICATIONS PASS')
+  } else if (fixture.scenario === 'projectreports') {
     async function signIn(email, width) {
       await command('Emulation.setDeviceMetricsOverride', {
         width, height: 900, deviceScaleFactor: 1, mobile: false,
