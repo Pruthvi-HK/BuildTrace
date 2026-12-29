@@ -12,8 +12,8 @@ from sqlalchemy.pool import NullPool
 
 from alembic import command
 
-OLD = "0026_deadline_reminders"
-NEW = "0027_github_connections"
+OLD = "0027_github_connections"
+NEW = "0028_github_authorization"
 TABLES = {"notification_events", "recipient_notifications"}
 JOB_TABLES = TABLES | {"notification_jobs"}
 CATALOGUE_TABLES = JOB_TABLES | {"milestone_status_transitions"}
@@ -71,6 +71,12 @@ DASHBOARD_CLOSURE = [
 
 
 NOTIFICATION_NODES = [
+    "tests/test_stage82_github_workflow.py::test_connection_and_sync",
+    "tests/test_stage82_github_workflow.py::test_callback_binding_and_revocation",
+    "tests/test_stage82_github_workflow.py::test_worker_leases",
+    "tests/test_stage82_github_workflow.py::test_additive_migration",
+    "tests/test_stage82_github_workflow.py::test_retry_policy_and_query_plans",
+    "tests/test_stage82_github_workflow.py::test_expired_attempt_and_cancellation",
     "tests/test_stage81_github_foundation.py::test_capability[independent]",
     "tests/test_stage81_github_foundation.py::test_capability[corporate]",
     "tests/test_stage81_github_foundation.py::test_connection_integrity",
@@ -212,14 +218,25 @@ def main():
         has_github_table = conn.exec_driver_sql(
             "SELECT to_regclass('public.github_repository_connections') IS NOT NULL"
         ).scalar_one()
-        require(
-            has_github_table == (result["revision"] == NEW), "GitHub table disagrees with revision"
-        )
+        require(has_github_table, "GitHub table disagrees with revision")
         if has_github_table:
             result["github_connection_count"] = conn.exec_driver_sql(
                 "SELECT count(*) FROM public.github_repository_connections"
             ).scalar_one()
             require(result["github_connection_count"] == 0, "Unexpected GitHub connection residue")
+        for table in (
+            "github_authorization_attempts",
+            "github_imported_resources",
+            "github_sync_jobs",
+        ):
+            exists = conn.execute(
+                text("SELECT to_regclass(:name) IS NOT NULL"), {"name": "public." + table}
+            ).scalar_one()
+            require(exists == (result["revision"] == NEW), "Unexpected GitHub schema")
+            if exists:
+                count = conn.exec_driver_sql(f'SELECT count(*) FROM public."{table}"').scalar_one()
+                require(count == 0, "Unexpected GitHub verification residue")
+                result[table + "_count"] = count
         return result
 
     verify_source()

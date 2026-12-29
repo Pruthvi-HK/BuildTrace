@@ -52,6 +52,7 @@ def organization_projects_supported(session: Session) -> bool:
         "0025_notification_fanout_retry",
         "0026_deadline_reminders",
         "0027_github_connections",
+        "0028_github_authorization",
     }
 
 

@@ -68,3 +68,80 @@ class GitHubRepositoryConnection(SQLModel, table=True):
     state: RepositoryState = Field(sa_type=String(16))
     authorized_at: datetime = Field(sa_column=Column(DateTime(timezone=True), nullable=False))
     ended_at: datetime | None = Field(default=None, sa_type=DateTime(timezone=True))
+
+
+class GitHubAuthorizationAttempt(SQLModel, table=True):
+    __tablename__ = "github_authorization_attempts"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["project_id", "membership_id", "user_id"],
+            ["memberships.project_id", "memberships.id", "memberships.user_id"],
+            name="fk_github_attempt_authority",
+            ondelete="RESTRICT",
+        ),
+    )
+
+    project_id: UUID = Field(primary_key=True)
+    membership_id: UUID
+    user_id: UUID
+    state_digest: str = Field(max_length=64)
+    session_digest: str = Field(max_length=64)
+    challenge: str = Field(max_length=43)
+    purpose: str = Field(max_length=12)
+    installation_id: int = Field(sa_type=BigInteger)
+    page: int
+    selected_repository_id: int | None = Field(default=None, sa_type=BigInteger)
+    expires_at: datetime = Field(sa_column=Column(DateTime(timezone=True), nullable=False))
+
+
+class GitHubSyncJob(SQLModel, table=True):
+    __tablename__ = "github_sync_jobs"
+    __table_args__ = (
+        Index(
+            "uq_github_connection_pending_sync",
+            "connection_id",
+            unique=True,
+            postgresql_where=text("state IN ('pending', 'running')"),
+        ),
+        Index(
+            "ix_github_sync_ready",
+            "due_at",
+            "id",
+            postgresql_where=text("state IN ('pending', 'running')"),
+        ),
+    )
+
+    id: UUID = Field(default_factory=uuid4, primary_key=True)
+    connection_id: UUID = Field(foreign_key="github_repository_connections.id", ondelete="RESTRICT")
+    state: str = Field(default="pending", max_length=12)
+    stream: str = Field(default="commit", max_length=16)
+    page: int = 1
+    review_number: int = Field(default=0, sa_type=BigInteger)
+    pages_processed: int = 0
+    commit_tip: str | None = Field(default=None, max_length=40)
+    failures: int = 0
+    fence: UUID | None = None
+    requested_at: datetime = Field(sa_column=Column(DateTime(timezone=True), nullable=False))
+    due_at: datetime = Field(sa_column=Column(DateTime(timezone=True), nullable=False))
+    lease_until: datetime | None = Field(default=None, sa_type=DateTime(timezone=True))
+    finished_at: datetime | None = Field(default=None, sa_type=DateTime(timezone=True))
+
+
+class GitHubImportedResource(SQLModel, table=True):
+    __tablename__ = "github_imported_resources"
+    __table_args__ = (
+        Index("ix_github_imported_resource_number", "connection_id", "kind", "number"),
+    )
+
+    connection_id: UUID = Field(
+        foreign_key="github_repository_connections.id", ondelete="RESTRICT", primary_key=True
+    )
+    kind: str = Field(primary_key=True, max_length=16)
+    external_id: str = Field(primary_key=True, max_length=40)
+    actor_id: int | None = Field(default=None, sa_type=BigInteger)
+    number: int | None = Field(default=None, sa_type=BigInteger)
+    parent_number: int | None = Field(default=None, sa_type=BigInteger)
+    state: str | None = Field(default=None, max_length=20)
+    provenance: str = Field(max_length=16)
+    provider_at: datetime | None = Field(default=None, sa_type=DateTime(timezone=True))
+    imported_at: datetime = Field(sa_column=Column(DateTime(timezone=True), nullable=False))

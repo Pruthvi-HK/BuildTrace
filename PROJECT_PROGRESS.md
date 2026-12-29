@@ -1051,3 +1051,9 @@ Two academic and corporate HTTP cases and two final guarded Chromium cases passe
 Added disabled-by-default, leader-only project GitHub capability diagnostics and immutable project-scoped connection history. Revision `0027_github_connections` preserves exact consent membership, stable provider identity and terminal connection status. The API exposes local lifecycle metadata and no credentials or private repository names. [Stage 8 architecture and roadmap](docs/architecture/STAGE_8_ARCHITECTURE.md)
 
 Five focused guarded PostgreSQL cases passed with zero failures, errors or skips and 142 verified snapshot entries. The guarded postflight found no drift, competing sessions, prepared transactions or unexpected residue. The protocol remains prepared. Live GitHub authorization, repository discovery and synchronization remain Phase 8.2 work.
+
+## Stage 8 Phase 8.2 GitHub authorization and historical synchronization
+
+Implemented the backend GitHub App adapter, single-use consent, bounded repository discovery, connection controls and a PostgreSQL synchronization worker. Revision 0028_github_authorization adds authorization attempts, jobs and imported metadata. [Architecture, API and setup](docs/architecture/STAGE_8_SYNCHRONIZATION.md)
+
+Twelve synthetic provider tests and eleven focused guarded PostgreSQL cases passed. The final 150-entry snapshot matched. Postflight verified the new migration head, prepared security protocol, no schema drift and empty GitHub verification tables. Live GitHub interoperability and a built-in callback client remain outstanding.

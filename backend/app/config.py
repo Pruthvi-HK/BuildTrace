@@ -3,7 +3,7 @@ from math import isfinite
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field, model_validator
+from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -45,6 +45,11 @@ def validate_crypto_key_separation(settings: "Settings") -> None:
 
 class Settings(BaseSettings):
     github_integration_enabled: bool = False
+    github_app_id: int | None = None
+    github_app_client_id: str | None = None
+    github_app_client_secret: SecretStr | None = Field(default=None, repr=False)
+    github_app_private_key: SecretStr | None = Field(default=None, repr=False)
+    github_app_callback_url: str | None = None
 
     database_url: str = "postgresql+psycopg://buildtrace@localhost:5433/buildtrace"
     jwt_secret: str = Field(repr=False)

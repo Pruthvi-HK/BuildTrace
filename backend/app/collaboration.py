@@ -78,6 +78,7 @@ def _require_schema(session: Session) -> None:
         "0025_notification_fanout_retry",
         "0026_deadline_reminders",
         "0027_github_connections",
+        "0028_github_authorization",
     }:
         raise NotFoundError("Task collaboration is unavailable")
 

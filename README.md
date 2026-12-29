@@ -499,3 +499,7 @@ The acceptance record links the academic and corporate scenarios, verified autho
 ### Stage 8.1 GitHub integration foundation
 
 GitHub integration defaults to disabled. Authorized project leaders can inspect project-scoped connection diagnostics through the read-only API. Revision `0027_github_connections` preserves attribution and connection history. Live installation and repository discovery start in Phase 8.2. [Stage 8 architecture and trust boundaries](docs/architecture/STAGE_8_ARCHITECTURE.md)
+
+### Stage 8.2 GitHub authorization and historical import
+
+The backend provides PKCE authorization, scoped repository discovery and consent, connection controls and a bounded GitHub synchronization worker. Integration remains disabled by default. [Configuration, endpoints and operational limits](docs/architecture/STAGE_8_SYNCHRONIZATION.md)

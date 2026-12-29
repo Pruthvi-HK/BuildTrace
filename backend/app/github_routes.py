@@ -4,6 +4,7 @@ from datetime import datetime
 from typing import Literal
 from uuid import UUID
 
+import httpx
 from fastapi import APIRouter, Query, Response
 from pydantic import BaseModel
 from sqlmodel import select, text
@@ -11,6 +12,7 @@ from sqlmodel import select, text
 from backend.app.config import get_settings
 from backend.app.dependencies import CurrentUser, SessionDep
 from backend.app.github_models import GitHubRepositoryConnection, RepositoryState
+from backend.app.github_provider import GitHubApp, ProviderFailure
 from backend.app.models import ProjectRole
 from backend.app.services import ForbiddenError, _project_for_active_member
 
@@ -25,7 +27,7 @@ class ConnectionStatus(BaseModel):
 
 
 class GitHubCapability(BaseModel):
-    capability: Literal["disabled", "unavailable"]
+    capability: Literal["disabled", "unavailable", "available"]
     archived: bool
     connections: list[ConnectionStatus]
     next_cursor: UUID | None
@@ -51,15 +53,27 @@ def github_capability(
     if after is not None:
         query = query.where(GitHubRepositoryConnection.id > after)
     revision = session.exec(text("SELECT version_num FROM alembic_version")).scalar_one_or_none()
-    schema_available = revision == "0027_github_connections"
+    schema_available = revision in {"0027_github_connections", "0028_github_authorization"}
     rows = (
         session.exec(query.order_by(GitHubRepositoryConnection.id).limit(limit + 1)).all()
         if schema_available
         else []
     )
+    settings = get_settings()
+    capability = "disabled"
+    if settings.github_integration_enabled:
+        capability = "unavailable"
+        if revision == "0028_github_authorization":
+            with httpx.Client(trust_env=False) as client:
+                try:
+                    GitHubApp(settings, client)
+                except ProviderFailure:
+                    pass
+                else:
+                    capability = "available"
     response.headers["Cache-Control"] = "private, no-store"
     return GitHubCapability(
-        capability="unavailable" if get_settings().github_integration_enabled else "disabled",
+        capability=capability,
         archived=project.archived_at is not None,
         connections=[
             ConnectionStatus(
