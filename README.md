@@ -503,3 +503,7 @@ GitHub integration defaults to disabled. Authorized project leaders can inspect 
 ### Stage 8.2 GitHub authorization and historical import
 
 The backend provides PKCE authorization, scoped repository discovery and consent, connection controls and a bounded GitHub synchronization worker. Integration remains disabled by default. [Configuration, endpoints and operational limits](docs/architecture/STAGE_8_SYNCHRONIZATION.md)
+
+### Stage 8.3 GitHub webhooks
+
+The API authenticates signed GitHub App deliveries, durably captures connection-scoped work and processes it through an explicitly invoked worker. Webhook receipt defaults to disabled. [Webhook catalogue, limits and setup](docs/architecture/STAGE_8_WEBHOOKS.md)

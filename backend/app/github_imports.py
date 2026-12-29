@@ -4,7 +4,7 @@ import re
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from backend.app.github_provider import PAGE_SIZE, GitHubApp, ProviderFailure, document, instant
 from backend.app.github_provider import provider_id as github_id
@@ -101,10 +101,11 @@ class ImportedRecord(BaseModel):
     external_id: str
     actor_id: int | None
     provider_at: datetime | None
-    provenance: Literal["historical_api", "state_snapshot"]
+    provenance: Literal["historical_api", "state_snapshot", "webhook"]
     number: int | None = None
     parent_number: int | None = None
     state: str | None = None
+    snapshot_at: datetime | None = Field(default=None, exclude=True)
 
 
 def normalize(
@@ -149,6 +150,7 @@ def normalize(
                 number=number,
                 parent_number=pull_number,
                 state=state,
+                snapshot_at=instant(item["updated_at"]) if item.get("updated_at") else None,
             )
         )
     return result

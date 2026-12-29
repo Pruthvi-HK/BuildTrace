@@ -45,6 +45,8 @@ def validate_crypto_key_separation(settings: "Settings") -> None:
 
 class Settings(BaseSettings):
     github_integration_enabled: bool = False
+    github_webhook_enabled: bool = False
+    github_webhook_secret: SecretStr | None = Field(default=None, repr=False)
     github_app_id: int | None = None
     github_app_client_id: str | None = None
     github_app_client_secret: SecretStr | None = Field(default=None, repr=False)

@@ -1,12 +1,13 @@
 """Project-scoped synchronization controls and verified metadata reads."""
 
 from datetime import datetime
+from typing import Literal
 from uuid import UUID
 
 from fastapi import Query, Response
 from pydantic import BaseModel
 from sqlalchemy import func
-from sqlmodel import select
+from sqlmodel import select, text
 
 from backend.app.dependencies import CurrentUser, SessionDep
 from backend.app.github_authorization import PATH, configured_app, require_admin, router
@@ -17,6 +18,7 @@ from backend.app.github_models import (
     GitHubSyncJob,
 )
 from backend.app.github_sync import authorized_connection, current_repository
+from backend.app.github_webhook_models import GitHubDelivery, GitHubDeliveryTarget
 from backend.app.services import NotFoundError
 
 CONNECTION = PATH + "/connections/{connection_id}"
@@ -177,7 +179,14 @@ def imported_activity(
     return ImportPage(
         items=[
             ImportSummary(
-                **ImportedRecord.model_validate(row, from_attributes=True).model_dump(),
+                kind=row.kind,
+                external_id=row.external_id,
+                actor_id=row.actor_id,
+                provider_at=row.provider_at,
+                provenance=row.provenance,
+                number=row.number,
+                parent_number=row.parent_number,
+                state=row.state,
                 imported_at=row.imported_at,
                 url=resource_url(repo, row),
             )
@@ -186,4 +195,59 @@ def imported_activity(
         next_after=f"{rows[limit - 1].kind}:{rows[limit - 1].external_id}"
         if len(rows) > limit
         else None,
+    )
+
+
+class WebhookObservation(BaseModel):
+    id: UUID
+    event: str
+    provenance: Literal["webhook"] = "webhook"
+    received_at: datetime
+    processed_at: datetime
+    observation: dict
+
+
+class WebhookObservationPage(BaseModel):
+    items: list[WebhookObservation]
+    next_after: UUID | None
+
+
+@router.get(CONNECTION + "/webhook-observations", response_model=WebhookObservationPage)
+def webhook_observations(
+    project_id: UUID,
+    connection_id: UUID,
+    user: CurrentUser,
+    session: SessionDep,
+    response: Response,
+    limit: int = Query(default=25, ge=1, le=100),
+    after: UUID | None = None,
+):
+    verified_repository(session, project_id, connection_id, user.user_id)
+    revision = session.exec(text("SELECT version_num FROM alembic_version")).scalar_one_or_none()
+    if revision != "0029_github_webhooks":
+        raise NotFoundError("GitHub webhook observations unavailable")
+    query = (
+        select(GitHubDelivery, GitHubDeliveryTarget.finished_at)
+        .join(GitHubDeliveryTarget, GitHubDeliveryTarget.delivery_id == GitHubDelivery.id)
+        .where(
+            GitHubDeliveryTarget.connection_id == connection_id,
+            GitHubDeliveryTarget.state == "completed",
+        )
+    )
+    if after:
+        query = query.where(GitHubDelivery.id > after)
+    rows = session.exec(query.order_by(GitHubDelivery.id).limit(limit + 1)).all()
+    response.headers["Cache-Control"] = "private, no-store"
+    return WebhookObservationPage(
+        items=[
+            WebhookObservation(
+                id=row.id,
+                event=row.event,
+                received_at=row.received_at,
+                processed_at=finished,
+                observation=row.observation,
+            )
+            for row, finished in rows[:limit]
+        ],
+        next_after=rows[limit - 1][0].id if len(rows) > limit else None,
     )

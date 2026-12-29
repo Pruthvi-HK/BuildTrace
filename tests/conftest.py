@@ -227,7 +227,7 @@ def _truncate_test_data(test_engine):
         try:
             connection.execute(
                 text(
-                    "TRUNCATE TABLE protocol_activation_attestations, "
+                    "TRUNCATE TABLE github_webhook_deliveries, protocol_activation_attestations, "
                     "organization_audit_events, organization_invitations, "
                     "organization_lifecycle_operations, "
                     "team_membership_episodes, department_membership_episodes, "

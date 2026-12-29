@@ -53,7 +53,11 @@ def github_capability(
     if after is not None:
         query = query.where(GitHubRepositoryConnection.id > after)
     revision = session.exec(text("SELECT version_num FROM alembic_version")).scalar_one_or_none()
-    schema_available = revision in {"0027_github_connections", "0028_github_authorization"}
+    schema_available = revision in {
+        "0027_github_connections",
+        "0028_github_authorization",
+        "0029_github_webhooks",
+    }
     rows = (
         session.exec(query.order_by(GitHubRepositoryConnection.id).limit(limit + 1)).all()
         if schema_available
@@ -63,7 +67,7 @@ def github_capability(
     capability = "disabled"
     if settings.github_integration_enabled:
         capability = "unavailable"
-        if revision == "0028_github_authorization":
+        if revision in {"0028_github_authorization", "0029_github_webhooks"}:
             with httpx.Client(trust_env=False) as client:
                 try:
                     GitHubApp(settings, client)

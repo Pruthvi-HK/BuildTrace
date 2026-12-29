@@ -60,3 +60,5 @@ Five exact guarded PostgreSQL tests passed with zero failures, errors or skips a
 The initial guarded upgrade exposed an ORM enum mapping mismatch. Explicit bounded string mapping resolved it without another schema revision. Deployment still requires verified App configuration, scoped repository authorization and production secret provisioning. Historical imports, public webhook intake and end-user activity remain later Phase 8 work.
 
 For the Phase 8.2 backend authorization and synchronization contract, including the trusted callback client and the explicit worker, see [GitHub authorization and historical synchronization](STAGE_8_SYNCHRONIZATION.md).
+
+Phase 8.3 defines an authenticated receiver, captured connection targets and separately retained webhook provenance. [Webhook catalogue, processing and operations](STAGE_8_WEBHOOKS.md)

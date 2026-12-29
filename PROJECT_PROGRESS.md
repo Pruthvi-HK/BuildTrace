@@ -1057,3 +1057,9 @@ Five focused guarded PostgreSQL cases passed with zero failures, errors or skips
 Implemented the backend GitHub App adapter, single-use consent, bounded repository discovery, connection controls and a PostgreSQL synchronization worker. Revision 0028_github_authorization adds authorization attempts, jobs and imported metadata. [Architecture, API and setup](docs/architecture/STAGE_8_SYNCHRONIZATION.md)
 
 Twelve synthetic provider tests and eleven focused guarded PostgreSQL cases passed. The final 150-entry snapshot matched. Postflight verified the new migration head, prepared security protocol, no schema drift and empty GitHub verification tables. Live GitHub interoperability and a built-in callback client remain outstanding.
+
+## Stage 8 Phase 8.3 GitHub webhook ingestion
+
+Revision 0029_github_webhooks adds bounded signed webhook intake, stable delivery identity, connection-specific fenced work and provenance separate from API snapshots. [Architecture and operations](docs/architecture/STAGE_8_WEBHOOKS.md)
+
+Five receiver and projection tests and seven distinct guarded PostgreSQL cases passed. The final 156-entry snapshot matched. Postflight verified no drift or residue at 0029_github_webhooks, with prepared security protocol state. No production receiver or worker was activated.

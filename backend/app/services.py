@@ -605,6 +605,7 @@ def _add_task_activity(
             "0026_deadline_reminders",
             "0027_github_connections",
             "0028_github_authorization",
+            "0029_github_webhooks",
         }
     ):
         from backend.app.notifications import project_assignment_event
@@ -1218,6 +1219,7 @@ def _record_milestone_transition(
         "0026_deadline_reminders",
         "0027_github_connections",
         "0028_github_authorization",
+        "0029_github_webhooks",
     }:
         return
     from backend.app.notification_models import MilestoneStatusTransition

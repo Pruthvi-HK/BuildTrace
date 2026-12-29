@@ -8,7 +8,7 @@ import httpx
 from fastapi import HTTPException
 from sqlalchemy import Engine, func
 from sqlalchemy.dialects.postgresql import insert
-from sqlmodel import Session, select
+from sqlmodel import Session, select, text
 
 from backend.app.config import get_settings
 from backend.app.github_authorization import require_admin
@@ -163,20 +163,33 @@ def save_page(
     if items:
         # Deduplicate within a provider page before the single PostgreSQL upsert.
         entries = {row.external_id: row for row in items}
+        revision = session.exec(
+            text("SELECT version_num FROM alembic_version")
+        ).scalar_one_or_none()
+        supports_versions = revision == "0029_github_webhooks"
+        values = ["actor_id", "state", "provider_at", "imported_at", "provenance"]
+        if supports_versions:
+            values.append("snapshot_at")
         statement = insert(GitHubImportedResource).values(
             [
                 dict(**item.model_dump(), connection_id=job.connection_id, imported_at=now)
+                | ({"snapshot_at": item.snapshot_at} if supports_versions else {})
                 for item in entries.values()
             ]
         )
+        eligible = (GitHubImportedResource.provenance == "state_snapshot") | (
+            (GitHubImportedResource.provenance == "webhook")
+            & (GitHubImportedResource.kind != "commit")
+        )
+        if supports_versions:
+            eligible &= GitHubImportedResource.snapshot_at.is_(None) | (
+                statement.excluded.snapshot_at > GitHubImportedResource.snapshot_at
+            )
         session.execute(
             statement.on_conflict_do_update(
                 index_elements=["connection_id", "kind", "external_id"],
-                set_={
-                    name: getattr(statement.excluded, name)
-                    for name in ("actor_id", "state", "provider_at", "imported_at")
-                },
-                where=GitHubImportedResource.provenance == "state_snapshot",
+                set_={name: getattr(statement.excluded, name) for name in values},
+                where=eligible,
             )
         )
     if job.stream == "commit" and job.commit_tip is None and items:

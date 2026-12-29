@@ -14,6 +14,7 @@ from sqlalchemy import (
     String,
     text,
 )
+from sqlalchemy.orm import declared_attr, deferred
 from sqlmodel import Field, SQLModel
 
 
@@ -51,6 +52,14 @@ class GitHubRepositoryConnection(SQLModel, table=True):
             postgresql_where=text("ended_at IS NULL"),
         ),
         Index("ix_github_project_connection_history", "project_id", "id"),
+        Index(
+            "ix_github_webhook_installation",
+            "app_id",
+            "installation_id",
+            "repository_id",
+            "id",
+            postgresql_where=text("ended_at IS NULL"),
+        ),
     )
 
     id: UUID = Field(default_factory=uuid4, primary_key=True)
@@ -145,3 +154,10 @@ class GitHubImportedResource(SQLModel, table=True):
     provenance: str = Field(max_length=16)
     provider_at: datetime | None = Field(default=None, sa_type=DateTime(timezone=True))
     imported_at: datetime = Field(sa_column=Column(DateTime(timezone=True), nullable=False))
+
+    snapshot_at: datetime | None = Field(default=None, sa_type=DateTime(timezone=True))
+
+    @declared_attr.directive
+    def __mapper_args__(cls):
+        # This column arrived in 0029 and older prepared schemas still support reads.
+        return {"properties": {"snapshot_at": deferred(cls.__table__.c.snapshot_at)}}

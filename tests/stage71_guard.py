@@ -12,8 +12,8 @@ from sqlalchemy.pool import NullPool
 
 from alembic import command
 
-OLD = "0027_github_connections"
-NEW = "0028_github_authorization"
+OLD = "0028_github_authorization"
+NEW = "0029_github_webhooks"
 TABLES = {"notification_events", "recipient_notifications"}
 JOB_TABLES = TABLES | {"notification_jobs"}
 CATALOGUE_TABLES = JOB_TABLES | {"milestone_status_transitions"}
@@ -71,6 +71,11 @@ DASHBOARD_CLOSURE = [
 
 
 NOTIFICATION_NODES = [
+    "tests/test_stage83_github_webhooks.py::test_durable_fanout_dedup_and_reconciliation",
+    "tests/test_stage83_github_webhooks.py::test_concurrent_delivery_and_lifecycle_fencing",
+    "tests/test_stage83_github_webhooks.py::test_retry_and_atomic_failure",
+    "tests/test_stage83_github_webhooks.py::test_observation_reads_lifecycle_and_plans",
+    "tests/test_stage83_github_webhooks.py::test_migration_preserves_sync_and_blocks_loss",
     "tests/test_stage82_github_workflow.py::test_connection_and_sync",
     "tests/test_stage82_github_workflow.py::test_callback_binding_and_revocation",
     "tests/test_stage82_github_workflow.py::test_worker_leases",
@@ -232,10 +237,19 @@ def main():
             exists = conn.execute(
                 text("SELECT to_regclass(:name) IS NOT NULL"), {"name": "public." + table}
             ).scalar_one()
-            require(exists == (result["revision"] == NEW), "Unexpected GitHub schema")
+            require(exists, "Unexpected GitHub schema")
             if exists:
                 count = conn.exec_driver_sql(f'SELECT count(*) FROM public."{table}"').scalar_one()
                 require(count == 0, "Unexpected GitHub verification residue")
+                result[table + "_count"] = count
+        for table in ("github_webhook_deliveries", "github_webhook_targets"):
+            exists = conn.execute(
+                text("SELECT to_regclass(:name) IS NOT NULL"), {"name": "public." + table}
+            ).scalar_one()
+            require(exists == (result["revision"] == NEW), "Unexpected GitHub webhook schema")
+            if exists:
+                count = conn.exec_driver_sql(f'SELECT count(*) FROM public."{table}"').scalar_one()
+                require(count == 0, "Unexpected GitHub webhook verification residue")
                 result[table + "_count"] = count
         return result
 
