@@ -185,6 +185,7 @@ def _truncate_test_data(test_engine):
         # transaction restores them before returning and application code never
         # receives a trigger-bypass setting or privilege.
         guarded_triggers = (
+            ("github_repository_connections", "preserve_github_connection_table"),
             ("milestone_status_transitions", "trg_milestone_transitions_no_truncate"),
             ("evidence_files", "trg_evidence_files_no_truncate"),
             ("evidence_submissions", "trg_evidence_submissions_no_truncate"),

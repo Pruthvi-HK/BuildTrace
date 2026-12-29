@@ -44,6 +44,8 @@ def validate_crypto_key_separation(settings: "Settings") -> None:
 
 
 class Settings(BaseSettings):
+    github_integration_enabled: bool = False
+
     database_url: str = "postgresql+psycopg://buildtrace@localhost:5433/buildtrace"
     jwt_secret: str = Field(repr=False)
     access_token_minutes: int = 30
@@ -66,9 +68,7 @@ class Settings(BaseSettings):
     account_rate_limit_hmac_key: str | None = Field(default=None, repr=False)
     account_rate_limit_hmac_key_version: int = 1
 
-    model_config = SettingsConfigDict(
-        env_file=".env", extra="ignore", hide_input_in_errors=True
-    )
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore", hide_input_in_errors=True)
 
     @model_validator(mode="after")
     def production_secret_is_safe(self) -> "Settings":

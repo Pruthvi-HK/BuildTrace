@@ -495,3 +495,7 @@ Open **Project reports** from a project or its dashboard. Personal and organizat
 ### Stage 7 integrated acceptance
 
 The acceptance record links the academic and corporate scenarios, verified authorization boundaries, preserved performance and download evidence, and scheduler and worker operating limits. [Stage 7 acceptance](docs/architecture/STAGE_7_ACCEPTANCE.md)
+
+### Stage 8.1 GitHub integration foundation
+
+GitHub integration defaults to disabled. Authorized project leaders can inspect project-scoped connection diagnostics through the read-only API. Revision `0027_github_connections` preserves attribution and connection history. Live installation and repository discovery start in Phase 8.2. [Stage 8 architecture and trust boundaries](docs/architecture/STAGE_8_ARCHITECTURE.md)

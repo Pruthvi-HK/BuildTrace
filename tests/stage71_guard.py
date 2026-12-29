@@ -12,8 +12,8 @@ from sqlalchemy.pool import NullPool
 
 from alembic import command
 
-OLD = "0025_notification_fanout_retry"
-NEW = "0026_deadline_reminders"
+OLD = "0026_deadline_reminders"
+NEW = "0027_github_connections"
 TABLES = {"notification_events", "recipient_notifications"}
 JOB_TABLES = TABLES | {"notification_jobs"}
 CATALOGUE_TABLES = JOB_TABLES | {"milestone_status_transitions"}
@@ -71,6 +71,10 @@ DASHBOARD_CLOSURE = [
 
 
 NOTIFICATION_NODES = [
+    "tests/test_stage81_github_foundation.py::test_capability[independent]",
+    "tests/test_stage81_github_foundation.py::test_capability[corporate]",
+    "tests/test_stage81_github_foundation.py::test_connection_integrity",
+    "tests/test_stage81_github_foundation.py::test_migration_round_trip",
     "tests/test_stage76_integration.py::test_stage7_integrated_authorization[academic]",
     "tests/test_stage76_integration.py::test_stage7_integrated_authorization[corporate]",
     "tests/test_stage75_reports.py::test_personal_and_organization_report_scopes",
@@ -205,6 +209,17 @@ def main():
             for table in sorted(visible)
         }
         require(not any(result["notification_counts"].values()), "Unexpected notification residue")
+        has_github_table = conn.exec_driver_sql(
+            "SELECT to_regclass('public.github_repository_connections') IS NOT NULL"
+        ).scalar_one()
+        require(
+            has_github_table == (result["revision"] == NEW), "GitHub table disagrees with revision"
+        )
+        if has_github_table:
+            result["github_connection_count"] = conn.exec_driver_sql(
+                "SELECT count(*) FROM public.github_repository_connections"
+            ).scalar_one()
+            require(result["github_connection_count"] == 0, "Unexpected GitHub connection residue")
         return result
 
     verify_source()

@@ -1045,3 +1045,9 @@ The final focused acceptance passed four guarded PostgreSQL cases, six file-form
 ## Stage 7 Phase 7.6 integrated acceptance
 
 Two academic and corporate HTTP cases and two final guarded Chromium cases passed on persisted data. The earlier two live passes were retained and repeated only after narrowing report focus and correcting numeric summary columns for 200% zoom. All 64 frontend tests passed. The final live manifest matched 212 entries. Guarded postflight confirmed prepared security state, no drift or residue at `0026_deadline_reminders`, and isolated evidence cleanup. [Stage 7 requirement coverage and evidence](docs/architecture/STAGE_7_ACCEPTANCE.md)
+
+## Stage 8 Phase 8.1 GitHub integration architecture and security foundation
+
+Added disabled-by-default, leader-only project GitHub capability diagnostics and immutable project-scoped connection history. Revision `0027_github_connections` preserves exact consent membership, stable provider identity and terminal connection status. The API exposes local lifecycle metadata and no credentials or private repository names. [Stage 8 architecture and roadmap](docs/architecture/STAGE_8_ARCHITECTURE.md)
+
+Five focused guarded PostgreSQL cases passed with zero failures, errors or skips and 142 verified snapshot entries. The guarded postflight found no drift, competing sessions, prepared transactions or unexpected residue. The protocol remains prepared. Live GitHub authorization, repository discovery and synchronization remain Phase 8.2 work.
