@@ -519,3 +519,7 @@ Open **Development** in a project to view eligible GitHub connections and import
 ### Stage 8.6 integrated GitHub acceptance
 
 Integrated academic and corporate verification covers GitHub consent, synchronized resources, signed observations, contributor ownership and redacted task link history. [Coverage, evidence and operational limits](docs/architecture/STAGE_8_ACCEPTANCE.md)
+
+### Stage 9.1 production architecture and readiness audit
+
+The audit documents an initial deployment topology, provisional performance targets, production blockers and operational acceptance gates. See the [Stage 9 architecture](docs/architecture/STAGE_9_ARCHITECTURE.md) and [readiness audit](docs/architecture/STAGE_9_READINESS_AUDIT.md).

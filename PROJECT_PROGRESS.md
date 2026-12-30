@@ -1079,3 +1079,7 @@ All 69 frontend cases passed. Guarded Chrome workflow and Edge 200 percent zoom 
 ## Stage 8 Phase 8.6 integrated acceptance
 
 Integrated academic and corporate journeys link the GitHub App workflows to persisted BuildTrace projects and verify authorization and workflow independence. The Stage 8 record consolidates test evidence, operational requirements and deferred Stage 9 performance work. [Integrated acceptance](docs/architecture/STAGE_8_ACCEPTANCE.md)
+
+## Stage 9 Phase 9.1 production architecture and readiness audit
+
+Reviewed deployment, trust, recovery, privilege separation and the retained performance baseline. The locked Linux runtime scan flagged five advisories and the frontend dependency scan flagged one moderate build-tool advisory. Phase 9.2 is scoped to measured authorization-preserving query improvements. Stage 8 guarded evidence remains the database baseline at 0030_github_development, with account_security_v4 prepared. [Architecture](docs/architecture/STAGE_9_ARCHITECTURE.md) and [readiness audit](docs/architecture/STAGE_9_READINESS_AUDIT.md)
