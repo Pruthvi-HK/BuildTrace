@@ -1,0 +1,32 @@
+.gh-area { min-width: 0; overflow-wrap: anywhere; }
+.gh-title { border-block-end: 2px solid var(--trace); margin-block-end: 1rem; padding-block-end: .75rem; }
+.gh-title h2, .gh-repository h3 { margin-block: 0 .25rem; }
+.gh-title p, .gh-muted, .gh-register small, .gh-connection small { color: var(--muted); }
+.gh-layout { display: grid; grid-template-columns: minmax(12rem, 15rem) minmax(0, 1fr); gap: 1.4rem; margin-block: 1.2rem; }
+.gh-pane, .gh-connections { min-width: 0; }
+.gh-connections ul, .gh-register { list-style: none; padding: 0; margin-block: .5rem 1rem; }
+.gh-connection { width: 100%; color: var(--text); background: var(--surface); border: 1px solid var(--line); border-inline-start: 3px solid transparent; text-align: start; padding: .7rem; margin-block-end: .35rem; font: inherit; }
+.gh-connection[aria-pressed='true'] { border-inline-start-color: var(--trace); background: var(--accent-soft); }
+.gh-connection small, .gh-register span, .gh-register small, .gh-selection small { display: block; }
+.gh-repository { display: flex; align-items: flex-start; justify-content: space-between; gap: .7rem; flex-wrap: wrap; }
+.gh-controls { display: flex; align-items: end; gap: .65rem; flex-wrap: wrap; margin-block: .9rem; }
+.gh-controls label, .gh-field { display: grid; gap: .25rem; min-width: 0; }
+.gh-controls input:not([type='checkbox']), .gh-controls select, .gh-field select { max-width: 100%; min-height: 2.5rem; width: 100%; background: var(--surface); color: var(--text); border: 1px solid var(--line-control); border-radius: var(--radius); padding: .35rem .45rem; font: inherit; }
+.gh-controls .gh-check { display: flex; align-items: center; min-height: 2.5rem; }
+.gh-register li { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr) auto; gap: .65rem; padding: .7rem 0; border-bottom: 1px solid var(--line); align-items: start; }
+.gh-register a { font-weight: 600; }
+.gh-switch { display: flex; flex-wrap: wrap; gap: .5rem; border-block-end: 1px solid var(--line); margin-block-start: 1rem; }
+.gh-switch button, .gh-quiet { min-height: 2.6rem; background: var(--surface); color: var(--accent-text); border: 1px solid var(--line-control); border-radius: var(--radius); padding: .35rem .65rem; font: inherit; }
+.gh-switch button[aria-pressed='true'] { border-block-end: 3px solid var(--trace); font-weight: 600; }
+.gh-notice, .gh-empty { padding: .75rem; background: var(--canvas); border-inline-start: 3px solid var(--line-control); align-self: start; }
+.gh-fold { border-block-end: 1px solid var(--line); padding-block: .7rem; }
+.gh-fold summary { font-weight: 600; cursor: pointer; padding-block: .35rem; }
+.gh-selection { border: 1px solid var(--line); min-width: 0; }
+.gh-selection label { display: flex; align-items: start; gap: .5rem; padding: .4rem; }
+.gh-dialog { background: var(--surface); color: var(--text); border: 1px solid var(--line-control); border-radius: var(--radius-panel); max-width: min(32rem, 90vw); }
+.gh-dialog::backdrop { background: var(--backdrop); }
+@media (max-width: 850px) { .gh-layout { grid-template-columns: minmax(0, 1fr); gap: .65rem; } }
+@media (max-width: 560px) {
+  .gh-register li { grid-template-columns: minmax(0, 1fr); gap: .25rem; }
+  .gh-controls label { flex: 1 1 8rem; }
+}

@@ -149,6 +149,8 @@ def main():
         + NOTIFICATION_NODES
         + STAGE7_BROWSER
         + [
+            "tests/stage85_github_browser.py::test_live_github_development",
+            "tests/stage85_github_browser.py::test_live_github_zoom",
             DASHBOARD_BROWSER,
             NOTIFICATION_BROWSER,
             CATALOGUE_BROWSER,

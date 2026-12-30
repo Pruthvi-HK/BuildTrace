@@ -24,7 +24,11 @@ from backend.app.github_authorization import (
     digest,
 )
 from backend.app.github_contributors import contributor_profile, save_contributors
-from backend.app.github_development_models import GitHubIdentityAttempt, GitHubIdentityMapping
+from backend.app.github_development_models import (
+    GitHubContributor,
+    GitHubIdentityAttempt,
+    GitHubIdentityMapping,
+)
 from backend.app.services import ConflictError, NotFoundError
 
 router = APIRouter(prefix="/api/v1/account/integrations/github")
@@ -44,15 +48,17 @@ class IdentityStart(BaseModel):
 class IdentityRead(BaseModel):
     id: UUID
     provider_id: int
+    login: str | None = None
     verification: str = "github_user_oauth"
     verified_at: datetime
     status: str
 
 
-def identity_view(row, epoch):
+def identity_view(row, epoch, login=None):
     return IdentityRead(
         id=row.id,
         provider_id=row.provider_id,
+        login=login,
         verified_at=row.verified_at,
         status="revoked"
         if row.ended_at
@@ -76,7 +82,10 @@ def get_identity(user: CurrentUser, session: SessionDep, response: Response):
     account = require_account_eligible(session, user.user_id)
     require_schema(session)
     row = active_mapping(session, account.id)
-    return identity_view(row, account.membership_epoch) if row else None
+    if row is None:
+        return None
+    profile = session.get(GitHubContributor, row.provider_id)
+    return identity_view(row, account.membership_epoch, profile.login if profile else None)
 
 
 @router.post("/identity/authorization", response_model=AuthorizationStart)
@@ -169,7 +178,7 @@ def confirm_identity(
     now = session.exec(select(func.clock_timestamp())).one()
     save_contributors(session, [profile], now, "verified_oauth")
     if current and current.membership_epoch == account.membership_epoch:
-        result = identity_view(current, account.membership_epoch)
+        result = identity_view(current, account.membership_epoch, profile.login)
         session.commit()
         return result
     if current:
@@ -182,7 +191,7 @@ def confirm_identity(
         verified_at=now,
     )
     session.add(row)
-    result = identity_view(row, account.membership_epoch)
+    result = identity_view(row, account.membership_epoch, profile.login)
     try:
         session.commit()
     except IntegrityError as exc:

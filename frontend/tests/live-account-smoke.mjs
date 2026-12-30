@@ -34,6 +34,7 @@ const chrome = spawn(fixture.zoom
   ? 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe'
   : join(process.env.ProgramFiles, 'Google/Chrome/Application/chrome.exe'), [
   ...(fixture.zoom ? ['--disable-extensions-except=' + fixture.zoom, '--load-extension=' + fixture.zoom] : []),
+  ...(fixture.scenario === 'githubdevelopment' ? ['--host-resolver-rules=MAP github.com ~NOTFOUND'] : []),
   '--headless=new', '--disable-gpu', '--no-first-run', '--disable-background-networking',
   '--disable-component-update', '--no-default-browser-check',
   '--remote-debugging-port=0', '--user-data-dir=' + fixture.profile, 'about:blank',
@@ -54,8 +55,10 @@ try {
   }), 'DevTools connection')
   let id = 0
   const pending = new Map()
+  const networkEvents = []
   socket.addEventListener('message', ({ data }) => {
     const message = JSON.parse(data)
+    if (fixture.scenario === 'githubdevelopment' && /^(Network|Fetch)\./.test(message.method ?? '')) networkEvents.push(message)
     const resolve = pending.get(message.id)
     if (resolve) {
       pending.delete(message.id)
@@ -78,7 +81,8 @@ try {
     await until(() => evaluate(`location.pathname === ${JSON.stringify(path)} && Boolean(document.querySelector('h1'))`), 'page navigation')
   }
   const title = (value) => until(() => evaluate(`document.querySelector('h1')?.textContent === ${JSON.stringify(value)}`), 'expected page heading')
-  const text = (value) => until(() => evaluate(`document.querySelector('main')?.textContent.includes(${JSON.stringify(value)})`), 'expected page content')
+  const text = (value) => until(() => evaluate(`document.querySelector('main')?.textContent.includes(${JSON.stringify(value)})`),
+    fixture.scenario === 'githubdevelopment' ? 'GitHub content ' + value : 'expected page content')
   const corporate = fixture.scenario === 'corporateevidence'
   async function key(key, code, virtualKey) {
     await command('Input.dispatchKeyEvent', { type: 'keyDown', key, code, windowsVirtualKeyCode: virtualKey,
@@ -135,7 +139,216 @@ try {
     await click('button[type=submit]')
   }
 
-  if (fixture.scenario === 'stage7integrated') {
+  if (fixture.scenario === 'githubzoom') {
+    await command('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false })
+    await visit(`/projects/${fixture.project}/development`)
+    await title('Sign in to BuildTrace')
+    await login(fixture.password, fixture.email)
+    await text('Repository connections')
+    await click('.gh-connection')
+    await text('Issue #2')
+    const images = []
+    if (fixture.zoom) {
+      await command('Page.bringToFront')
+      await command('Emulation.setDeviceMetricsOverride', {
+        width: 1440, height: 900, deviceScaleFactor: 1, mobile: false,
+      })
+      const worker = await until(async () => (await command('Target.getTargets')).targetInfos.find(
+        item => item.type === 'service_worker' && item.url.startsWith('chrome-extension:')), 'isolated zoom extension')
+      const zoomSession = (await command('Target.attachToTarget', { targetId: worker.targetId, flatten: true })).sessionId
+      const setZoom = async (factor) => {
+        const { result } = await command('Runtime.evaluate', {
+          expression: `(async()=>{const [tab]=await chrome.tabs.query({active:true}); await chrome.tabs.setZoom(tab.id,${factor});return chrome.tabs.getZoom(tab.id)})()`,
+          awaitPromise: true, returnByValue: true,
+        }, zoomSession)
+        if (result.value !== factor) throw new Error('Browser zoom did not apply')
+      }
+      await setZoom(2)
+      await until(() => evaluate('innerWidth === 720 && devicePixelRatio === 2 && document.documentElement.scrollWidth <= innerWidth'), 'actual 200 percent browser zoom')
+      const zoomShot = await command('Page.captureScreenshot', { format: 'png' })
+      const file = join(fixture.profile, '..', 'development-200-percent.png')
+      await writeFile(file, Buffer.from(zoomShot.data, 'base64'))
+      images.push(file)
+      console.log('GITHUB MEASURE browser zoom 200 percent at 720 CSS pixels')
+      await setZoom(1)
+    }
+    for (const file of images) console.log('GITHUB SCREENSHOT ' + file)
+    console.log('GITHUB DEVELOPMENT PASS')
+  } else if (fixture.scenario === 'githubdevelopment') {
+    await command('Network.enable')
+    await command('Network.emulateNetworkConditions', {
+      offline: false, latency: 40, downloadThroughput: -1, uploadThroughput: -1,
+    })
+    const development = `/projects/${fixture.project}/development`
+    const task = `/projects/${fixture.project}/tasks/${fixture.task}`
+    const move = (path) => evaluate(`history.pushState(null, '', ${JSON.stringify(path)}); window.dispatchEvent(new PopStateEvent('popstate')); true`)
+    const enter = async (selector, label) => {
+      const find = label
+        ? `[...document.querySelectorAll(${JSON.stringify(selector)})].find(node => node.textContent.trim() === ${JSON.stringify(label)})`
+        : `document.querySelector(${JSON.stringify(selector)})`
+      await tabTo(find, label ?? selector)
+      await key('Enter', 'Enter', 13)
+    }
+    const signIn = async (email, path) => {
+      await visit(path)
+      await title('Sign in to BuildTrace')
+      await login(fixture.password, email)
+    }
+    const auth = async (name, path) => {
+      networkEvents.length = 0
+      await enter('button', name)
+      const popup = await until(async () => (await command('Target.getTargets')).targetInfos
+        .find(row => row.type === 'page' && row.openerId === target.id), 'GitHub authorization window')
+      const attached = await command('Target.attachToTarget', { targetId: popup.targetId, flatten: true })
+      await command('Fetch.enable', { patterns: [{ urlPattern: 'https://github.com/login/oauth/authorize*' }] }, attached.sessionId)
+      const released = (await command('Runtime.evaluate', {
+        expression: `fetch('/api/v1/test-stage85/allow-authorization', {method:'POST'}).then(r=>r.ok)`,
+        returnByValue: true, awaitPromise: true,
+      })).result.value
+      if (!released) throw new Error('Synthetic authorization barrier failed')
+      const request = await until(() => networkEvents.find(({ method, sessionId }) =>
+        method === 'Fetch.requestPaused' && sessionId === attached.sessionId), 'GitHub provider redirect intercepted')
+      const state = new URL(request.params.request.url).searchParams.get('state')
+      const callback = new URL('/github/callback', fixture.origin)
+      callback.search = new URLSearchParams({ state, code: 'synthetic-browser-code' })
+      await command('Fetch.fulfillRequest', {
+        requestId: request.params.requestId,
+        responseCode: 302,
+        responseHeaders: [{ name: 'Location', value: callback.href }],
+      }, attached.sessionId)
+      const callbackReply = await until(() => networkEvents.find(({ method, params }) =>
+        method === 'Network.responseReceived' && params.response.url.endsWith(path + '/callback')),
+      'GitHub callback reached the backend')
+      if (callbackReply.params.response.status !== 200) {
+        throw new Error('GitHub callback returned HTTP ' + callbackReply.params.response.status)
+      }
+    }
+    await command('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false })
+    await visit(development)
+    await title('Sign in to BuildTrace')
+    const initialScripts = networkEvents.filter(({ method, params }) =>
+      method === 'Network.requestWillBeSent' && params.type === 'Script').length
+    const initialGithubRequests = networkEvents.filter(({ method, params }) =>
+      method === 'Network.requestWillBeSent' && params.request.url.includes('/integrations/github')).length
+    if (initialGithubRequests) throw new Error('Sign-in requested GitHub data')
+    console.log('GITHUB MEASURE cold sign-in script requests=' + initialScripts)
+    await login(fixture.password, fixture.email)
+    await text('Repository connections')
+    await text('Project Leader')
+    await click('summary', 'Connect a repository')
+    await typeField('.gh-controls input[inputmode=numeric]', '7')
+    await auth('Discover repositories', '/authorization')
+    await text('workshop/plans')
+    await click('.gh-selection input[type=radio]')
+    await click('.gh-selection input[type=checkbox]')
+    await auth('Authorize connection', '/authorization')
+    await text('Repository connected.')
+    networkEvents.length = 0
+    await click('.gh-connection')
+    await text('Default branch main')
+    await text('No imported records match these filters.')
+    const apiRequests = (suffix) => networkEvents.filter(({ method, params }) =>
+      method === 'Network.requestWillBeSent' && params.request.url.includes(suffix)).length
+    console.log('GITHUB MEASURE repository verification=' + apiRequests('/repository') +
+      ', initial activity=' + apiRequests('/development?'))
+    await click('button', 'Request synchronization')
+    await text('Pending or waiting to retry')
+    const processed = (await command('Runtime.evaluate', {
+      expression: `fetch('/api/v1/test-stage85/run-synchronization', {method:'POST'}).then(r=>r.json()).then(r=>r.processed)`,
+      returnByValue: true, awaitPromise: true,
+    })).result.value
+    if (processed !== 5) throw new Error('Historical synchronization did not complete')
+    await click('button', 'Refresh status')
+    await text('Completed')
+    await click('button', 'Refresh repository')
+    await text('Issue #2')
+    const images = []
+    for (const width of [320, 390, 768, 1024, 1440, 1920]) {
+      await command('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: false })
+      for (const theme of ['light', 'dark']) {
+        await evaluate(`document.documentElement.dataset.theme = '${theme}'`)
+        await until(() => evaluate('document.documentElement.scrollWidth <= innerWidth'), 'development reflow')
+        if ([390, 768, 1440].includes(width)) {
+          await evaluate("document.querySelector('.gh-pane').scrollIntoView({block:'start'})")
+          const shot = await command('Page.captureScreenshot', { format: 'png' })
+          const file = join(fixture.profile, '..', `development-${width}-${theme}.png`)
+          await writeFile(file, Buffer.from(shot.data, 'base64'))
+          images.push(file)
+        }
+      }
+    }
+    if (fixture.axe_path) {
+      await command('Runtime.evaluate', { expression: await readFile(fixture.axe_path, 'utf8') })
+      for (const width of [390, 1440]) {
+        await command('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: false })
+        const result = await command('Runtime.evaluate', {
+          expression: 'axe.run(document.querySelector(".gh-area")).then(report => report.violations.map(item => item.id))',
+          awaitPromise: true, returnByValue: true,
+        })
+        if (result.result.value.length) throw new Error('GitHub axe violations: ' + result.result.value.join(', '))
+        console.log('GITHUB AXE zero violations at ' + width)
+      }
+    }
+    networkEvents.length = 0
+    await evaluate(`(() => {
+      const select = document.querySelector('.gh-pane select[name=kind]')
+      select.value = 'issue'
+      select.dispatchEvent(new Event('change', {bubbles:true}))
+    })()`)
+    await click('button', 'Apply filters')
+    await until(() => evaluate(`document.querySelector('.gh-register')?.textContent.includes('Issue #2') &&
+      document.querySelectorAll('.gh-register li').length === 1`), 'server-filtered issue results')
+    console.log('GITHUB MEASURE applying register filters=' + apiRequests('/development?'))
+    networkEvents.length = 0
+    await move(task)
+    await text('Verify control survey')
+    await click('summary', 'GitHub links')
+    await click('button', 'Open repository tools')
+    await until(() => evaluate('document.querySelector(".gh-field select")?.options.length === 2'), 'eligible task-link repository choices')
+    await evaluate(`(() => {
+      const select = document.querySelector('.gh-field select')
+      select.value = select.options[1].value
+      select.dispatchEvent(new Event('change', {bubbles:true}))
+    })()`)
+    await click('button', 'Find resources to link')
+    await text('Issue #2')
+    await click('.gh-register li:has(a[href$="/issues/2"]) button', 'Select')
+    await click('button', 'Link to task')
+    await text('Recorded link')
+    console.log('GITHUB MEASURE task links during open, mutation and refresh=' + apiRequests('/github-links'))
+    await move('/account/github')
+    await text('No GitHub identity linked.')
+    await auth('Verify GitHub identity', '/identity/authorization')
+    await text('GitHub identity verified.')
+    await text('survey-owner')
+    await move(development)
+    await text('Repository connections')
+    await click('.gh-connection')
+    await text('Default branch main')
+    await click('button', 'Disconnect repository')
+    await until(() => evaluate('Boolean(document.querySelector("dialog[open]"))'), 'disconnect confirmation')
+    await key('Escape', 'Escape', 27)
+    await until(() => evaluate('!document.querySelector("dialog[open]")'), 'Escape closes the confirmation')
+    await click('button', 'Disconnect repository')
+    await click('dialog[open] button', 'Disconnect repository')
+    await text('Disconnected repository')
+    await command('Emulation.setDeviceMetricsOverride', { width: 390, height: 900, deviceScaleFactor: 1, mobile: false })
+    await signIn(fixture.viewer_email, task)
+    await text('Student')
+    await click('summary', 'GitHub links')
+    await text('Recorded link')
+    await text('Repository details are restricted')
+    if (await evaluate(`document.querySelector('.gh-area')?.textContent.includes('workshop/plans')`)) {
+      throw new Error('Task viewer received private repository metadata')
+    }
+    if (fixture.corporate_project) {
+      await signIn(fixture.manager_email, `/projects/${fixture.corporate_project}/development`)
+      await text('Project Manager')
+      await text('No repository connections recorded.')
+    }
+    for (const file of images) console.log('GITHUB SCREENSHOT ' + file)
+    console.log('GITHUB DEVELOPMENT PASS')
+  } else if (fixture.scenario === 'stage7integrated') {
     if (fixture.rehearse) {
       await command('Network.enable')
       await command('Network.emulateNetworkConditions', {

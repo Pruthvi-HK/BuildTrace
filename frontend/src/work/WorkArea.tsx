@@ -1,4 +1,5 @@
-ï»¿import { useCallback, useState } from 'react'
+import type { ApiClient } from '../api/client'
+import { lazy, Suspense, useCallback, useState } from 'react'
 import type { ReactNode } from 'react'
 import { CollaborationPanel, TemplateRegister } from '../collaboration/CollaborationArea'
 import type { collaborationApi } from '../collaboration/api'
@@ -19,7 +20,10 @@ import { choice, milestones, pageSize, priorities, sortFields, statuses, statusL
 import type { Milestone, Task, TaskInput, TaskQuery, workApi } from './api'
 import './work.css'
 
+const TaskGithub = lazy(() => import('../github/GithubArea').then(({ TaskGithub }) => ({ default: TaskGithub })))
+
 type Context = {
+  github: ApiClient;
   evidence: ReturnType<typeof evidenceApi>;
   collaboration: ReturnType<typeof collaborationApi>;
   api: ReturnType<typeof workApi>; project: Project; members: ProjectMember[]; self: ProjectMember; writable: boolean;
@@ -48,7 +52,7 @@ function Pages({ offset, total, change }: { offset: number; total: number; chang
   if (!offset && total <= pageSize) return null
   return <nav aria-label="Result pages" className="inline work-pages">
     <Button disabled={!offset} onClick={() => change(Math.max(0, offset - pageSize))}>Previous</Button>
-    <span role="status">{offset < total ? `${offset + 1}â€“${Math.min(total, offset + pageSize)} of ${total}` : `No results on this page Â· ${total} total`}</span>
+    <span role="status">{offset < total ? `${offset + 1}–${Math.min(total, offset + pageSize)} of ${total}` : `No results on this page · ${total} total`}</span>
     <Button disabled={offset + pageSize >= total} onClick={() => change(offset + pageSize)}>Next</Button>
   </nav>
 }
@@ -86,7 +90,7 @@ function MilestoneView(view: View) {
     return <section className="org-section">
       {link(projectPath(project.id, 'milestones'), 'Back to milestones')}
       <h2>{m.name}</h2>
-      <p>{statusLabel[m.status]}{m.archived ? ' Â· Archived' : ''}</p>
+      <p>{statusLabel[m.status]}{m.archived ? ' · Archived' : ''}</p>
       <p className="project-description">{m.description || 'No description has been added.'}</p>
       <dl className="project-facts">
         <div><dt>Position</dt><dd>{m.position}</dd></div>
@@ -118,7 +122,7 @@ function MilestoneView(view: View) {
       {shown.map((m) => <tr role="row" key={m.id}>
         <th role="rowheader" scope="row">{link(itemPath(project.id, 'milestones', m.id), m.name)}</th>
         <RecordCell label="Position">{m.position}</RecordCell>
-        <RecordCell label="Status">{statusLabel[m.status]}{m.archived ? ' Â· Archived' : ''}</RecordCell>
+        <RecordCell label="Status">{statusLabel[m.status]}{m.archived ? ' · Archived' : ''}</RecordCell>
         <RecordCell label="Target date">{date(m.target)}</RecordCell>
       </tr>)}
     </Register> : <p>{rows.data.length ? 'No milestones match this filter.' : 'No milestones have been created.'}</p>)}
@@ -137,7 +141,7 @@ function taskEditor(view: View, milestoneRows: Milestone[], current?: Task) {
       { name: 'assignee', label: 'Accountable assignee', type: 'select', initial: current?.assignee ?? '',
         options: [{ value: current && !active.some((m) => m.userId === current.assignee) ? current.assignee : '',
           label: current ? 'Current assignee unavailable' : 'Select an assignee' },
-        ...active.map((m) => ({ value: m.userId, label: `${m.email} Â· ${roleLabel(project.type, m.role)}` }))] },
+        ...active.map((m) => ({ value: m.userId, label: `${m.email} · ${roleLabel(project.type, m.role)}` }))] },
       { name: 'milestone', label: 'Milestone', type: 'select', initial: current?.milestone ?? '',
         options: [{ value: '', label: 'No milestone' }, ...groups.map((m) => ({ value: m.id, label: m.name }))] },
       dateField('due', 'Due date (optional)', current?.due)],
@@ -172,7 +176,7 @@ function Due({ task }: { task: Task }) {
   if (!task.due) return <>No deadline</>
   const now = new Date()
   const today = [now.getFullYear(), String(now.getMonth() + 1).padStart(2, '0'), String(now.getDate()).padStart(2, '0')].join('-')
-  return <span><time dateTime={task.due}>{task.due}</time>{task.status !== 'completed' && (task.due < today ? ' Â· Overdue' : task.due === today ? ' Â· Due today' : '')}</span>
+  return <span><time dateTime={task.due}>{task.due}</time>{task.status !== 'completed' && (task.due < today ? ' · Overdue' : task.due === today ? ' · Due today' : '')}</span>
 }
 function TaskView(view: View) {
   const { api, project, self, members, resource, version, refresh, link } = view
@@ -197,7 +201,7 @@ function TaskView(view: View) {
       <Button variant="quiet" onClick={refresh}>Refresh tasks</Button>
     </div>
     {related.state === 'error' && <ReadError error={related.error} retry={refresh} />}
-    <details className="work-filter-panel"><summary>Filters and sorting{Object.keys(query).length > 0 ? ' Â· Applied' : ''}</summary>
+    <details className="work-filter-panel"><summary>Filters and sorting{Object.keys(query).length > 0 ? ' · Applied' : ''}</summary>
     <form className="work-filters" onSubmit={(event) => {
       event.preventDefault()
       const data = new FormData(event.currentTarget)
@@ -238,7 +242,7 @@ function TaskView(view: View) {
           return <section className="work-lane" key={status}><h3>{statusLabel[status]} <span>({lane.length} on page)</span></h3>
             {lane.length ? <ul>{lane.map((t) => <li key={t.id}>
               {link(itemPath(project.id, 'tasks', t.id), t.title)}
-              <p>{titleCase(t.priority)} priority Â· <Due task={t} /></p>
+              <p>{titleCase(t.priority)} priority · <Due task={t} /></p>
               <p>{assigneeName(members, t.assignee)}</p><p>{group(t)}</p><StatusAction view={view} task={t} />
             </li>)}</ul> : <p>No tasks in this lane.</p>}
           </section>
@@ -260,6 +264,7 @@ function TaskDetail({ view, resource, groups, relatedReady }: { view: View; reso
   const { api, project, link, version, refresh, members } = view
   const load = useCallback((signal: AbortSignal) => api.task(project.id, resource, signal), [api, project.id, resource])
   const item = useWorkspaceRead(load, version)
+  const [showGithub, setShowGithub] = useState(false)
   const task = item.state === 'ready' ? item.data : undefined
   const scopedCollaboration = item.state === 'error' && item.error instanceof ApiError && item.error.status === 404
   return <>
@@ -287,6 +292,13 @@ function TaskDetail({ view, resource, groups, relatedReady }: { view: View; reso
     </section>}
     {(task || scopedCollaboration) && <TaskEvidence ctx={{ ...view, api: view.evidence, projectId: project.id }} taskId={resource} assignee={task?.assignee} />}
     <CollaborationPanel view={view} taskId={resource} task={task} groups={groups} fallback={scopedCollaboration} />
+    {task && <details className="org-section" onToggle={(event) => setShowGithub(event.currentTarget.open)}>
+      <summary>GitHub links</summary>
+      {showGithub && <Suspense fallback={<Skeleton label="Loading GitHub links" />}>
+        <TaskGithub key={task.id + ':' + view.self.id} api={view.github} project={project.id} task={task.id}
+          writable={view.writable && view.self.role === 'leader'} names={new Map(members.map((member) => [member.userId, member.email]))} />
+      </Suspense>}
+    </details>}
     {task && <TaskActivity api={api} projectId={project.id} taskId={task.id} members={members} version={version} refresh={refresh}
       related={link(`/projects/${project.id}/activity/${task.id}`, 'Open task activity')} />}
   </>

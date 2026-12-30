@@ -1,5 +1,6 @@
+import type { ApiClient } from '../api/client'
 import type { ReportRoute } from '../reports/api'
-import { useCallback, useEffect, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react'
 import type { ReactNode } from 'react'
 import { AccountForm } from '../account/AccountForm'
 import type { Field } from '../account/AccountForm'
@@ -22,7 +23,8 @@ import { ProjectActivity, ProjectOverview } from './ProjectBriefing'
 import { canAccessReviewQueue } from './briefing'
 
 type Link = (path: ProjectRoute | import('../dashboards/routes').DashboardRoute | ReportRoute, label: string, current?: boolean) => ReactNode
-const sections: Record<ProjectSection, string> = { overview: 'Overview', milestones: 'Milestones', tasks: 'Tasks', templates: 'Task templates',
+const DevelopmentArea = lazy(() => import('../github/GithubArea').then(({ DevelopmentArea }) => ({ default: DevelopmentArea })))
+const sections: Record<ProjectSection, string> = { overview: 'Overview', development: 'Development', milestones: 'Milestones', tasks: 'Tasks', templates: 'Task templates',
   'review-queue': 'Review queue', activity: 'Activity', submissions: 'Evidence', members: 'Members', history: 'Membership history', settings: 'Settings' }
 const descriptionField: Field = { name: 'description', label: 'Description (optional)', type: 'textarea', max: 5000 }
 const roleField = (project: Project, initial?: MemberRole): Field => ({
@@ -210,8 +212,8 @@ function ProjectMembers({ project, members, writable, leader, api, open }: {
   </section>
 }
 
-function ProjectDetail({ api, accountId, id, section, resource, link, navigate }: {
-  api: ProjectApi; accountId: string; id: string; section: ProjectSection; resource?: string; link: Link;
+function ProjectDetail({ github, api, accountId, id, section, resource, link, navigate }: {
+  github: ApiClient; api: ProjectApi; accountId: string; id: string; section: ProjectSection; resource?: string; link: Link;
   navigate: (path: ProjectRoute) => void
 }) {
   const [revision, setRevision] = useState(0)
@@ -229,7 +231,7 @@ function ProjectDetail({ api, accountId, id, section, resource, link, navigate }
   const reload = () => setRevision((value) => value + 1)
   useEffect(() => {
     const refresh = () => {
-      if (document.visibilityState === 'visible' && !operation && !document.querySelector('dialog[open]')) setRevision((value) => value + 1)
+      if (document.documentElement.dataset.githubAuthorization !== 'active' && document.visibilityState === 'visible' && !operation && !document.querySelector('dialog[open]')) setRevision((value) => value + 1)
     }
     document.addEventListener('visibilitychange', refresh)
     return () => document.removeEventListener('visibilitychange', refresh)
@@ -272,12 +274,15 @@ function ProjectDetail({ api, accountId, id, section, resource, link, navigate }
       <span key={page}>{link(projectPath(project.id, page), sections[page], section === page)}</span>)}</nav>
     {notice && <p className="org-notice" role="status">{notice}</p>}
     {(project.archivedAt || organization?.state === 'archived') && <p className="org-notice">Archived records are read-only.</p>}
+    {section === 'development' && <Suspense fallback={<Skeleton label="Loading development workspace" />}>
+      <DevelopmentArea key={project.id + ':' + self.id} api={github} project={project.id} leader={self.role === 'leader'} writable={writable} />
+    </Suspense>}
     {section === 'overview' && <ProjectOverview api={api} project={project} members={members} self={self} link={link} organizationName={organization?.name} />}
     {section === 'activity' && <ProjectActivity api={api} project={project} members={members} self={self} link={link} resource={resource} />}
     {section === 'members' && <ProjectMembers project={project} api={api} writable={writable} leader={leader} members={members} open={open} />}
     {section === 'history' && <MembershipTrail api={api} project={project} members={members} revision={revision} />}
     {(section === 'tasks' || section === 'milestones' || section === 'templates') && <WorkArea
-      api={api.work} collaboration={api.collaboration} evidence={api.evidence} project={project} members={members} self={self} writable={!project.archivedAt && (!organization || organization.state === 'active')}
+      github={github} api={api.work} collaboration={api.collaboration} evidence={api.evidence} project={project} members={members} self={self} writable={!project.archivedAt && (!organization || organization.state === 'active')}
       section={section} resource={resource} link={link} navigate={navigate} />}
     {section === 'review-queue' && (self.role === 'student' ? <p>Review queue unavailable for your project role.</p> :
       <ReviewQueue ctx={{ api: api.evidence, projectId: project.id, self, members, link, navigate,
@@ -310,8 +315,8 @@ function ProjectDetail({ api, accountId, id, section, resource, link, navigate }
   </>
 }
 
-export function ProjectArea({ path, api, organizationApi, accountId, organizations, directoryState, link, navigate }: {
-  path: ProjectRoute; api: ProjectApi; organizationApi: OrganizationApi; accountId: string; organizations: Organization[];
+export function ProjectArea({ path, github, api, organizationApi, accountId, organizations, directoryState, link, navigate }: {
+  path: ProjectRoute; github: ApiClient; api: ProjectApi; organizationApi: OrganizationApi; accountId: string; organizations: Organization[];
   directoryState: 'loading' | 'ready' | 'error'; link: Link; navigate: (path: ProjectRoute) => void
 }) {
   const [, , key, page, resource] = path.split('/')
@@ -320,7 +325,7 @@ export function ProjectArea({ path, api, organizationApi, accountId, organizatio
     return <ProjectCreation api={api} organizationApi={organizationApi} organizations={organizations} scope={page} link={link} navigate={navigate} />
   }
   const section = projectSections.find((item) => item === page)
-  if (section) return <ProjectDetail api={api} id={key} section={section} resource={resource} accountId={accountId} link={link} navigate={navigate} />
+  if (section) return <ProjectDetail github={github} api={api} id={key} section={section} resource={resource} accountId={accountId} link={link} navigate={navigate} />
   return <ProjectRegister api={api} scope={key === 'independent' ? null : key === 'organization' ? page : undefined}
     organizations={organizations} link={link} />
 }

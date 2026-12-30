@@ -511,3 +511,7 @@ The API authenticates signed GitHub App deliveries, durably captures connection-
 ### Stage 8.4 Development activity
 
 The backend supports explicit task links to imported resources, retained link attribution, account-owned contributor verification, and an authorized development register. [Permissions and API contracts](docs/architecture/STAGE_8_DEVELOPMENT_ACTIVITY.md)
+
+### Stage 8.5 GitHub workspace
+
+Open **Development** in a project to view eligible GitHub connections and imported activity. Task detail provides an on-demand **GitHub links** section. Personal GitHub ownership verification is available in Account settings. [Setup, permissions and limits](docs/architecture/STAGE_8_FRONTEND.md)

@@ -1,6 +1,6 @@
 ﻿import { isId } from '../organizations/routes.ts'
 
-export const projectSections = ['overview', 'milestones', 'tasks', 'templates', 'review-queue', 'activity', 'submissions', 'members', 'history', 'settings'] as const
+export const projectSections = ['overview', 'milestones', 'tasks', 'templates', 'review-queue', 'activity', 'submissions', 'members', 'history', 'settings', 'development'] as const
 export type ProjectSection = typeof projectSections[number]
 export type ProjectRoute = '/projects' | '/projects/independent' | '/projects/new' |
   `/projects/organization/${string}` | `/projects/new/${string}` | `/projects/${string}/${ProjectSection}` |

@@ -9,7 +9,7 @@ import type { WorkspaceRoute } from '../organizations/routes.ts'
 export const routes = [
   '/', '/login', '/register', '/account-help', '/recover', '/claim', '/reactivate',
   '/reset-password', '/verify-email', '/restore-account', '/account', '/change-password',
-  '/change-email', '/confirm-email', '/deactivate', '/anonymize', '/notifications',
+  '/change-email', '/confirm-email', '/deactivate', '/anonymize', '/notifications', '/account/github',
 ] as const
 export type Route = typeof routes[number] | WorkspaceRoute | ProjectRoute | DashboardRoute | ReportRoute
 
@@ -17,7 +17,7 @@ export function resolveRoute(path: string): Route | undefined {
   return routes.find((route) => route === path) ?? workspaceRoute(path) ?? projectRoute(path) ?? dashboardRoute(path) ?? reportRoute(path)
 }
 
-const settings = ['/notifications', '/account', '/change-password', '/change-email', '/confirm-email', '/deactivate', '/anonymize']
+const settings = ['/account/github', '/notifications', '/account', '/change-password', '/change-email', '/confirm-email', '/deactivate', '/anonymize']
 export function requiresSession(route: Route | undefined) {
   return route === '/' || Boolean(route && (settings.includes(route) || dashboardRoute(route) || reportRoute(route) || projectRoute(route) || (workspaceRoute(route) && route !== '/claim-invitation')))
 }

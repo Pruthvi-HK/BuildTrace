@@ -41,5 +41,5 @@ export function createSession(publish: (snapshot: Session) => void, request?: ty
     }
   }
 
-  return { api, notifications: notificationApi(transport), reporting: reportingApi(transport), reports: projectReports(transport), projects: projectApi(transport), organizations: organizationApi(transport), login, logout: () => end('signed-out') }
+  return { api, github: transport, notifications: notificationApi(transport), reporting: reportingApi(transport), reports: projectReports(transport), projects: projectApi(transport), organizations: organizationApi(transport), login, logout: () => end('signed-out') }
 }

@@ -20,6 +20,7 @@ import { WorkspaceSelector } from '../organizations/WorkspaceSelector'
 import '../organizations/workspace.css'
 import './account.css'
 
+const GithubIdentity = lazy(() => import('../github/GithubArea').then(({ GithubIdentity }) => ({ default: GithubIdentity })))
 const NotificationArea = lazy(() => import('../notifications/NotificationArea').then(({ NotificationArea }) => ({ default: NotificationArea })))
 const ReportArea = lazy(() => import('../reports/ReportArea').then(({ ReportArea }) => ({ default: ReportArea })))
 const DashboardArea = lazy(() => import('../dashboards/DashboardArea').then(({ DashboardArea }) => ({ default: DashboardArea })))
@@ -174,6 +175,7 @@ export function AccountApp() {
       <dl className="account-record"><dt>Email address</dt><dd>{account.email}</dd>
         <dt>Account ID</dt><dd className="project-account-id">{account.id}</dd></dl>
       <section className="account-section"><h2>Sign-in details</h2>
+        <p>{link('/account/github', 'GitHub identity')}</p>
         <ul className="account-actions"><li>{link('/change-password', 'Change password')}</li><li>{link('/change-email', 'Change email address')}</li></ul>
       </section>
       <section className="account-section"><h2>Account access</h2>
@@ -181,6 +183,10 @@ export function AccountApp() {
       </section>
     </> }
 
+    if (account && view === '/account/github') return { title: 'Connected identity', body:
+      <RouteErrorBoundary><Suspense fallback={<Skeleton label="Loading identity settings" />}>
+        <GithubIdentity key={account.id} api={controller.github} />
+      </Suspense></RouteErrorBoundary> }
     if (account && view === '/change-password') return { title: 'Change password', body: <>
       <p>Use 12 to 128 characters. After the change, sign in with your new password.</p>
       <AccountForm fields={[currentPassword, newPassword]} action="Change password" run={async (data, signal) => {
@@ -278,8 +284,8 @@ export function AccountApp() {
     </div> : workspace ? <div className="org-workspace" tabIndex={-1} key={path}>
       <RouteErrorBoundary><Suspense fallback={<Skeleton label="Loading workspace" />}><WorkspaceArea path={workspace} api={controller.organizations} directory={directory} link={link}
         navigate={navigate} refresh={refreshWorkspaces} claimed={() => finish('Invitation claimed. Sign in with your new password.')} /></Suspense></RouteErrorBoundary>
-    </div> : project && account ? <div className="org-workspace" tabIndex={-1} key={path}>
-      <RouteErrorBoundary><Suspense fallback={<Skeleton label="Loading projects" />}><ProjectArea path={project} api={controller.projects} organizationApi={controller.organizations} accountId={account.id} organizations={organizations}
+    </div> : project && account ? <div className="org-workspace" tabIndex={-1} key={account.id + path}>
+      <RouteErrorBoundary><Suspense fallback={<Skeleton label="Loading projects" />}><ProjectArea path={project} api={controller.projects} github={controller.github} organizationApi={controller.organizations} accountId={account.id} organizations={organizations}
         directoryState={directory.state} link={link} navigate={navigate} /></Suspense></RouteErrorBoundary>
     </div> : <article className="account-sheet" key={path + ':' + view}>
       <h1 tabIndex={-1}>{title}</h1>

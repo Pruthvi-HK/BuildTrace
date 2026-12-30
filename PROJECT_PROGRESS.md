@@ -1069,3 +1069,9 @@ Five receiver and projection tests and seven distinct guarded PostgreSQL cases p
 Revision 0030_github_development adds attributed task links, contributor observations and separate account-owner verification. The register keeps GitHub activity independent of task and review decisions. [Development activity architecture](docs/architecture/STAGE_8_DEVELOPMENT_ACTIVITY.md)
 
 Nine distinct guarded PostgreSQL cases and the isolated contributor projection test passed. The final 162 fingerprints matched. Postflight found no drift, competing sessions, prepared transactions or residue, and the security protocol remains prepared. The development activity record includes the interruption recovery and query measurements.
+
+## Stage 8 Phase 8.5 GitHub workspace
+
+Added the lazy project Development view, GitHub callback client, task links and personal account verification. The UI preserves provider provenance and private consent boundaries. [Frontend architecture](docs/architecture/STAGE_8_FRONTEND.md)
+
+All 69 frontend cases passed. Guarded Chrome workflow and Edge 200 percent zoom cases passed on the final production assets with 244 matching fingerprints per case. Reflow and sampled axe checks passed. The migration head remains 0030_github_development and guarded postflight was clean.

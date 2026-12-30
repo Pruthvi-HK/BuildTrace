@@ -51,7 +51,14 @@ def test_live_account_smoke(session, tmp_path, evidence_browser_files):
 
 
 def run_live_smoke(
-    session, tmp_path, evidence_browser_files, *, dashboard_fixture=None, notification_fixture=None
+    session,
+    tmp_path,
+    evidence_browser_files,
+    *,
+    dashboard_fixture=None,
+    notification_fixture=None,
+    github_fixture=None,
+    github_prepare=None,
 ):
     import uvicorn
     from fastapi.responses import FileResponse
@@ -80,6 +87,8 @@ def run_live_smoke(
         scenario = "dashboards"
     if notification_fixture:
         scenario = "notifications"
+    if github_fixture:
+        scenario = "githubdevelopment"
     member = None
     member_password = secrets.token_urlsafe(24)
     if scenario in {"projects", "collaboration", "evidence", "corporateevidence"}:
@@ -125,6 +134,8 @@ def run_live_smoke(
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         port = listener.getsockname()[1]
+        if github_prepare:
+            github_prepare(f"http://127.0.0.1:{port}")
         server = uvicorn.Server(uvicorn.Config(app, access_log=False, log_level="critical"))
         thread = threading.Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True)
         thread.start()
@@ -160,6 +171,7 @@ def run_live_smoke(
                         ),
                         **(dashboard_fixture or {}),
                         **(notification_fixture or {}),
+                        **(github_fixture or {}),
                     }
                 ),
                 text=True,
@@ -167,6 +179,14 @@ def run_live_smoke(
                 capture_output=True,
                 check=False,
             )
+            if github_fixture and result.returncode:
+                pytest.fail("GitHub Chromium checkpoint: " + result.stderr.strip(), pytrace=False)
+            if github_fixture:
+                assert "GITHUB DEVELOPMENT PASS" in result.stdout
+                for line in result.stdout.splitlines():
+                    if line.startswith(("GITHUB SCREENSHOT ", "GITHUB MEASURE ", "GITHUB AXE ")):
+                        print(line)
+                print("GITHUB DEVELOPMENT PASS")
             if notification_fixture and result.returncode:
                 pytest.fail(
                     "Notification Chromium checkpoint: " + result.stderr.strip(), pytrace=False
