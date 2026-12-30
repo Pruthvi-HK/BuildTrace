@@ -80,6 +80,7 @@ def _require_schema(session: Session) -> None:
         "0027_github_connections",
         "0028_github_authorization",
         "0029_github_webhooks",
+        "0030_github_development",
     }:
         raise NotFoundError("Task collaboration is unavailable")
 

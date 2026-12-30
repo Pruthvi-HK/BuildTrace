@@ -5,7 +5,7 @@ from typing import Literal
 from uuid import UUID
 
 from fastapi import Query, Response
-from pydantic import BaseModel
+from pydantic import AwareDatetime, BaseModel
 from sqlalchemy import func
 from sqlmodel import select, text
 
@@ -221,10 +221,13 @@ def webhook_observations(
     response: Response,
     limit: int = Query(default=25, ge=1, le=100),
     after: UUID | None = None,
+    branch: str | None = Query(None, min_length=1, max_length=240),
+    received_since: AwareDatetime | None = None,
+    received_until: AwareDatetime | None = None,
 ):
     verified_repository(session, project_id, connection_id, user.user_id)
     revision = session.exec(text("SELECT version_num FROM alembic_version")).scalar_one_or_none()
-    if revision != "0029_github_webhooks":
+    if revision not in {"0029_github_webhooks", "0030_github_development"}:
         raise NotFoundError("GitHub webhook observations unavailable")
     query = (
         select(GitHubDelivery, GitHubDeliveryTarget.finished_at)
@@ -234,6 +237,15 @@ def webhook_observations(
             GitHubDeliveryTarget.state == "completed",
         )
     )
+    if branch is not None:
+        query = query.where(
+            GitHubDelivery.event == "push",
+            GitHubDelivery.observation["ref"].as_string() == f"refs/heads/{branch}",
+        )
+    if received_since is not None:
+        query = query.where(GitHubDelivery.received_at >= received_since)
+    if received_until is not None:
+        query = query.where(GitHubDelivery.received_at < received_until)
     if after:
         query = query.where(GitHubDelivery.id > after)
     rows = session.exec(query.order_by(GitHubDelivery.id).limit(limit + 1)).all()

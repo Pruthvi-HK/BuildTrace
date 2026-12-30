@@ -62,3 +62,5 @@ The initial guarded upgrade exposed an ORM enum mapping mismatch. Explicit bound
 For the Phase 8.2 backend authorization and synchronization contract, including the trusted callback client and the explicit worker, see [GitHub authorization and historical synchronization](STAGE_8_SYNCHRONIZATION.md).
 
 Phase 8.3 defines an authenticated receiver, captured connection targets and separately retained webhook provenance. [Webhook catalogue, processing and operations](STAGE_8_WEBHOOKS.md)
+
+Phase 8.4 adds task link history, contributor verification and an authorized development register. [Development activity and identity contracts](STAGE_8_DEVELOPMENT_ACTIVITY.md)

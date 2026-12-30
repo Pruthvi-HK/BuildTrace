@@ -90,7 +90,7 @@ def _accept(
         revision = session.exec(
             text("SELECT version_num FROM alembic_version")
         ).scalar_one_or_none()
-        if revision != "0029_github_webhooks":
+        if revision not in {"0029_github_webhooks", "0030_github_development"}:
             raise HTTPException(503, "GitHub webhook storage unavailable")
         received = session.exec(select(func.clock_timestamp())).one()
         delivery_id = uuid4()

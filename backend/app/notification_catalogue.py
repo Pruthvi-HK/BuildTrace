@@ -18,6 +18,7 @@ def catalogue_supported(session: Session) -> bool:
         "0027_github_connections",
         "0028_github_authorization",
         "0029_github_webhooks",
+        "0030_github_development",
     }
 
 

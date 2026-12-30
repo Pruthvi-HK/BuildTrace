@@ -84,7 +84,11 @@ def require_admin(session: Session, project_id: UUID, actor_id: UUID):
         raise ForbiddenError("Project leadership is required to manage repository connections")
     _require_writable(project)
     revision = session.exec(text("SELECT version_num FROM alembic_version")).scalar_one_or_none()
-    if revision not in {"0028_github_authorization", "0029_github_webhooks"}:
+    if revision not in {
+        "0028_github_authorization",
+        "0029_github_webhooks",
+        "0030_github_development",
+    }:
         raise HTTPException(503, "GitHub integration storage is unavailable")
     return membership
 

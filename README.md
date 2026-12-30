@@ -507,3 +507,7 @@ The backend provides PKCE authorization, scoped repository discovery and consent
 ### Stage 8.3 GitHub webhooks
 
 The API authenticates signed GitHub App deliveries, durably captures connection-scoped work and processes it through an explicitly invoked worker. Webhook receipt defaults to disabled. [Webhook catalogue, limits and setup](docs/architecture/STAGE_8_WEBHOOKS.md)
+
+### Stage 8.4 Development activity
+
+The backend supports explicit task links to imported resources, retained link attribution, account-owned contributor verification, and an authorized development register. [Permissions and API contracts](docs/architecture/STAGE_8_DEVELOPMENT_ACTIVITY.md)

@@ -57,6 +57,7 @@ def github_capability(
         "0027_github_connections",
         "0028_github_authorization",
         "0029_github_webhooks",
+        "0030_github_development",
     }
     rows = (
         session.exec(query.order_by(GitHubRepositoryConnection.id).limit(limit + 1)).all()
@@ -67,7 +68,11 @@ def github_capability(
     capability = "disabled"
     if settings.github_integration_enabled:
         capability = "unavailable"
-        if revision in {"0028_github_authorization", "0029_github_webhooks"}:
+        if revision in {
+            "0028_github_authorization",
+            "0029_github_webhooks",
+            "0030_github_development",
+        }:
             with httpx.Client(trust_env=False) as client:
                 try:
                     GitHubApp(settings, client)

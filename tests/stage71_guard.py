@@ -12,8 +12,8 @@ from sqlalchemy.pool import NullPool
 
 from alembic import command
 
-OLD = "0028_github_authorization"
-NEW = "0029_github_webhooks"
+OLD = "0029_github_webhooks"
+NEW = "0030_github_development"
 TABLES = {"notification_events", "recipient_notifications"}
 JOB_TABLES = TABLES | {"notification_jobs"}
 CATALOGUE_TABLES = JOB_TABLES | {"milestone_status_transitions"}
@@ -71,6 +71,12 @@ DASHBOARD_CLOSURE = [
 
 
 NOTIFICATION_NODES = [
+    "tests/test_stage84_github_development.py::test_role_change_during_provider_verification",
+    "tests/test_stage84_github_development.py::test_owned_identity_conflict_rename_and_revocation",
+    "tests/test_stage84_github_development.py::test_link_history_isolation_and_register",
+    "tests/test_stage84_github_development.py::test_migration_preserves_connection_and_blocks_history_loss",
+    "tests/test_stage84_github_development.py::test_concurrent_links_and_provider_revocation",
+    "tests/test_stage84_github_development.py::test_identity_expiry_and_callback_revocation",
     "tests/test_stage83_github_webhooks.py::test_durable_fanout_dedup_and_reconciliation",
     "tests/test_stage83_github_webhooks.py::test_concurrent_delivery_and_lifecycle_fencing",
     "tests/test_stage83_github_webhooks.py::test_retry_and_atomic_failure",
@@ -246,10 +252,24 @@ def main():
             exists = conn.execute(
                 text("SELECT to_regclass(:name) IS NOT NULL"), {"name": "public." + table}
             ).scalar_one()
-            require(exists == (result["revision"] == NEW), "Unexpected GitHub webhook schema")
+            require(exists, "Unexpected GitHub webhook schema")
             if exists:
                 count = conn.exec_driver_sql(f'SELECT count(*) FROM public."{table}"').scalar_one()
                 require(count == 0, "Unexpected GitHub webhook verification residue")
+                result[table + "_count"] = count
+        for table in (
+            "github_contributors",
+            "github_identity_attempts",
+            "github_identity_mappings",
+            "github_task_links",
+        ):
+            exists = conn.execute(
+                text("SELECT to_regclass(:name) IS NOT NULL"), {"name": "public." + table}
+            ).scalar_one()
+            require(exists == (result["revision"] == NEW), "Unexpected GitHub development schema")
+            if exists:
+                count = conn.exec_driver_sql(f'SELECT count(*) FROM public."{table}"').scalar_one()
+                require(count == 0, "Unexpected GitHub development verification residue")
                 result[table + "_count"] = count
         return result
 

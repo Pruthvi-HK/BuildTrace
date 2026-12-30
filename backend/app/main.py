@@ -14,7 +14,8 @@ from backend.app.config import get_settings
 from backend.app.dashboard_routes import router as dashboard_router
 from backend.app.db import engine
 from backend.app.evidence_db import is_evidence_database_timeout
-from backend.app.github_sync_routes import router as github_router
+from backend.app.github_development_routes import router as github_router
+from backend.app.github_identity_routes import router as github_identity_router
 from backend.app.github_webhook_routes import router as github_webhook_router
 from backend.app.models import SecurityProtocolState
 from backend.app.notification_routes import router as notification_router
@@ -39,6 +40,7 @@ SUPPORTED_DATABASE_REVISIONS = frozenset(
         "0027_github_connections",
         "0028_github_authorization",
         "0029_github_webhooks",
+        "0030_github_development",
     }
 )
 REQUIRED_PHASE6_DATABASE_REVISION = "0019_project_tenant_integrity"
@@ -106,6 +108,7 @@ def validate_security_compatibility() -> str:
             "0027_github_connections",
             "0028_github_authorization",
             "0029_github_webhooks",
+            "0030_github_development",
         }:
             raise RuntimeError("Database security protocol is unavailable or unsupported")
         if schema_capability in {
@@ -149,6 +152,7 @@ app.include_router(collaboration_router)
 app.include_router(dashboard_router)
 app.include_router(notification_router)
 app.include_router(github_router)
+app.include_router(github_identity_router)
 app.include_router(github_webhook_router)
 app.include_router(report_router)
 
@@ -178,7 +182,10 @@ async def request_validation_error_handler(
     request: Request, error: RequestValidationError
 ) -> JSONResponse:
     if request.url.path not in _SECRET_BEARING_AUTH_PATHS and not request.url.path.endswith(
-        "/integrations/github/authorization/callback"
+        (
+            "/integrations/github/authorization/callback",
+            "/integrations/github/identity/authorization/callback",
+        )
     ):
         # Preserve FastAPI's useful validation contract for unrelated APIs.
         from fastapi.exception_handlers import request_validation_exception_handler

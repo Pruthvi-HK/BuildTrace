@@ -35,6 +35,7 @@ SUPPORTED_SCHEMA_REVISIONS = frozenset(
         "0027_github_connections",
         "0028_github_authorization",
         "0029_github_webhooks",
+        "0030_github_development",
     }
 )
 REQUIRED_CAPABILITY = "account_security_v4"

@@ -7,9 +7,10 @@ import httpx
 from fastapi import HTTPException
 from sqlalchemy import Engine, func
 from sqlalchemy.dialects.postgresql import insert
-from sqlmodel import Session, select
+from sqlmodel import Session, select, text
 
 from backend.app.config import get_settings
+from backend.app.github_contributors import ContributorProfile, save_contributors
 from backend.app.github_models import GitHubImportedResource, RepositoryState
 from backend.app.github_provider import GitHubApp, ProviderFailure, instant
 from backend.app.github_sync import authorized_connection, current_repository
@@ -90,6 +91,7 @@ def _resource_rows(observation, connection_id, now):
     return [
         shared
         | dict(
+            actor_id=observation.get("resource_actor_id"),
             kind=observation["kind"],
             external_id=observation["external_id"],
             provider_at=instant(at) if at else None,
@@ -133,6 +135,20 @@ def settle(engine, claimed, *, verified: bool, error: ProviderFailure | None = N
                 )
         else:
             delivery = session.get(GitHubDelivery, target.delivery_id)
+            revision = session.exec(
+                text("SELECT version_num FROM alembic_version")
+            ).scalar_one_or_none()
+            if revision == "0030_github_development":
+                save_contributors(
+                    session,
+                    [
+                        ContributorProfile.model_validate(delivery.observation[key])
+                        for key in ("sender", "resource_actor")
+                        if key in delivery.observation
+                    ],
+                    delivery.received_at,
+                    "webhook",
+                )
             rows = _resource_rows(delivery.observation, target.connection_id, now)
             if rows:
                 session.execute(

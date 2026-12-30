@@ -1063,3 +1063,9 @@ Twelve synthetic provider tests and eleven focused guarded PostgreSQL cases pass
 Revision 0029_github_webhooks adds bounded signed webhook intake, stable delivery identity, connection-specific fenced work and provenance separate from API snapshots. [Architecture and operations](docs/architecture/STAGE_8_WEBHOOKS.md)
 
 Five receiver and projection tests and seven distinct guarded PostgreSQL cases passed. The final 156-entry snapshot matched. Postflight verified no drift or residue at 0029_github_webhooks, with prepared security protocol state. No production receiver or worker was activated.
+
+## Stage 8 Phase 8.4 Task linking and contributor mappings
+
+Revision 0030_github_development adds attributed task links, contributor observations and separate account-owner verification. The register keeps GitHub activity independent of task and review decisions. [Development activity architecture](docs/architecture/STAGE_8_DEVELOPMENT_ACTIVITY.md)
+
+Nine distinct guarded PostgreSQL cases and the isolated contributor projection test passed. The final 162 fingerprints matched. Postflight found no drift, competing sessions, prepared transactions or residue, and the security protocol remains prepared. The development activity record includes the interruption recovery and query measurements.

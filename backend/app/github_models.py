@@ -12,6 +12,7 @@ from sqlalchemy import (
     ForeignKeyConstraint,
     Index,
     String,
+    UniqueConstraint,
     text,
 )
 from sqlalchemy.orm import declared_attr, deferred
@@ -27,6 +28,7 @@ class RepositoryState(StrEnum):
 class GitHubRepositoryConnection(SQLModel, table=True):
     __tablename__ = "github_repository_connections"
     __table_args__ = (
+        UniqueConstraint("id", "project_id", name="uq_github_connection_project"),
         ForeignKeyConstraint(
             ["project_id", "consent_membership_id", "consent_user_id"],
             ["memberships.project_id", "memberships.id", "memberships.user_id"],
@@ -140,6 +142,7 @@ class GitHubImportedResource(SQLModel, table=True):
     __tablename__ = "github_imported_resources"
     __table_args__ = (
         Index("ix_github_imported_resource_number", "connection_id", "kind", "number"),
+        Index("ix_github_resource_contributor", "connection_id", "actor_id"),
     )
 
     connection_id: UUID = Field(

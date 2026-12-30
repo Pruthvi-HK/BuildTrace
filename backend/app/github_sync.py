@@ -12,6 +12,7 @@ from sqlmodel import Session, select, text
 
 from backend.app.config import get_settings
 from backend.app.github_authorization import require_admin
+from backend.app.github_contributors import save_contributors
 from backend.app.github_imports import (
     ImportedRecord,
     Repository,
@@ -166,7 +167,11 @@ def save_page(
         revision = session.exec(
             text("SELECT version_num FROM alembic_version")
         ).scalar_one_or_none()
-        supports_versions = revision == "0029_github_webhooks"
+        if revision == "0030_github_development":
+            save_contributors(
+                session, [item.profile for item in items if item.profile], now, "historical_api"
+            )
+        supports_versions = revision in {"0029_github_webhooks", "0030_github_development"}
         values = ["actor_id", "state", "provider_at", "imported_at", "provenance"]
         if supports_versions:
             values.append("snapshot_at")

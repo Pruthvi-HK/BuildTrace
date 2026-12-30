@@ -6,6 +6,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from backend.app.github_contributors import ContributorProfile, contributor_profile
 from backend.app.github_provider import PAGE_SIZE, GitHubApp, ProviderFailure, document, instant
 from backend.app.github_provider import provider_id as github_id
 
@@ -106,6 +107,7 @@ class ImportedRecord(BaseModel):
     parent_number: int | None = None
     state: str | None = None
     snapshot_at: datetime | None = Field(default=None, exclude=True)
+    profile: ContributorProfile | None = Field(default=None, exclude=True)
 
 
 def normalize(
@@ -150,6 +152,7 @@ def normalize(
                 number=number,
                 parent_number=pull_number,
                 state=state,
+                profile=contributor_profile(actor),
                 snapshot_at=instant(item["updated_at"]) if item.get("updated_at") else None,
             )
         )

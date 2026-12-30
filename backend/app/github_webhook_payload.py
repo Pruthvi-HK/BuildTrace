@@ -3,6 +3,7 @@
 import re
 from dataclasses import dataclass
 
+from backend.app.github_contributors import contributor_profile
 from backend.app.github_provider import ProviderFailure, document, instant, provider_id
 
 ACTIONS = {
@@ -144,5 +145,15 @@ def envelope(event: str, payload: dict, app_id: int) -> Envelope | None:
         details.update(_resource(event, payload))
     sender = payload.get("sender")
     details["actor_id"] = provider_id(document(sender).get("id")) if sender is not None else None
+    profile = contributor_profile(sender)
+    if profile:
+        details["sender"] = profile.model_dump()
+    if event in ("pull_request", "issues", "pull_request_review"):
+        actor = document(payload[details["kind"]]).get("user")
+        if actor is not None:
+            details["resource_actor_id"] = provider_id(document(actor).get("id"))
+            profile = contributor_profile(actor)
+            if profile:
+                details["resource_actor"] = profile.model_dump()
     details["action"] = action
     return Envelope(installation_id, repo_ids, owner_id, details, revoking)
