@@ -1083,3 +1083,7 @@ Integrated academic and corporate journeys link the GitHub App workflows to pers
 ## Stage 9 Phase 9.1 production architecture and readiness audit
 
 Reviewed deployment, trust, recovery, privilege separation and the retained performance baseline. The locked Linux runtime scan flagged five advisories and the frontend dependency scan flagged one moderate build-tool advisory. Phase 9.2 is scoped to measured authorization-preserving query improvements. Stage 8 guarded evidence remains the database baseline at 0030_github_development, with account_security_v4 prepared. [Architecture](docs/architecture/STAGE_9_ARCHITECTURE.md) and [readiness audit](docs/architecture/STAGE_9_READINESS_AUDIT.md)
+
+## Stage 9 Phase 9.2 authorization-preserving optimization
+
+The 100-candidate personal dashboard dropped from 625 to 24 SELECTs in the guarded fixture. GitHub link creation, linked activity and register measured 75, 71 and 39 SQL statements. Deployment performance targets and Phase 9.3 advisory disposition remain open. [Optimization evidence](docs/architecture/STAGE_9_OPTIMIZATION.md)

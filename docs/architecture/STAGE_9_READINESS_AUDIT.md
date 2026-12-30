@@ -92,3 +92,5 @@ The minimum release includes account security, organization/project access, work
 | Conditional high GitHub | Real provider behavior and public delivery recovery remain unverified. Keep disabled or complete the approved real-provider gate with test App, private repository and scoped revocation. | 9.6–9.7 if enabled. Owner approves app, test repository and webhook exposure. |
 
 Phase 9.1 makes no application or migration changes. Earlier guarded performance evidence is sufficient to choose optimization priorities. Fresh production latency, stress, browser and database measurements are zero in this audit. Stage 9.2 starts with the bounded authorization query baseline and parity tests, then optimizes the proven dominant paths.
+
+Phase 9.2 compared the retained dashboard and GitHub fixtures against the optimized paths. Production capacity and operational blockers remain open. [Comparative measurements](STAGE_9_OPTIMIZATION.md)

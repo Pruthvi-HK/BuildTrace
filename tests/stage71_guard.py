@@ -65,12 +65,16 @@ DASHBOARD_CLOSURE = [
         "test_dashboard_waits_for_committed_authorization_change[demote]",
         "test_dashboard_waits_for_committed_authorization_change[offboard]",
         "test_dashboard_waits_for_committed_authorization_change[personal-remove]",
+        "test_dashboard_waits_for_committed_authorization_change[personal-offboard]",
+        "test_personal_project_batch_locks_in_uuid_order",
+        "test_personal_dashboard_waits_for_committed_account_deactivation",
         "test_personal_candidate_limit_and_reporting_plans",
     )
 ]
 
 
 NOTIFICATION_NODES = [
+    "tests/test_stage92_github_scale.py::test_github_activity_scale",
     *(
         f"tests/test_stage86_github_acceptance.py::test_development_authorization_across_workflows[{mode}]"
         for mode in ("academic", "corporate")

@@ -523,3 +523,7 @@ Integrated academic and corporate verification covers GitHub consent, synchroniz
 ### Stage 9.1 production architecture and readiness audit
 
 The audit documents an initial deployment topology, provisional performance targets, production blockers and operational acceptance gates. See the [Stage 9 architecture](docs/architecture/STAGE_9_ARCHITECTURE.md) and [readiness audit](docs/architecture/STAGE_9_READINESS_AUDIT.md).
+
+### Stage 9.2 authorization-preserving optimization
+
+The bounded personal dashboard batches project locks and tenant provenance reads. GitHub routes reuse current locked consent context within each authorization transaction. [Verification and performance results](docs/architecture/STAGE_9_OPTIMIZATION.md)

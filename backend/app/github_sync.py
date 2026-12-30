@@ -58,12 +58,18 @@ def authorized_connection(session: Session, connection_id):
     if row is None or row.state != RepositoryState.CONNECTED:
         return None
     membership = require_admin(session, row.project_id, row.consent_user_id)
-    if membership.id != row.consent_membership_id:
-        return None
+    return lock_consented_connection(session, connection_id, membership)
+
+
+def lock_consented_connection(session, connection_id, membership):
+    """Lock the connection for an already authorized, locked leadership episode."""
     return session.exec(
         select(GitHubRepositoryConnection)
         .where(
             GitHubRepositoryConnection.id == connection_id,
+            GitHubRepositoryConnection.project_id == membership.project_id,
+            GitHubRepositoryConnection.consent_user_id == membership.user_id,
+            GitHubRepositoryConnection.consent_membership_id == membership.id,
             GitHubRepositoryConnection.state == RepositoryState.CONNECTED,
         )
         .execution_options(populate_existing=True)

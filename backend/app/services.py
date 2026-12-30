@@ -5,6 +5,7 @@ from uuid import UUID, uuid4
 
 from sqlalchemy import exists, func, or_, text, true
 from sqlalchemy.exc import DBAPIError, IntegrityError
+from sqlalchemy.orm import undefer
 from sqlmodel import Session, select
 
 from backend.app.authorization import (
@@ -52,6 +53,7 @@ from backend.app.project_access import (
     lock_current_organization_membership_for_org,
     lock_project_organization,
     organization_projects_supported,
+    project_membership_matches_tenant,
     project_membership_tenant_current,
     structural_organization_owner_id,
 )
@@ -942,8 +944,9 @@ def list_projects_for_user(
         lock_ms=settings.evidence_db_lock_timeout_ms,
         statement_ms=settings.evidence_db_statement_timeout_ms,
     )
+    tenant_supported = organization_projects_supported(session)
     candidate_statement = select(Project.id).join(Membership, Membership.project_id == Project.id)
-    if organization_projects_supported(session):
+    if tenant_supported:
         current_tenant = exists(
             select(1)
             .select_from(Organization)
@@ -984,16 +987,23 @@ def list_projects_for_user(
         _account_authz(session, user_id)
         raise ConflictError("Personal reporting scope exceeds the project budget")
     projects: dict[UUID, Project] = {}
-    for project_id in sorted(set(candidate_ids), key=str):
-        project = session.exec(
-            select(Project)
-            .where(Project.id == project_id)
-            .execution_options(populate_existing=True)
-            .with_for_update(read=True)
-        ).first()
-        if project is not None:
-            projects[project_id] = project
-    if organization_projects_supported(session):
+    locked_projects = (
+        select(Project).execution_options(populate_existing=True).with_for_update(read=True)
+    )
+    if candidate_budget is not None:
+        # UUID order matches the canonical string order used by project writers.
+        projects = {
+            project.id: project
+            for project in session.exec(
+                locked_projects.where(Project.id.in_(candidate_ids)).order_by(Project.id)
+            )
+        }
+    else:
+        for project_id in sorted(set(candidate_ids), key=str):
+            project = session.exec(locked_projects.where(Project.id == project_id)).first()
+            if project is not None:
+                projects[project.id] = project
+    if tenant_supported:
         organization_ids = sorted(
             {project.organization_id for project in projects.values() if project.organization_id},
             key=str,
@@ -1025,28 +1035,27 @@ def list_projects_for_user(
         {project.organization_id for project in projects.values() if project.organization_id},
         key=str,
     ):
-        project = next(
-            project for project in projects.values() if project.organization_id == organization_id
+        tenant_context[organization_id] = lock_current_organization_membership_for_org(
+            session, organization_id, user_id
         )
-        tenant_context[organization_id] = lock_current_organization_membership(
-            session, project, user_id
+    membership_query = (
+        select(Membership)
+        .where(
+            Membership.user_id == user_id,
+            Membership.project_id.in_(projects),
+            Membership.left_at.is_(None),
         )
-    memberships = (
-        list(
-            session.exec(
-                select(Membership)
-                .where(
-                    Membership.user_id == user_id,
-                    Membership.project_id.in_(list(projects)),
-                    Membership.left_at.is_(None),
-                )
-                .order_by(Membership.project_id, Membership.id)
-                .with_for_update(read=True)
-            ).all()
-        )
-        if projects
-        else []
+        .order_by(Membership.project_id, Membership.id)
+        .with_for_update(read=True)
     )
+    if tenant_supported:
+        # These columns are deferred on the model for older supported schemas.
+        membership_query = membership_query.options(
+            undefer(Membership.organization_id),
+            undefer(Membership.organization_membership_id),
+            undefer(Membership.organization_authorization_generation),
+        )
+    memberships = session.exec(membership_query).all() if projects else []
     authorized: dict[UUID, UUID] = {}
     by_project = {membership.project_id: membership for membership in memberships}
     for project_id, project in projects.items():
@@ -1054,7 +1063,7 @@ def list_projects_for_user(
         if membership is None or membership.user_membership_epoch != actor.membership_epoch:
             continue
         tenant = tenant_context.get(project.organization_id) if project.organization_id else None
-        if project_membership_tenant_current(session, project, user_id, membership, tenant):
+        if project_membership_matches_tenant(project, membership, tenant_supported, tenant):
             authorized[project_id] = membership.id
     session.info["authorized_project_memberships"] = authorized
     return sorted(

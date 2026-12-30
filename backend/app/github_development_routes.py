@@ -17,7 +17,7 @@ from backend.app.github_development_models import GitHubContributor, GitHubTaskL
 from backend.app.github_identity_routes import active_mapping, require_schema
 from backend.app.github_imports import ResourceType
 from backend.app.github_models import GitHubImportedResource, GitHubRepositoryConnection
-from backend.app.github_sync import current_repository
+from backend.app.github_sync import current_repository, lock_consented_connection
 from backend.app.github_sync_routes import (
     CONNECTION,
     current_connection,
@@ -135,7 +135,9 @@ def link_resource(
     _read_task(session, project_id, task_id, user.user_id)
     _provider_check(session, project_id, body.connection_id, user.user_id)
     _, membership, _ = _write_scope(session, project_id, task_id, user.user_id, leader=True)
-    current_connection(session, project_id, body.connection_id, user.user_id)
+    require_schema(session)
+    if lock_consented_connection(session, body.connection_id, membership) is None:
+        raise NotFoundError("Repository connection not found")
     identity = (body.connection_id, body.kind, body.external_id)
     if session.get(GitHubImportedResource, identity) is None:
         raise NotFoundError("Imported GitHub resource not found")

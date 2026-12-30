@@ -138,21 +138,21 @@ def project_membership_tenant_current(
     current=None,
 ) -> bool:
     """Require explicit project membership bound to the current tenant episode."""
-    if not is_organization_project(session, project):
-        if not organization_projects_supported(session):
-            return True
-        return (
+    supported = organization_projects_supported(session)
+    if supported and project.organization_id is not None and current is None:
+        current = lock_current_organization_membership(session, project, user_id)
+    return project_membership_matches_tenant(project, project_membership, supported, current)
+
+
+def project_membership_matches_tenant(project, project_membership, supported, current) -> bool:
+    # Match provenance against the caller's locked current tenant episode.
+    if project.organization_id is None:
+        return not supported or (
             project_membership.organization_id is None
             and project_membership.organization_membership_id is None
             and project_membership.organization_authorization_generation is None
         )
-    # Older supported capabilities have no Phase 6 provenance columns and may
-    # never fall back to independent-project authorization for linked projects.
-    if not organization_projects_supported(session):
-        return False
-    if current is None:
-        current = lock_current_organization_membership(session, project, user_id)
-    if current is None:
+    if not supported or current is None:
         return False
     identity, episode = current
     return bool(

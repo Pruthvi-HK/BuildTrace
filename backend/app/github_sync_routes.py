@@ -17,7 +17,7 @@ from backend.app.github_models import (
     GitHubRepositoryConnection,
     GitHubSyncJob,
 )
-from backend.app.github_sync import authorized_connection, current_repository
+from backend.app.github_sync import current_repository, lock_consented_connection
 from backend.app.github_webhook_models import GitHubDelivery, GitHubDeliveryTarget
 from backend.app.services import NotFoundError
 
@@ -55,12 +55,8 @@ def connection_for_project(session, project_id, connection_id):
 
 
 def current_connection(session, project_id, connection_id, user_id):
-    require_admin(session, project_id, user_id)
-    row = connection_for_project(session, project_id, connection_id)
-    if row.consent_user_id != user_id:
-        # This verification API is intentionally limited to the current consent actor.
-        raise NotFoundError("Repository connection not found")
-    row = authorized_connection(session, connection_id)
+    membership = require_admin(session, project_id, user_id)
+    row = lock_consented_connection(session, connection_id, membership)
     if row is None:
         raise NotFoundError("Repository connection not found")
     return row
