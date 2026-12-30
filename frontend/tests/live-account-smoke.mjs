@@ -234,7 +234,7 @@ try {
     console.log('GITHUB MEASURE cold sign-in script requests=' + initialScripts)
     await login(fixture.password, fixture.email)
     await text('Repository connections')
-    await text('Project Leader')
+    await text(fixture.leader_role || 'Project Leader')
     await click('summary', 'Connect a repository')
     await typeField('.gh-controls input[inputmode=numeric]', '7')
     await auth('Discover repositories', '/authorization')
@@ -262,6 +262,18 @@ try {
     await text('Completed')
     await click('button', 'Refresh repository')
     await text('Issue #2')
+    if (fixture.integrated) {
+      const webhookCount = (await command('Runtime.evaluate', {
+        expression: "fetch('/api/v1/test-stage86/process-push', {method:'POST'}).then(r=>r.json()).then(r=>r.processed)",
+        returnByValue: true, awaitPromise: true,
+      })).result.value
+      if (webhookCount !== 1) throw new Error('Signed webhook did not process exactly once')
+      await click('button', 'Refresh repository')
+      await click('button', 'Observed events')
+      await text('Webhook observation')
+      await click('button', 'Imported resources')
+      await text('Issue #2')
+    }
     const images = []
     for (const width of [320, 390, 768, 1024, 1440, 1920]) {
       await command('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: false })
@@ -316,6 +328,11 @@ try {
     await click('button', 'Link to task')
     await text('Recorded link')
     console.log('GITHUB MEASURE task links during open, mutation and refresh=' + apiRequests('/github-links'))
+    if (fixture.integrated) {
+      await click('button', 'Remove task link')
+      await click('dialog[open] button', 'Remove task link')
+      await text('Removed link')
+    }
     await move('/account/github')
     await text('No GitHub identity linked.')
     await auth('Verify GitHub identity', '/identity/authorization')
@@ -325,6 +342,28 @@ try {
     await text('Repository connections')
     await click('.gh-connection')
     await text('Default branch main')
+    if (fixture.switch_project) {
+      networkEvents.length = 0
+      await command('Fetch.enable', { patterns: [{ urlPattern: '*/connections/*/repository', requestStage: 'Response' }] })
+      await click('button', 'Refresh repository')
+      const delayed = await until(() => networkEvents.find(({ method, params }) =>
+        method === 'Fetch.requestPaused' && params.responseStatusCode === 200), 'authorized repository response held')
+      await move(`/projects/${fixture.switch_project}/development`)
+      await text('Independent verification workspace')
+      await text('No repository connections recorded.')
+      await until(() => networkEvents.find(({ method, params }) =>
+        method === 'Network.loadingFailed' && params.requestId === delayed.params.networkId &&
+        params.canceled), 'obsolete private repository request aborted')
+      await command('Fetch.disable')
+      if (await evaluate("document.querySelector('.gh-area')?.textContent.includes('workshop/plans')")) {
+        throw new Error('Delayed private repository leaked into another workspace')
+      }
+      await move(development)
+      await text('Repository connections')
+      await click('.gh-connection')
+      await text('Default branch main')
+      console.log('GITHUB SWITCH private repository response fenced')
+    }
     await click('button', 'Disconnect repository')
     await until(() => evaluate('Boolean(document.querySelector("dialog[open]"))'), 'disconnect confirmation')
     await key('Escape', 'Escape', 27)
@@ -334,10 +373,10 @@ try {
     await text('Disconnected repository')
     await command('Emulation.setDeviceMetricsOverride', { width: 390, height: 900, deviceScaleFactor: 1, mobile: false })
     await signIn(fixture.viewer_email, task)
-    await text('Student')
+    await text(fixture.viewer_role || 'Student')
     await click('summary', 'GitHub links')
-    await text('Recorded link')
-    await text('Repository details are restricted')
+    await text(fixture.integrated ? 'Removed link' : 'Recorded link')
+    if (!fixture.integrated) await text('Repository details are restricted')
     if (await evaluate(`document.querySelector('.gh-area')?.textContent.includes('workshop/plans')`)) {
       throw new Error('Task viewer received private repository metadata')
     }

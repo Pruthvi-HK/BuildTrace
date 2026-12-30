@@ -66,3 +66,5 @@ Phase 8.3 defines an authenticated receiver, captured connection targets and sep
 Phase 8.4 adds task link history, contributor verification and an authorized development register. [Development activity and identity contracts](STAGE_8_DEVELOPMENT_ACTIVITY.md)
 
 Phase 8.5 integrates the development and account workflows using the existing BuildTrace session and project routes. [Frontend design and integration contracts](STAGE_8_FRONTEND.md)
+
+Phase 8.6 records the integrated verification matrix, preserved private metadata policy and Stage 9 handoff. [Integrated acceptance](STAGE_8_ACCEPTANCE.md)

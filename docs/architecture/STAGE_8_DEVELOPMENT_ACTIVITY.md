@@ -52,3 +52,5 @@ The independent-project fixture recorded 112 SQL statements for link creation, 1
 Contributor discovery returns a login and account type only for a provider ID already documented in the authorized connection. Global profile observation timestamps and source details are kept internal. The account-owner mapping indicator is limited to the requester.
 
 Phase 8.5 exposes the development register and safe local link history in the project workspace and task detail. Personal authorization uses a separate GitHub callback flow. [Frontend implementation](STAGE_8_FRONTEND.md)
+
+Stage 8 reports distinct authorized resources on the current register page. Project-wide development aggregation and development exports are deferred enhancements. [Stage 8 integrated acceptance](STAGE_8_ACCEPTANCE.md)

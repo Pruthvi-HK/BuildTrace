@@ -71,6 +71,10 @@ DASHBOARD_CLOSURE = [
 
 
 NOTIFICATION_NODES = [
+    *(
+        f"tests/test_stage86_github_acceptance.py::test_development_authorization_across_workflows[{mode}]"
+        for mode in ("academic", "corporate")
+    ),
     "tests/test_stage84_github_development.py::test_role_change_during_provider_verification",
     "tests/test_stage84_github_development.py::test_owned_identity_conflict_rename_and_revocation",
     "tests/test_stage84_github_development.py::test_link_history_isolation_and_register",
@@ -151,6 +155,8 @@ def main():
         + [
             "tests/stage85_github_browser.py::test_live_github_development",
             "tests/stage85_github_browser.py::test_live_github_zoom",
+            "tests/stage85_github_browser.py::test_live_github_integrated_academic",
+            "tests/stage85_github_browser.py::test_live_github_integrated_corporate",
             DASHBOARD_BROWSER,
             NOTIFICATION_BROWSER,
             CATALOGUE_BROWSER,

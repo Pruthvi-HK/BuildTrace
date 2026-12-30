@@ -1075,3 +1075,7 @@ Nine distinct guarded PostgreSQL cases and the isolated contributor projection t
 Added the lazy project Development view, GitHub callback client, task links and personal account verification. The UI preserves provider provenance and private consent boundaries. [Frontend architecture](docs/architecture/STAGE_8_FRONTEND.md)
 
 All 69 frontend cases passed. Guarded Chrome workflow and Edge 200 percent zoom cases passed on the final production assets with 244 matching fingerprints per case. Reflow and sampled axe checks passed. The migration head remains 0030_github_development and guarded postflight was clean.
+
+## Stage 8 Phase 8.6 integrated acceptance
+
+Integrated academic and corporate journeys link the GitHub App workflows to persisted BuildTrace projects and verify authorization and workflow independence. The Stage 8 record consolidates test evidence, operational requirements and deferred Stage 9 performance work. [Integrated acceptance](docs/architecture/STAGE_8_ACCEPTANCE.md)

@@ -515,3 +515,7 @@ The backend supports explicit task links to imported resources, retained link at
 ### Stage 8.5 GitHub workspace
 
 Open **Development** in a project to view eligible GitHub connections and imported activity. Task detail provides an on-demand **GitHub links** section. Personal GitHub ownership verification is available in Account settings. [Setup, permissions and limits](docs/architecture/STAGE_8_FRONTEND.md)
+
+### Stage 8.6 integrated GitHub acceptance
+
+Integrated academic and corporate verification covers GitHub consent, synchronized resources, signed observations, contributor ownership and redacted task link history. [Coverage, evidence and operational limits](docs/architecture/STAGE_8_ACCEPTANCE.md)

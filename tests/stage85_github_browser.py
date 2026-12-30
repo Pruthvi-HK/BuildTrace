@@ -9,10 +9,13 @@ from datetime import UTC, datetime
 from pathlib import Path
 from threading import Semaphore
 from urllib.parse import urlencode
+from uuid import uuid4
 
+from fastapi.testclient import TestClient
 from sqlmodel import select
 from test_stage5b_collaboration import _tasks
 from test_stage82_github_workflow import Provider
+from test_stage83_github_webhooks import enable, push, signed
 
 from backend.app import (
     github_authorization,
@@ -25,16 +28,21 @@ from backend.app.config import get_settings
 from backend.app.github_development_models import GitHubIdentityMapping, GitHubTaskLink
 from backend.app.github_models import GitHubRepositoryConnection
 from backend.app.github_sync import run
+from backend.app.github_webhook_worker import run as run_webhooks
 from backend.app.main import app
 from backend.app.models import EmailVerificationState, OrganizationType, ProjectRole, User
-from backend.app.schemas import TaskCreate
-from backend.app.security import hash_password
-from backend.app.services import add_project_member, create_task
+from backend.app.schemas import ProjectCreate, TaskCreate
+from backend.app.security import AuthenticatedPrincipal, hash_password
+from backend.app.services import add_project_member, create_project_with_leader, create_task
 from frontend.tests.live_account_smoke import run_live_smoke
 
 
 def test_live_github_development(session, tmp_path, monkeypatch):
-    owner, project, *_ = _tasks(session)
+    _development_journey(session, tmp_path, monkeypatch)
+
+
+def _development_journey(session, tmp_path, monkeypatch, mode=None, integrated=False):
+    owner, project, *_ = _tasks(session, mode)
     password = secrets.token_urlsafe(24)
     owner.email = f"stage85-{secrets.token_hex(8)}@example.com"
     owner.password_hash = hash_password(password)
@@ -46,6 +54,24 @@ def test_live_github_development(session, tmp_path, monkeypatch):
     )
     session.add(member)
     session.commit()
+    if mode:
+        from backend.app.email_delivery import TestCaptureAdapter
+        from backend.app.organization_services import accept_invitation, create_invitation
+
+        capture = TestCaptureAdapter()
+        create_invitation(
+            session,
+            project.organization_id,
+            AuthenticatedPrincipal(owner.id, owner.auth_version),
+            member.email,
+            "stage8-acceptance",
+            capture,
+        )
+        accept_invitation(
+            session,
+            capture.messages[0].token,
+            AuthenticatedPrincipal(member.id, member.auth_version),
+        )
     add_project_member(session, owner.id, project.id, member.id, ProjectRole.STUDENT)
     task = create_task(
         session,
@@ -57,6 +83,13 @@ def test_live_github_development(session, tmp_path, monkeypatch):
     manager.email = f"stage85-manager-{secrets.token_hex(8)}@example.com"
     manager.password_hash = hash_password(password)
     session.commit()
+    switch_project = None
+    if integrated and mode:
+        switch_project, _ = create_project_with_leader(
+            session,
+            AuthenticatedPrincipal(owner.id, owner.auth_version),
+            ProjectCreate(name="Independent verification workspace"),
+        )
     owner_id, task_id = owner.id, task.id
     expected_status, expected_assignee = task.status, task.assignee_user_id
     engine = session.get_bind()
@@ -128,6 +161,19 @@ def test_live_github_development(session, tmp_path, monkeypatch):
     def run_test_batch():
         return {"processed": run(engine, provider)}
 
+    if integrated:
+        enable(monkeypatch)
+
+        @app.post("/api/v1/test-stage86/process-push", include_in_schema=False)
+        def process_test_push():
+            delivery = uuid4()
+            client = TestClient(app)
+            first = signed(client, push(), delivery=delivery)
+            duplicate = signed(client, push(), delivery=delivery)
+            client.close()
+            assert first.status_code == duplicate.status_code == 202
+            return {"processed": run_webhooks(engine, provider)}
+
     try:
         run_live_smoke(
             session,
@@ -139,7 +185,11 @@ def test_live_github_development(session, tmp_path, monkeypatch):
                 "email": owner.email,
                 "password": password,
                 "viewer_email": member.email,
-                "corporate_project": str(corporate.id),
+                "corporate_project": None if integrated else str(corporate.id),
+                "integrated": integrated,
+                "switch_project": str(switch_project.id) if switch_project else None,
+                "leader_role": "Project Manager" if mode else "Project Leader",
+                "viewer_role": "Employee" if mode else "Student",
                 "manager_email": manager.email,
                 "axe_path": axe_path,
             },
@@ -149,6 +199,8 @@ def test_live_github_development(session, tmp_path, monkeypatch):
         app.router.routes[:] = before_routes
     [link] = session.exec(select(GitHubTaskLink)).all()
     assert link.task_id == task_id and link.kind == "issue"
+    if integrated:
+        assert link.removed_at is not None and link.removed_by == owner_id
     [mapping] = session.exec(select(GitHubIdentityMapping)).all()
     assert mapping.user_id == owner_id and mapping.provider_id == 93
     [connection] = session.exec(select(GitHubRepositoryConnection)).all()
@@ -158,6 +210,16 @@ def test_live_github_development(session, tmp_path, monkeypatch):
     saved_task = session.get(Task, task_id)
     assert saved_task.status == expected_status
     assert saved_task.assignee_user_id == expected_assignee
+
+
+def test_live_github_integrated_academic(session, tmp_path, monkeypatch):
+    _development_journey(session, tmp_path, monkeypatch, integrated=True)
+
+
+def test_live_github_integrated_corporate(session, tmp_path, monkeypatch):
+    _development_journey(
+        session, tmp_path, monkeypatch, OrganizationType.CORPORATE, integrated=True
+    )
 
 
 def test_live_github_zoom(session, tmp_path, monkeypatch):
