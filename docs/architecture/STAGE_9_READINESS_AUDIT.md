@@ -94,3 +94,9 @@ The minimum release includes account security, organization/project access, work
 Phase 9.1 makes no application or migration changes. Earlier guarded performance evidence is sufficient to choose optimization priorities. Fresh production latency, stress, browser and database measurements are zero in this audit. Stage 9.2 starts with the bounded authorization query baseline and parity tests, then optimizes the proven dominant paths.
 
 Phase 9.2 compared the retained dashboard and GitHub fixtures against the optimized paths. Production capacity and operational blockers remain open. [Comparative measurements](STAGE_9_OPTIMIZATION.md)
+
+Phase 9.3 verification established bounded startup and local adapter controls while retaining open production gates for deployment identity, grants, delivery, scanner and ingress. The latest locked runtime audit still flags Pillow. [Updated security disposition](STAGE_9_SECURITY.md)
+
+The Phase 9.3 continuation records separate local, configuration, external, governance and advisory gates. Positive runtime and worker grants, durable invitation delivery and account email readiness remain local implementation items. [Continuation checkpoint](STAGE_9_SECURITY.md#continuation-checkpoint)
+
+Phase 9.3 adds durable invitation delivery, guarded API and worker-family profiles, provisioned outbox row security, and a guarded single-operation restoration redemption executor. Production requires a restricted host and trusted transport for redemption. [Delivery and grant profiles](STAGE_9_SECURITY.md#durable-delivery-and-grant-profiles)

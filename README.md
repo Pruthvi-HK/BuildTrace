@@ -527,3 +527,11 @@ The audit documents an initial deployment topology, provisional performance targ
 ### Stage 9.2 authorization-preserving optimization
 
 The bounded personal dashboard batches project locks and tenant provenance reads. GitHub routes reuse current locked consent context within each authorization transaction. [Verification and performance results](docs/architecture/STAGE_9_OPTIMIZATION.md)
+
+### Stage 9.3 security preparation
+
+The working security changes add production HTTP and database startup gates, a local scanner adapter and an account SMTP transport. Production onboarding and deployment remain gated. [Security preparation and remaining release gates](docs/architecture/STAGE_9_SECURITY.md)
+
+The Phase 9.3 continuation adds ordinary request limits and verifies text-only PDF output with Pillow ImageMath unavailable. [Remaining security gates](docs/architecture/STAGE_9_SECURITY.md#continuation-checkpoint)
+
+Phase 9.3 adds the guarded invitation outbox and explicit database grants for the API and worker families. The restoration isolation follow-up adds purpose-scoped outbox row security and a dedicated redemption executor. Production restoration requires trusted infrastructure. [Delivery and grant verification](docs/architecture/STAGE_9_SECURITY.md#durable-delivery-and-grant-profiles)

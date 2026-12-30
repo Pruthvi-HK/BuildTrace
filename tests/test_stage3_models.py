@@ -338,7 +338,7 @@ def test_connected_alembic_metadata_and_upgrade_revision(test_engine):
     config = Config("alembic.ini")
     with test_engine.connect() as connection:
         revision = connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
-        assert revision == "0030_github_development"
+        assert revision == "0031_invitation_outbox"
         config.attributes["connection"] = connection
         command.check(config)
 
@@ -359,7 +359,7 @@ def test_migration_upgrade_and_downgrade_in_isolated_test_schema(test_engine):
             revision = connection.execute(
                 text("SELECT version_num FROM alembic_version")
             ).scalar_one()
-            assert revision == "0030_github_development"
+            assert revision == "0031_invitation_outbox"
             assert connection.execute(text("SELECT to_regclass('task_activities')")).scalar_one()
 
             # Exercise the trigger installed by this fresh migration, not only
@@ -432,7 +432,7 @@ def test_migration_upgrade_and_downgrade_in_isolated_test_schema(test_engine):
             connection.commit()
             assert (
                 connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
-                == "0030_github_development"
+                == "0031_invitation_outbox"
             )
 
             command.downgrade(config, "base")

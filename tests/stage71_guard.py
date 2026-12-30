@@ -12,8 +12,8 @@ from sqlalchemy.pool import NullPool
 
 from alembic import command
 
-OLD = "0029_github_webhooks"
-NEW = "0030_github_development"
+OLD = "0030_github_development"
+NEW = "0031_invitation_outbox"
 TABLES = {"notification_events", "recipient_notifications"}
 JOB_TABLES = TABLES | {"notification_jobs"}
 CATALOGUE_TABLES = JOB_TABLES | {"milestone_status_transitions"}
@@ -74,6 +74,38 @@ DASHBOARD_CLOSURE = [
 
 
 NOTIFICATION_NODES = [
+    "tests/test_stage93_invitation_delivery.py::test_expired_invitation_clears_payload_without_sending",
+    "tests/test_stage93_invitation_migration.py::"
+    "test_invitation_outbox_migration_preserves_populated_invitation",
+    "tests/test_stage93_invitation_migration.py::"
+    "test_complete_smtp_configuration_does_not_enable_prepared_issuance",
+    "tests/test_stage93_production_grants.py::test_positive_api_grants",
+    "tests/test_stage93_production_grants.py::test_positive_invitation_worker_grants",
+    "tests/test_stage93_production_grants.py::test_positive_account_delivery_worker_grants",
+    "tests/test_stage93_production_grants.py::test_restricted_worker_profile_boundaries",
+    "tests/test_stage93_production_grants.py::test_restricted_cleanup_workers",
+    "tests/test_stage93_production_grants.py::test_restricted_notification_workers",
+    "tests/test_stage93_production_grants.py::test_restricted_github_workers",
+    "tests/test_stage5a_security_operators.py::"
+    "test_emergency_restoration_uses_bound_challenge_and_preserves_new_delivery[restricted_delivery]",
+    "tests/test_stage5a_security_operators.py::"
+    "test_emergency_restoration_uses_bound_challenge_and_preserves_new_delivery[restricted_exhaustion]",
+    "tests/test_stage5a_security_operators.py::"
+    "test_emergency_restoration_uses_bound_challenge_and_preserves_new_delivery[expiry_wait]",
+    "tests/test_stage5a_security_operators.py::"
+    "test_emergency_restoration_uses_bound_challenge_and_preserves_new_delivery[identity_replayed_case]",
+    "tests/test_stage93_invitation_delivery.py::test_durable_invitation_delivery_and_acceptance",
+    "tests/test_stage93_invitation_delivery.py::test_invitation_replacement_cancellation_and_exhaustion",
+    "tests/test_stage93_invitation_delivery.py::test_stale_invitation_worker_cannot_finalize",
+    "tests/test_stage93_production_boundary.py::test_runtime_database_role_gate",
+    "tests/test_stage5a_protocol_activation_migrations.py::test_restricted_activation_roles_reject_ordinary_sql_and_bare_executor_transition",
+    "tests/test_stage5a_protocol_activation.py::test_unconfigured_readiness_fails_closed_and_scanner_can_only_be_unavailable",
+    "tests/test_stage5a_recovery.py::test_v2_registration_fails_closed_when_production_delivery_is_unconfigured",
+    "tests/test_stage5a_recovery.py::test_test_delivery_worker_leases_sends_and_clears_ciphertext",
+    "tests/test_stage5a_recovery.py::test_stale_delivery_worker_cannot_finalize_reclaimed_lease",
+    "tests/test_stage5a_recovery.py::test_delivery_terminal_failure_revokes_only_its_token",
+    "tests/test_stage4_api.py::test_production_attachment_without_operational_scanner_fails_closed",
+    "tests/test_stage4_api.py::test_production_accepts_attachment_only_after_configured_scanner_approves",
     "tests/test_stage92_github_scale.py::test_github_activity_scale",
     *(
         f"tests/test_stage86_github_acceptance.py::test_development_authorization_across_workflows[{mode}]"
@@ -278,11 +310,33 @@ def main():
             exists = conn.execute(
                 text("SELECT to_regclass(:name) IS NOT NULL"), {"name": "public." + table}
             ).scalar_one()
-            require(exists == (result["revision"] == NEW), "Unexpected GitHub development schema")
+            require(exists, "Unexpected GitHub development schema")
             if exists:
                 count = conn.exec_driver_sql(f'SELECT count(*) FROM public."{table}"').scalar_one()
                 require(count == 0, "Unexpected GitHub development verification residue")
                 result[table + "_count"] = count
+        invitation_outbox = conn.exec_driver_sql(
+            "SELECT to_regclass('public.organization_invitation_outbox') IS NOT NULL"
+        ).scalar_one()
+        require(invitation_outbox == (result["revision"] == NEW), "Unexpected invitation schema")
+        if invitation_outbox:
+            count = conn.exec_driver_sql(
+                "SELECT count(*) FROM public.organization_invitation_outbox"
+            ).scalar_one()
+            require(count == 0, "Unexpected invitation delivery residue")
+            result["organization_invitation_outbox_count"] = count
+        result["temporary_delivery_roles"] = conn.exec_driver_sql(
+            "SELECT count(*) FROM pg_roles WHERE "
+            "rolname ~ '^bt_(invitation_delivery|account_delivery|emergency_delivery|"
+            "emergency_redemption|account_cleanup|organization_cleanup|notification|reminders|"
+            "github_processing|evidence_recovery)_[0-9a-f]{20}$'"
+        ).scalar_one()
+        require(result["temporary_delivery_roles"] == 0, "Synthetic delivery roles remain")
+        result["outbox_rls_enabled"] = conn.exec_driver_sql("""
+            SELECT relrowsecurity FROM pg_class
+            WHERE oid = 'public.security_email_outbox'::regclass
+        """).scalar_one()
+        require(not result["outbox_rls_enabled"], "Synthetic outbox RLS configuration remains")
         return result
 
     verify_source()

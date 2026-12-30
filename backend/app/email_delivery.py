@@ -199,15 +199,51 @@ def decrypt_delivery(
 
 
 def deliver_one(session: Session, adapter: EmailDeliveryAdapter) -> bool:
-    """Send one leased message through the isolated test adapter only.
+    """Process ordinary production mail and retain the synthetic regression path."""
+    return _deliver_one(session, adapter, emergency=False)
 
-    Production delivery remains unavailable. The caller owns ``session``; it is
-    committed before adapter I/O and fenced again before finalization.
-    """
-    if not isinstance(adapter, TestCaptureAdapter) or get_settings().app_environment != "test":
+
+def deliver_emergency_restoration(session: Session, adapter: EmailDeliveryAdapter) -> bool:
+    """Deliver only governed restoration work on a restricted database login."""
+    from backend.app.production_database import validate_runtime_database_role
+
+    # Production transport remains disabled pending restricted-host acceptance.
+    if get_settings().app_environment != "test":
+        raise DeliveryUnavailable("Restricted restoration delivery is unavailable")
+
+    try:
+        validate_runtime_database_role(session)
+        authorized = session.execute(
+            text("""
+                SELECT has_column_privilege(current_user,
+                    'public.platform_security_governance', 'singleton_id', 'UPDATE')
+            """)
+        ).scalar_one()
+    except RuntimeError:
+        raise DeliveryUnavailable("Restricted restoration delivery is unavailable") from None
+    finally:
+        session.rollback()
+    if authorized is not True:
+        raise DeliveryUnavailable("Restricted restoration delivery is unavailable")
+    return _deliver_one(session, adapter, emergency=True)
+
+
+def _deliver_one(session: Session, adapter: EmailDeliveryAdapter, *, emergency: bool) -> bool:
+    """Send a leased message after committing, then fence finalization."""
+    from backend.app.smtp_delivery import SMTPDeliveryAdapter, configured_delivery
+
+    environment = get_settings().app_environment
+    if not (
+        (environment == "test" and isinstance(adapter, TestCaptureAdapter))
+        or (
+            environment == "production"
+            and isinstance(adapter, SMTPDeliveryAdapter)
+            and adapter == configured_delivery(session)
+        )
+    ):
         raise DeliveryUnavailable("Account email delivery is unavailable")
 
-    candidate = session.exec(
+    due = (
         select(SecurityEmailOutbox.id, SecurityEmailOutbox.token_id)
         .where(
             (
@@ -220,7 +256,17 @@ def deliver_one(session: Session, adapter: EmailDeliveryAdapter) -> bool:
             ),
         )
         .order_by(SecurityEmailOutbox.available_at, SecurityEmailOutbox.id)
-    ).first()
+    )
+
+    if emergency or environment == "production":
+        due = due.join(
+            AccountRecoveryToken, AccountRecoveryToken.id == SecurityEmailOutbox.token_id
+        )
+        restoration = AccountRecoveryToken.purpose == (
+            AccountRecoveryTokenPurpose.ACCOUNT_EMERGENCY_RESTORATION
+        )
+        due = due.where(restoration if emergency else ~restoration)
+    candidate = session.exec(due).first()
     session.rollback()
     if candidate is None:
         return False

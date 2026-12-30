@@ -8,6 +8,7 @@ from backend.app import collaboration_models as _collaboration_models  # noqa: F
 from backend.app import github_development_models as _github_development_models  # noqa: F401
 from backend.app import github_models as _github_models  # noqa: F401
 from backend.app import github_webhook_models as _github_webhook_models  # noqa: F401
+from backend.app import invitation_delivery_models as _invitation_delivery_models  # noqa: F401
 from backend.app import notification_models as _notification_models  # noqa: F401
 from backend.app.config import get_settings
 from backend.app.migration_database import migration_database_url

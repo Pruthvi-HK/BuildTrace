@@ -138,7 +138,7 @@ def settle(engine, claimed, *, verified: bool, error: ProviderFailure | None = N
             revision = session.exec(
                 text("SELECT version_num FROM alembic_version")
             ).scalar_one_or_none()
-            if revision == "0030_github_development":
+            if revision in {"0030_github_development", "0031_invitation_outbox"}:
                 save_contributors(
                     session,
                     [

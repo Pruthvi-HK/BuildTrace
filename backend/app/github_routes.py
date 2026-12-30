@@ -58,6 +58,7 @@ def github_capability(
         "0028_github_authorization",
         "0029_github_webhooks",
         "0030_github_development",
+        "0031_invitation_outbox",
     }
     rows = (
         session.exec(query.order_by(GitHubRepositoryConnection.id).limit(limit + 1)).all()
@@ -72,6 +73,7 @@ def github_capability(
             "0028_github_authorization",
             "0029_github_webhooks",
             "0030_github_development",
+            "0031_invitation_outbox",
         }:
             with httpx.Client(trust_env=False) as client:
                 try:

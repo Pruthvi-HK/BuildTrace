@@ -1157,12 +1157,10 @@ def create_invitation(
     email: str,
     source: str,
     adapter: object | None,
+    *,
+    durable: bool = False,
 ) -> OrganizationInvitation:
-    """Issue member invitation through an explicitly injected test delivery boundary.
-
-    Production delivery deliberately fails closed until the trusted encrypted
-    invitation delivery worker is configured; the raw token is never returned.
-    """
+    """Issue a bound invitation and enqueue delivery in its transaction."""
     from backend.app.account_security import (
         canonical_email,
         email_identity_digest,
@@ -1174,7 +1172,15 @@ def create_invitation(
 
     normalized = canonical_email(email)
     if not isinstance(adapter, TestCaptureAdapter):
-        raise ServiceError("Organization invitation delivery is unavailable")
+        from backend.app.config import get_settings
+        from backend.app.smtp_delivery import configured_delivery
+
+        settings = get_settings()
+        if not (durable and settings.app_environment == "test") and (
+            configured_delivery(session, settings) is None
+        ):
+            raise ServiceError("Organization invitation delivery is unavailable")
+        durable = True
     org = _lock_org(session, org_id, update=True)
     if org.state != OrganizationState.ACTIVE:
         raise ConflictError("Organization is not active")
@@ -1257,6 +1263,13 @@ def create_invitation(
     session.add(row)
     session.flush()
     _audit(session, org, actor.id, actor_episode, OrganizationAuditType.INVITATION_CREATED)
+    if durable:
+        from backend.app.invitation_delivery import enqueue_invitation
+
+        enqueue_invitation(session, row, normalized, raw)
+        _commit(session)
+        session.refresh(row)
+        return row
     try:
         adapter.send(normalized, "organization_invitation", raw)
     except Exception:

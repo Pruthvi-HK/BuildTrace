@@ -223,7 +223,11 @@ def webhook_observations(
 ):
     verified_repository(session, project_id, connection_id, user.user_id)
     revision = session.exec(text("SELECT version_num FROM alembic_version")).scalar_one_or_none()
-    if revision not in {"0029_github_webhooks", "0030_github_development"}:
+    if revision not in {
+        "0029_github_webhooks",
+        "0030_github_development",
+        "0031_invitation_outbox",
+    }:
         raise NotFoundError("GitHub webhook observations unavailable")
     query = (
         select(GitHubDelivery, GitHubDeliveryTarget.finished_at)

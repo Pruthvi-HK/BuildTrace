@@ -609,6 +609,7 @@ def _add_task_activity(
             "0028_github_authorization",
             "0029_github_webhooks",
             "0030_github_development",
+            "0031_invitation_outbox",
         }
     ):
         from backend.app.notifications import project_assignment_event
@@ -723,9 +724,9 @@ def register_user(session: Session, email: str, password_hash: str) -> User:
         session.rollback()
         raise DuplicateEmailError
     if capability in {"account_security_v2", "account_security_v3", "account_security_v4"}:
-        # No production delivery adapter is approved/configured in this subphase.
-        # Fail before creating an account rather than creating an unclaimable account.
-        if get_settings().app_environment != "test":
+        from backend.app.smtp_delivery import issuance_available
+
+        if not issuance_available(session, settings):
             raise AccountSecurityUnavailableError
         user = User(
             email=normalized_email,
@@ -1231,6 +1232,7 @@ def _record_milestone_transition(
         "0028_github_authorization",
         "0029_github_webhooks",
         "0030_github_development",
+        "0031_invitation_outbox",
     }:
         return
     from backend.app.notification_models import MilestoneStatusTransition

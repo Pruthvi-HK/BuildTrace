@@ -118,12 +118,32 @@ def protocol_activation_role_engines(test_engine):
     executor_password = secrets.token_urlsafe(32)
     attestor_password = secrets.token_urlsafe(32)
     app_password = secrets.token_urlsafe(32)
+    worker_roles = {
+        profile: (f"bt_{profile}_{suffix[:20]}", secrets.token_urlsafe(32))
+        for profile in (
+            "invitation_delivery",
+            "account_delivery",
+            "emergency_delivery",
+            "emergency_redemption",
+            "account_cleanup",
+            "organization_cleanup",
+            "notification",
+            "reminders",
+            "github_processing",
+            "evidence_recovery",
+        )
+    }
     with test_engine.begin() as connection:
+        outbox_rls_before = connection.exec_driver_sql("""
+            SELECT relrowsecurity FROM pg_class
+            WHERE oid = 'public.security_email_outbox'::regclass
+        """).scalar_one()
         quote = connection.dialect.identifier_preparer.quote
         for role, password, membership in (
             (executor_role, executor_password, "buildtrace_protocol_activation_executor"),
             (attestor_role, attestor_password, "buildtrace_protocol_readiness_attestor"),
             (app_role, app_password, None),
+            *((role, password, None) for role, password in worker_roles.values()),
         ):
             connection.exec_driver_sql(
                 f"CREATE ROLE {quote(role)} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE "
@@ -151,6 +171,10 @@ def protocol_activation_role_engines(test_engine):
             connect_args={"connect_timeout": 5},
         ),
     }
+    for profile, (role, password) in worker_roles.items():
+        engines[profile] = create_engine(
+            base_url.set(username=role, password=password), connect_args={"connect_timeout": 5}
+        )
     try:
         yield engines
     finally:
@@ -163,9 +187,24 @@ def protocol_activation_role_engines(test_engine):
                 (attestor_role, "buildtrace_protocol_readiness_attestor"),
             ):
                 connection.exec_driver_sql(f"REVOKE {quote(membership)} FROM {quote(role)}")
-            for role in (executor_role, attestor_role, app_role):
+            for role in (
+                executor_role,
+                attestor_role,
+                app_role,
+                *(role for role, _ in worker_roles.values()),
+            ):
+                oid = connection.execute(
+                    text("SELECT oid FROM pg_roles WHERE rolname = :role"), {"role": role}
+                ).scalar_one()
+                connection.exec_driver_sql(
+                    f"DROP POLICY IF EXISTS buildtrace_outbox_{oid} ON public.security_email_outbox"
+                )
                 connection.exec_driver_sql(f"DROP OWNED BY {quote(role)}")
                 connection.exec_driver_sql(f"DROP ROLE {quote(role)}")
+            if not outbox_rls_before:
+                connection.exec_driver_sql(
+                    "ALTER TABLE public.security_email_outbox DISABLE ROW LEVEL SECURITY"
+                )
 
 
 @pytest.fixture

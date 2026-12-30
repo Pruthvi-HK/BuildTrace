@@ -2400,7 +2400,7 @@ def redeem_emergency_restoration(
     if token is None:
         raise EmergencySecurityError("restoration_token_invalid")
     delivery = session.exec(
-        select(SecurityEmailOutbox)
+        select(SecurityEmailOutbox.id)
         .where(SecurityEmailOutbox.token_id == token.id)
         .order_by(SecurityEmailOutbox.id)
         .with_for_update()

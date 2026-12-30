@@ -7,6 +7,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 from sqlmodel import Session, select
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from backend.app.authorization import AccountAuthorizationFailure
 from backend.app.collaboration_routes import router as collaboration_router
@@ -17,8 +18,11 @@ from backend.app.evidence_db import is_evidence_database_timeout
 from backend.app.github_development_routes import router as github_router
 from backend.app.github_identity_routes import router as github_identity_router
 from backend.app.github_webhook_routes import router as github_webhook_router
+from backend.app.local_scanner import LocalClamdScanner
 from backend.app.models import SecurityProtocolState
 from backend.app.notification_routes import router as notification_router
+from backend.app.production_database import validate_runtime_database_role
+from backend.app.production_http import ProductionHTTPPolicy
 from backend.app.report_routes import router as report_router
 from backend.app.routes import router
 from backend.app.services import ServiceError
@@ -41,6 +45,7 @@ SUPPORTED_DATABASE_REVISIONS = frozenset(
         "0028_github_authorization",
         "0029_github_webhooks",
         "0030_github_development",
+        "0031_invitation_outbox",
     }
 )
 REQUIRED_PHASE6_DATABASE_REVISION = "0019_project_tenant_integrity"
@@ -109,6 +114,7 @@ def validate_security_compatibility() -> str:
             "0028_github_authorization",
             "0029_github_webhooks",
             "0030_github_development",
+            "0031_invitation_outbox",
         }:
             raise RuntimeError("Database security protocol is unavailable or unsupported")
         if schema_capability in {
@@ -135,7 +141,15 @@ def validate_security_compatibility() -> str:
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    settings = get_settings()
     _app.state.security_protocol_state = validate_security_compatibility()
+    if settings.app_environment == "production":
+        with Session(engine) as session:
+            validate_runtime_database_role(session)
+        assert settings.evidence_scanner_socket is not None
+        scanner = LocalClamdScanner(settings.evidence_scanner_socket, timeout=3)
+        scanner.check_ready()
+        _app.state.evidence_scanner = scanner
     yield
 
 
@@ -147,6 +161,14 @@ app.add_middleware(
     allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type"],
 )
+if get_settings().app_environment == "production":
+    # Uvicorn must trust forwarded headers only from the configured ingress peers.
+    app.add_middleware(
+        TrustedHostMiddleware,
+        allowed_hosts=[get_settings().frontend_origin.removeprefix("https://")],
+        www_redirect=False,
+    )
+    app.add_middleware(ProductionHTTPPolicy)
 app.include_router(router)
 app.include_router(collaboration_router)
 app.include_router(dashboard_router)
@@ -181,10 +203,13 @@ _SECRET_BEARING_AUTH_PATHS = {
 async def request_validation_error_handler(
     request: Request, error: RequestValidationError
 ) -> JSONResponse:
-    if request.url.path not in _SECRET_BEARING_AUTH_PATHS and not request.url.path.endswith(
-        (
-            "/integrations/github/authorization/callback",
-            "/integrations/github/identity/authorization/callback",
+    if get_settings().app_environment != "production" and (
+        request.url.path not in _SECRET_BEARING_AUTH_PATHS
+        and not request.url.path.endswith(
+            (
+                "/integrations/github/authorization/callback",
+                "/integrations/github/identity/authorization/callback",
+            )
         )
     ):
         # Preserve FastAPI's useful validation contract for unrelated APIs.

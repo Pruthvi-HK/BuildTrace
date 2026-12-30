@@ -236,7 +236,9 @@ def issue_account_token(
     }:
         raise AccountSecurityUnavailable("Account token purpose is unavailable")
     require_v2(session)
-    if get_settings().app_environment != "test":
+    from backend.app.smtp_delivery import issuance_available
+
+    if not issuance_available(session, get_settings()):
         raise DeliveryUnavailable("Account email delivery is unavailable")
     identity = get_or_create_email_identity(session, email)
     if not admit_recipient_issuance(session, canonical_email(email)):
@@ -517,7 +519,9 @@ def request_email_change(
     if snapshot is None or not verify_password(current_password, snapshot[0]):
         raise AccountSecurityRejected
     apply_settings = get_settings()
-    if apply_settings.app_environment != "test":
+    from backend.app.smtp_delivery import issuance_available
+
+    if not issuance_available(session, apply_settings):
         raise AccountSecurityUnavailable("Account email delivery is unavailable")
     try:
         _set_security_deadlines(session)

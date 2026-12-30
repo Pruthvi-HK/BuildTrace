@@ -1,7 +1,9 @@
 from functools import lru_cache
 from math import isfinite
 from pathlib import Path
+from re import fullmatch
 from typing import Literal
+from urllib.parse import urlsplit
 
 from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -44,6 +46,10 @@ def validate_crypto_key_separation(settings: "Settings") -> None:
 
 
 class Settings(BaseSettings):
+    smtp_host: str | None = None
+    smtp_username: SecretStr | None = Field(default=None, repr=False)
+    smtp_password: SecretStr | None = Field(default=None, repr=False)
+    smtp_sender: str | None = None
     github_integration_enabled: bool = False
     github_webhook_enabled: bool = False
     github_webhook_secret: SecretStr | None = Field(default=None, repr=False)
@@ -53,7 +59,9 @@ class Settings(BaseSettings):
     github_app_private_key: SecretStr | None = Field(default=None, repr=False)
     github_app_callback_url: str | None = None
 
-    database_url: str = "postgresql+psycopg://buildtrace@localhost:5433/buildtrace"
+    database_url: str = Field(
+        default="postgresql+psycopg://buildtrace@localhost:5433/buildtrace", repr=False
+    )
     jwt_secret: str = Field(repr=False)
     access_token_minutes: int = 30
     frontend_origin: str = "http://localhost:5173"
@@ -68,6 +76,7 @@ class Settings(BaseSettings):
     evidence_db_statement_timeout_ms: int = 15_000
     evidence_scanner_mode: Literal["disabled", "development_unscanned", "configured"] = "disabled"
     evidence_scanner_timeout_seconds: float = 30.0
+    evidence_scanner_socket: Path | None = None
     account_identity_hmac_key: str | None = Field(default=None, repr=False)
     account_identity_hmac_key_version: int = 1
     account_outbox_aead_key: str | None = Field(default=None, repr=False)
@@ -87,6 +96,66 @@ class Settings(BaseSettings):
             }
         ):
             raise ValueError("Production JWT_SECRET must be at least 32 characters and unique")
+        return self
+
+    @model_validator(mode="after")
+    def validate_production_boundary(self) -> "Settings":
+        if self.app_environment != "production":
+            return self
+        from sqlalchemy.engine import make_url
+
+        try:
+            database = make_url(self.database_url)
+        except Exception:
+            raise ValueError("DATABASE_URL is invalid") from None
+        if (
+            database.drivername != "postgresql+psycopg"
+            or not database.host
+            or database.host in {"localhost", "127.0.0.1", "::1"}
+            or not database.username
+            or not database.password
+            or database.query.get("sslmode") != "verify-full"
+        ):
+            raise ValueError("DATABASE_URL requires a remote PostgreSQL identity and verified TLS")
+        try:
+            origin = urlsplit(self.frontend_origin)
+            host = origin.hostname or ""
+            labels = host.split(".")
+            valid_origin = (
+                self.frontend_origin == f"https://{host}"
+                and len(host) <= 253
+                and len(labels) > 1
+                and not labels[-1].isdigit()
+                and all(fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", x) for x in labels)
+            )
+        except ValueError:
+            valid_origin = False
+        if not valid_origin:
+            raise ValueError("FRONTEND_ORIGIN must be a canonical HTTPS DNS origin")
+        if not 1 <= self.access_token_minutes <= 30:
+            raise ValueError("ACCESS_TOKEN_MINUTES must be between 1 and 30 in production")
+        if "evidence_storage_root" not in self.model_fields_set or not (
+            self.evidence_storage_root.is_absolute()
+        ):
+            raise ValueError("EVIDENCE_STORAGE_ROOT must be an explicitly configured absolute path")
+        if (
+            self.evidence_scanner_mode != "configured"
+            or self.evidence_scanner_socket is None
+            or not self.evidence_scanner_socket.is_absolute()
+        ):
+            raise ValueError(
+                "Evidence scanning requires a configured absolute local scanner socket"
+            )
+        if not all(
+            (
+                self.account_identity_hmac_key,
+                self.account_rate_limit_hmac_key,
+                self.account_outbox_aead_key,
+            )
+        ):
+            raise ValueError("Production account identity, rate-limit and outbox keys are required")
+        if self.github_webhook_enabled and not self.github_integration_enabled:
+            raise ValueError("GITHUB_WEBHOOK_ENABLED requires GITHUB_INTEGRATION_ENABLED")
         return self
 
     @model_validator(mode="after")

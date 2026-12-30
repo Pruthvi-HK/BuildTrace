@@ -2,6 +2,9 @@
 
 import csv
 import io
+import subprocess
+import sys
+import textwrap
 from datetime import UTC, date, datetime
 
 import pytest
@@ -44,6 +47,39 @@ def test_report_files_have_typed_data_and_readable_pagination():
     assert all("Page " in (page.extract_text() or "") for page in pdf.pages)
     assert 'Café <survey>, "datum 0"' in pdf.pages[0].extract_text()
     assert "Task" in pdf.pages[-1].extract_text()
+
+
+def test_pdf_report_renders_without_imagemath_import():
+    # In a fresh interpreter, disable ImageMath before ReportLab is imported.
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            textwrap.dedent("""
+                import sys
+                from datetime import UTC, datetime
+                from io import BytesIO
+
+                sys.modules["PIL.ImageMath"] = None
+                sys.modules["PIL._imagingmath"] = None
+                from pypdf import PdfReader
+                from backend.app.report_catalogue import Snapshot
+                from backend.app.report_exports import render_report
+
+                snapshot = Snapshot(
+                    "Tasks", "Harbor", "corporate", datetime.now(UTC),
+                    {}, ("Task",), (("<img src='local-image.tiff' />",),), False,
+                )
+                document = PdfReader(BytesIO(render_report(snapshot, "pdf")))
+                assert "<img src='local-image.tiff' />" in document.pages[0].extract_text()
+            """),
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+    assert result.returncode == 0, result.stderr
 
 
 def test_project_report_preview_export_and_isolation(session, monkeypatch):

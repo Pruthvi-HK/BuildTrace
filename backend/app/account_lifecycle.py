@@ -172,12 +172,13 @@ def unresolved_responsibility(session: Session, user_id: UUID) -> bool:
     return assigned is not None
 
 
-def _ensure_test_reactivation_delivery(session: Session) -> None:
-    """Allow only the existing test adapter path; production stays unavailable."""
+def _ensure_reactivation_delivery(session: Session) -> None:
+    """Require a usable issuance boundary and independent registered keys."""
     from backend.app.account_security import _configured_hmac_key
     from backend.app.email_delivery import DeliveryUnavailable, _aead_key, _register_key
+    from backend.app.smtp_delivery import issuance_available
 
-    if get_settings().app_environment != "test":
+    if not issuance_available(session, get_settings()):
         raise AccountSecurityUnavailable("Account security is temporarily unavailable")
     try:
         identity_version, identity_key = _configured_hmac_key(
@@ -186,9 +187,6 @@ def _ensure_test_reactivation_delivery(session: Session) -> None:
         aead_version, aead_key = _aead_key()
         _register_key(session, "email_identity_hmac", identity_version, identity_key)
         _register_key(session, "outbox_aead", aead_version, aead_key)
-        adapter_type = __import__("backend.app.email_delivery", fromlist=["TestCaptureAdapter"])
-        if adapter_type.TestCaptureAdapter.__module__ != "backend.app.email_delivery":
-            raise DeliveryUnavailable
     except (AccountSecurityUnavailable, DeliveryUnavailable, ValueError):
         raise AccountSecurityUnavailable("Account security is temporarily unavailable") from None
 
@@ -339,7 +337,7 @@ def deactivate_account(
     try:
         user = _locked_account(session, principal)
         _require_no_lifecycle_conflict(session, user, require_verified=True)
-        _ensure_test_reactivation_delivery(session)
+        _ensure_reactivation_delivery(session)
         if user.auth_version != auth_snapshot or user.password_hash != password_snapshot:
             raise AccountSecurityRejected
         if user.auth_version >= 2**63 - 1 or user.membership_epoch >= 2**63 - 1:
@@ -464,7 +462,7 @@ def request_reactivation(session: Session, email: str) -> bool:
         session.rollback()
         return False
     try:
-        _ensure_test_reactivation_delivery(session)
+        _ensure_reactivation_delivery(session)
         issue_account_token(
             session,
             user=user,

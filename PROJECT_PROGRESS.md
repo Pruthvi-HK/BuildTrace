@@ -1087,3 +1087,13 @@ Reviewed deployment, trust, recovery, privilege separation and the retained perf
 ## Stage 9 Phase 9.2 authorization-preserving optimization
 
 The 100-candidate personal dashboard dropped from 625 to 24 SELECTs in the guarded fixture. GitHub link creation, linked activity and register measured 75, 71 and 39 SQL statements. Deployment performance targets and Phase 9.3 advisory disposition remain open. [Optimization evidence](docs/architecture/STAGE_9_OPTIMIZATION.md)
+
+## Stage 9 Phase 9.3 security preparation in progress
+
+The working changes add production settings, ingress, database role, scanner and SMTP controls. The scoped dependency updates clear four cryptography advisories and the minimatch advisory. Pillow, production governance, full grant provisioning and delivery readiness remain open. The guarded protocol remains prepared. [Implementation and evidence](docs/architecture/STAGE_9_SECURITY.md)
+
+Phase 9.3 continuation verified request size, Host and scanner readiness behavior. The maintainer's Pillow fix version was not available on PyPI at review time, and the PDF regression verified literal text rendering without ImageMath. Database grant, invitation and account issuance implementation remains open.
+
+Phase 9.3 resumed with 0031_invitation_outbox on the guarded database. Durable invitation delivery, the shared prepared-mode issuance gate and restricted API and mail-worker grants are under focused verification.
+
+The follow-up adds named grants for lifecycle cleanup, notifications, reminders, GitHub processing, evidence recovery and emergency delivery. Representative worker processing and synthetic emergency delivery passed on guarded PostgreSQL. The isolation follow-up verified purpose-scoped outbox policies, a dedicated redemption executor, retry exhaustion, and rollback on mandatory audit failure. Production emergency delivery and redemption remain fail-closed pending trusted infrastructure.

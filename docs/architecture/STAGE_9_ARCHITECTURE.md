@@ -80,3 +80,11 @@ Use encrypted daily database base backups with continuous WAL and an initial 30-
 Build once from pinned dependency locks and reviewed base digests. Produce an SBOM, provenance, verified image digest and Vite asset manifest. Use non-root containers, read-only root and writable private mounts only where required. Tie release to commit and image digest. Enforce trusted ingress and exact origins, route-specific limits, production configuration validation and separate liveness and dependency-aware readiness. Back up, quiesce incompatible consumers, migrate through one controlled executor and verify head plus schema drift. Rehearse binary rollback against compatible schema. If downgrade guards reject loss of history, use a reviewed forward correction or owner-authorized restored isolated replacement with an explicit data-loss assessment. Promote only after staging restore, auth, evidence, tenant, worker and callback smoke gates.
 
 Phase 9.2 measured and reduced authorization query amplification while preserving lock ordering and consent boundaries. [Optimization evidence](STAGE_9_OPTIMIZATION.md)
+
+Phase 9.3 adds production boundary checks and local transport adapters in the working tree. Provisioning and release gates remain open. [Security preparation](STAGE_9_SECURITY.md)
+
+The ordinary request body boundary now complements the existing evidence and webhook streaming limits. Review ingress parity and browser callbacks during isolated staging. [Continuation checkpoint](STAGE_9_SECURITY.md#continuation-checkpoint)
+
+Phase 9.3 shares the encrypted account outbox key and nonce allocator with a separately typed invitation envelope. [Delivery and grant profiles](STAGE_9_SECURITY.md#durable-delivery-and-grant-profiles)
+
+Worker-family profiles use fresh logins and explicit PostgreSQL grants. Purpose-scoped outbox policies isolate encrypted restoration payloads. The dedicated restoration worker and redemption executor reuse case authorization and lease fencing. Production restoration requires a restricted host and trusted transport. [Worker-family status](STAGE_9_SECURITY.md#remaining-worker-families-and-emergency-delivery)

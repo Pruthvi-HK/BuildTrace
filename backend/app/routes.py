@@ -98,6 +98,7 @@ from backend.app.rate_limits import (
     reserve_redemption_attempt,
     settle_redemption_attempt,
 )
+from backend.app.restoration_redemption import RestorationRedemption, get_restoration_redemption
 from backend.app.schemas import (
     DepartmentCreate,
     DepartmentRead,
@@ -718,9 +719,14 @@ def email_claim(
 
 @router.post("/auth/emergency-restoration-redemptions", status_code=status.HTTP_204_NO_CONTENT)
 def emergency_restoration_redemption(
-    payload: TokenPasswordRedemption, session: SessionDep, request: Request
+    payload: TokenPasswordRedemption,
+    session: SessionDep,
+    request: Request,
+    executor: Annotated[RestorationRedemption | None, Depends(get_restoration_redemption)],
 ) -> Response:
     """Redeem a held-account restoration challenge with a fresh user password."""
+    if executor is None and get_settings().app_environment != "test":
+        raise HTTPException(status_code=503, detail={"code": "account_security_unavailable"})
     try:
         if not admit_source_request(session, _account_security_source(request)):
             raise HTTPException(status_code=429, detail={"code": "request_rate_limited"})
@@ -731,9 +737,12 @@ def emergency_restoration_redemption(
         # account locks acquired by the restoration service.
         password_hash_snapshot = hash_password(payload.new_password)
         try:
-            redeem_emergency_restoration(
-                session, raw_token=payload.token, new_password_hash=password_hash_snapshot
-            )
+            if executor is None:
+                redeem_emergency_restoration(
+                    session, raw_token=payload.token, new_password_hash=password_hash_snapshot
+                )
+            else:
+                executor.redeem(raw_token=payload.token, new_password_hash=password_hash_snapshot)
         except EmergencySecurityError:
             session.rollback()
             settle_redemption_attempt(session, reservation, failed=True)

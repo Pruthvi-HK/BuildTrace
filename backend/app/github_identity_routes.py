@@ -32,12 +32,12 @@ from backend.app.github_development_models import (
 from backend.app.services import ConflictError, NotFoundError
 
 router = APIRouter(prefix="/api/v1/account/integrations/github")
-DEVELOPMENT_REVISION = "0030_github_development"
+DEVELOPMENT_REVISIONS = {"0030_github_development", "0031_invitation_outbox"}
 
 
 def require_schema(session: Session):
     revision = session.exec(text("SELECT version_num FROM alembic_version")).scalar_one_or_none()
-    if revision != DEVELOPMENT_REVISION:
+    if revision not in DEVELOPMENT_REVISIONS:
         raise HTTPException(503, "GitHub development storage is unavailable")
 
 

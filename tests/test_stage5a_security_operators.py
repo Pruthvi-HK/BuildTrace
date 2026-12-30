@@ -680,7 +680,8 @@ def test_emergency_hold_does_not_require_target_identity_proof(session, monkeypa
         session, organization_id, leader.id, owner_principal, "role", OrganizationRole.ADMIN
     )
     linked_project, _ = create_project_with_leader(
-        session, admin_principal,
+        session,
+        admin_principal,
         ProjectCreate(name="Before owner hold", organization_id=organization_id),
     )
     assert linked_project.organization_id == organization_id
@@ -768,7 +769,8 @@ def test_emergency_hold_does_not_require_target_identity_proof(session, monkeypa
     audit_before = set(session.exec(audit_ids).all())
     with pytest.raises(NotFoundError, match="Organization not found"):
         create_project_with_leader(
-            session, admin_principal,
+            session,
+            admin_principal,
             ProjectCreate(name="During owner hold", organization_id=organization_id),
         )
     session.rollback()
@@ -1912,9 +1914,10 @@ def test_custodian_change_case_uses_database_time_when_application_clock_is_ahea
                 now=future_now,
             )
             session.commit()
-            assert skewed_case.created_at > session.execute(
-                text("SELECT clock_timestamp()")
-            ).scalar_one()
+            assert (
+                skewed_case.created_at
+                > session.execute(text("SELECT clock_timestamp()")).scalar_one()
+            )
             with pytest.raises(
                 DBAPIError, match="security case is terminal or transition is invalid"
             ):
@@ -1941,8 +1944,7 @@ def test_custodian_change_case_uses_database_time_when_application_clock_is_ahea
             session.commit()
             observed = session.execute(
                 text(
-                    "SELECT created_at, clock_timestamp() FROM platform_security_cases "
-                    "WHERE id=:id"
+                    "SELECT created_at, clock_timestamp() FROM platform_security_cases WHERE id=:id"
                 ),
                 {"id": case.id},
             ).one()
@@ -5270,6 +5272,8 @@ class _TestEmergencyRestorationVerifier:
     "base_state",
     [
         "active_verified",
+        "restricted_delivery",
+        "restricted_exhaustion",
         "active_legacy_unverified",
         "deactivated_verified",
         "deactivated_legacy_unverified",
@@ -5290,7 +5294,7 @@ class _TestEmergencyRestorationVerifier:
     ],
 )
 def test_emergency_restoration_uses_bound_challenge_and_preserves_new_delivery(
-    session, monkeypatch, test_engine, base_state
+    session, monkeypatch, test_engine, base_state, request
 ):
     authority_ids = (uuid4(), uuid4())
     ordinary_operator_ids = (uuid4(), uuid4())
@@ -5784,7 +5788,96 @@ def test_emergency_restoration_uses_bound_challenge_and_preserves_new_delivery(
     assert session.get(SecurityEmailOutbox, outbox.id).ciphertext is not None
 
     adapter = TestCaptureAdapter()
-    assert deliver_one(session, adapter)
+    if base_state in {"restricted_delivery", "restricted_exhaustion"}:
+        from test_stage93_production_grants import _provision
+
+        from backend.app.email_delivery import (
+            MAX_DELIVERY_ATTEMPTS,
+            DeliveryUnavailable,
+            _finalize_delivery,
+            deliver_emergency_restoration,
+        )
+
+        engines = request.getfixturevalue("protocol_activation_role_engines")
+        outbox_id, token_id = outbox.id, token.id
+        session.rollback()
+        for profile in ("account_delivery", "emergency_delivery", "emergency_redemption"):
+            _provision(test_engine, engines[profile], profile)
+        _provision(test_engine, engines["ordinary"], "api")
+        with DbSession(engines["account_delivery"]) as ordinary:
+            assert (
+                ordinary.execute(
+                    text("SELECT ciphertext FROM security_email_outbox WHERE id = :id"),
+                    {"id": outbox_id},
+                ).first()
+                is None
+            )
+            assert (
+                ordinary.execute(
+                    text("SELECT id FROM security_email_outbox WHERE id = :id FOR UPDATE"),
+                    {"id": outbox_id},
+                ).first()
+                is None
+            )
+            assert (
+                ordinary.execute(
+                    text("UPDATE security_email_outbox SET ciphertext = NULL WHERE id = :id"),
+                    {"id": outbox_id},
+                ).rowcount
+                == 0
+            )
+            with pytest.raises(DeliveryUnavailable, match="Restricted restoration"):
+                deliver_emergency_restoration(ordinary, adapter)
+        assert adapter.messages == []
+        stale_fence = uuid4()
+        pending = session.get(SecurityEmailOutbox, outbox_id)
+        now = datetime.now(UTC)
+        pending.state = "leased"
+        pending.lease_token = stale_fence
+        pending.lease_expires_at = now - timedelta(seconds=1)
+        pending.last_attempt_at = now - timedelta(seconds=30)
+        pending.attempt_count = (
+            MAX_DELIVERY_ATTEMPTS - 1 if base_state == "restricted_exhaustion" else 1
+        )
+        session.commit()
+
+        class UnavailableTransport(TestCaptureAdapter):
+            def send(self, recipient, purpose, token):
+                raise DeliveryUnavailable("Synthetic transport unavailable")
+
+        with DbSession(engines["emergency_delivery"]) as worker:
+            _finalize_delivery(worker, outbox_id, token_id, stale_fence, succeeded=True)
+            assert worker.get(SecurityEmailOutbox, outbox_id).ciphertext is not None
+            worker.rollback()
+            transport = UnavailableTransport() if base_state == "restricted_exhaustion" else adapter
+            assert deliver_emergency_restoration(worker, transport)
+            if base_state == "restricted_exhaustion":
+                final = worker.get(SecurityEmailOutbox, outbox_id)
+                assert final.state == "terminal"
+                assert final.attempt_count == MAX_DELIVERY_ATTEMPTS == 8
+                assert final.ciphertext is None and final.lease_token is None
+                assert worker.get(AccountRecoveryToken, token_id).revoked_at is not None
+                return
+            with pytest.raises(DBAPIError) as denied, worker.begin_nested():
+                worker.execute(text("UPDATE security_protocol_state SET state = state"))
+            assert denied.value.orig.sqlstate == "42501"
+            with pytest.raises(DBAPIError) as denied, worker.begin_nested():
+                worker.execute(text("SET ROLE buildtrace_protocol_activation_executor"))
+            assert denied.value.orig.sqlstate == "42501"
+        with DbSession(engines["ordinary"]) as runtime:
+            with pytest.raises(DBAPIError) as denied, runtime.begin_nested():
+                runtime.execute(text("SELECT singleton_id FROM platform_security_governance"))
+            assert denied.value.orig.sqlstate == "42501"
+        with DbSession(engines["emergency_redemption"]) as redemption:
+            with pytest.raises(DBAPIError) as denied, redemption.begin_nested():
+                redemption.execute(
+                    text("SELECT ciphertext FROM security_email_outbox WHERE id = :id"),
+                    {"id": outbox_id},
+                )
+            assert denied.value.orig.sqlstate == "42501"
+        session.expire_all()
+    else:
+        assert deliver_one(session, adapter)
     assert len(adapter.messages) == 1
     delivered = adapter.messages[0]
     assert delivered.purpose == AccountRecoveryTokenPurpose.ACCOUNT_EMERGENCY_RESTORATION.value
@@ -5836,6 +5929,10 @@ def test_emergency_restoration_uses_bound_challenge_and_preserves_new_delivery(
 
     from backend.app.dependencies import get_session
     from backend.app.main import app
+    from backend.app.restoration_redemption import (
+        RestrictedRestorationRedemption,
+        get_restoration_redemption,
+    )
 
     request_sessions: dict[str, DbSession] = {}
 
@@ -5844,11 +5941,28 @@ def test_emergency_restoration_uses_bound_challenge_and_preserves_new_delivery(
         if session_key is not None:
             yield request_sessions[session_key]
             return
-        with DbSession(test_engine) as request_db:
+        runtime = engines["ordinary"] if base_state == "restricted_delivery" else test_engine
+        with DbSession(runtime) as request_db:
             yield request_db
 
     app.dependency_overrides[get_session] = request_session
+    database_errors = []
+
+    def record_database_error(context):
+        database_errors.append(context.original_exception.diag.message_primary)
+
+    if base_state == "restricted_delivery":
+        executor = RestrictedRestorationRedemption(engines["emergency_redemption"])
+        app.dependency_overrides[get_restoration_redemption] = lambda: executor
+        for profile in ("ordinary", "emergency_redemption"):
+            event.listen(engines[profile], "handle_error", record_database_error)
     try:
+        if base_state == "restricted_delivery":
+            invalid = TestClient(app).post(
+                "/api/v1/auth/emergency-restoration-redemptions",
+                json={"token": "a" * 43, "new_password": "fresh-user-selected-password"},
+            )
+            assert invalid.status_code == 400
         session.execute(
             text(
                 "CREATE FUNCTION fail_restoration_success_audit() RETURNS trigger "
@@ -5871,6 +5985,8 @@ def test_emergency_restoration_uses_bound_challenge_and_preserves_new_delivery(
             json={"token": delivered.token, "new_password": "fresh-user-selected-password"},
         )
         assert failed.status_code == 500
+        if base_state == "restricted_delivery":
+            assert database_errors == ["controlled restoration audit failure"]
         session.expire_all()
         held_after_failure = session.get(User, target_id)
         assert held_after_failure is not None
@@ -5983,6 +6099,10 @@ def test_emergency_restoration_uses_bound_challenge_and_preserves_new_delivery(
             )
     finally:
         app.dependency_overrides.pop(get_session, None)
+        app.dependency_overrides.pop(get_restoration_redemption, None)
+        if base_state == "restricted_delivery":
+            for profile in ("ordinary", "emergency_redemption"):
+                event.remove(engines[profile], "handle_error", record_database_error)
         with test_engine.begin() as cleanup:
             cleanup.execute(
                 text(
@@ -5992,7 +6112,7 @@ def test_emergency_restoration_uses_bound_challenge_and_preserves_new_delivery(
             )
             cleanup.execute(text("DROP FUNCTION IF EXISTS fail_restoration_success_audit()"))
     if response is not None:
-        assert response.status_code == 204
+        assert response.status_code == 204, database_errors
     session.expire_all()
     restored = session.get(User, target_id)
     assert restored is not None
@@ -6003,6 +6123,7 @@ def test_emergency_restoration_uses_bound_challenge_and_preserves_new_delivery(
     assert restored.membership_epoch == original_epoch
     expected_verification = {
         "active_verified": EmailVerificationState.VERIFIED,
+        "restricted_delivery": EmailVerificationState.VERIFIED,
         "active_legacy_unverified": EmailVerificationState.LEGACY_UNVERIFIED,
         "deactivated_verified": EmailVerificationState.VERIFIED,
         "deactivated_legacy_unverified": EmailVerificationState.LEGACY_UNVERIFIED,

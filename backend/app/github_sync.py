@@ -173,11 +173,15 @@ def save_page(
         revision = session.exec(
             text("SELECT version_num FROM alembic_version")
         ).scalar_one_or_none()
-        if revision == "0030_github_development":
+        if revision in {"0030_github_development", "0031_invitation_outbox"}:
             save_contributors(
                 session, [item.profile for item in items if item.profile], now, "historical_api"
             )
-        supports_versions = revision in {"0029_github_webhooks", "0030_github_development"}
+        supports_versions = revision in {
+            "0029_github_webhooks",
+            "0030_github_development",
+            "0031_invitation_outbox",
+        }
         values = ["actor_id", "state", "provider_at", "imported_at", "provenance"]
         if supports_versions:
             values.append("snapshot_at")

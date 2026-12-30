@@ -88,6 +88,7 @@ def require_admin(session: Session, project_id: UUID, actor_id: UUID):
         "0028_github_authorization",
         "0029_github_webhooks",
         "0030_github_development",
+        "0031_invitation_outbox",
     }:
         raise HTTPException(503, "GitHub integration storage is unavailable")
     return membership
