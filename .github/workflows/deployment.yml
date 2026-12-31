@@ -51,10 +51,11 @@ jobs:
         env:
           COMPONENT: ${{ matrix.component }}
         run: |
-          jq -e '(.Results | type == "array") and any(.Results[]; .Class == "os-pkgs")' +            "$RUNNER_TEMP/$COMPONENT.vulnerabilities.json"
+          report="$RUNNER_TEMP/$COMPONENT.vulnerabilities.json"
+          jq -e '(.Results | type == "array") and any(.Results[]; .Class == "os-pkgs")' "$report"
           jq -r '[.Results[]? | .Vulnerabilities[]? | select(.Severity == "HIGH" or .Severity == "CRITICAL")] | length |
             "High or critical findings requiring release disposition: \(.)"' \
-            "$RUNNER_TEMP/$COMPONENT.vulnerabilities.json" >> "$GITHUB_STEP_SUMMARY"
+            "$report" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
