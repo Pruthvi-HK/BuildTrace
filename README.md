@@ -547,3 +547,7 @@ The synthetic Docker lab uses a disposable, resource-limited PostgreSQL instance
 ### Stage 9.6 deployment reference
 
 See the [deployment runbook](docs/architecture/STAGE_9_DEPLOYMENT.md) for image builds, runtime secrets, database provisioning, controlled migrations and recovery. The [staging acceptance record](docs/architecture/STAGE_9_STAGING_ACCEPTANCE.md) distinguishes isolated verification from release prerequisites.
+
+### Stage 9.7A release gates
+
+Use the [final security record](docs/architecture/STAGE_9_FINAL_SECURITY.md), [technical acceptance](docs/architecture/STAGE_9_TECHNICAL_ACCEPTANCE.md), and [production requirements](docs/architecture/STAGE_9_PRODUCTION_REQUIREMENTS.md) to review remediation, acceptance, and owner-dependent release gates.

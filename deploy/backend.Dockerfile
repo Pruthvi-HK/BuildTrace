@@ -1,4 +1,4 @@
-ARG PYTHON_IMAGE=python:3.12-slim-bookworm@sha256:632b142d1919e68b62ff253ce73cec78dc0ea7ae7809f096f50e36311ac3d0b2
+ARG PYTHON_IMAGE=python:3.12-slim-trixie@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76
 ARG UV_IMAGE=ghcr.io/astral-sh/uv:0.9.30@sha256:538e0b39736e7feae937a65983e49d2ab75e1559d35041f9878b7b7e51de91e4
 FROM ${UV_IMAGE} AS uv
 FROM ${PYTHON_IMAGE} AS dependencies
@@ -12,6 +12,8 @@ FROM ${PYTHON_IMAGE}
 ARG RELEASE_SHA
 LABEL org.opencontainers.image.revision=${RELEASE_SHA}
 WORKDIR /app
+# The runtime starts the locked virtual environment and never installs packages.
+RUN python -m pip uninstall --yes pip
 ENV PATH="/app/.venv/bin:$PATH" PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 HOME=/tmp
 COPY --from=dependencies /app/.venv /app/.venv
 COPY backend /app/backend

@@ -10,6 +10,9 @@ RUN npm run build
 FROM ${NGINX_IMAGE}
 ARG RELEASE_SHA
 LABEL org.opencontainers.image.revision=${RELEASE_SHA}
+RUN apk add --no-cache --upgrade \
+    busybox=1.37.0-r35 busybox-binsh=1.37.0-r35 ssl_client=1.37.0-r35 \
+    musl=1.2.6-r5 zlib=1.4-r0
 COPY deploy/nginx/frontend.conf /etc/nginx/nginx.conf
 COPY --from=build /app/dist /srv/buildtrace
 USER 101:101

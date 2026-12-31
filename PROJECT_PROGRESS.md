@@ -1113,3 +1113,7 @@ The synthetic lab exercises application authorization, bounded concurrent worklo
 ## Stage 9 Phase 9.6 deployment infrastructure
 
 Pinned Linux images, a provider-neutral Compose stack and an explicitly invoked migration job define the deployment candidate. Local staging evidence and outstanding production gates are recorded separately. [Deployment](docs/architecture/STAGE_9_DEPLOYMENT.md) · [Staging acceptance](docs/architecture/STAGE_9_STAGING_ACCEPTANCE.md)
+
+## Stage 9 Phase 9.7A technical remediation
+
+The security and technical acceptance records track the candidate runtime updates, scan comparison and unresolved release gates. [Security](docs/architecture/STAGE_9_FINAL_SECURITY.md) ? [Acceptance](docs/architecture/STAGE_9_TECHNICAL_ACCEPTANCE.md) ? [Requirements](docs/architecture/STAGE_9_PRODUCTION_REQUIREMENTS.md)

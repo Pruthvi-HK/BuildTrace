@@ -28,8 +28,8 @@ from tests.stage96_recovery import recover
 ROOT = Path(__file__).resolve().parents[1]
 DOMAIN = "buildtrace.example"
 DB_IMAGE = "postgres:18@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328"
-BACKEND = "buildtrace-stage96-backend:local"
-FRONTEND = "buildtrace-stage96-frontend:local"
+BACKEND = os.getenv("BUILDTRACE_STAGING_BACKEND_IMAGE", "buildtrace-stage96-backend:local")
+FRONTEND = os.getenv("BUILDTRACE_STAGING_FRONTEND_IMAGE", "buildtrace-stage96-frontend:local")
 SYNTHETIC_PASSWORD = "BuildTrace-stage96-only-acceptance-2026!"
 
 
@@ -320,7 +320,9 @@ with Session(engine) as session:
             proof = workflow(get, compose, recovery_only=True)
         else:
             proof = smoke(compose, https_port, http_port, ca)
-            browser_smoke(root, https_port)
+        browser_smoke(root, https_port)
+        if os.environ.get("BUILDTRACE_STAGING_SMOKE_ONLY") == "1":
+            return
         assert (
             call(
                 "docker",
@@ -743,6 +745,12 @@ with create_engine(os.environ['DATABASE_URL'], hide_parameters=True).connect() a
 
 
 def browser_smoke(root, https_port):
+    if os.environ.get("BUILDTRACE_STAGING_PLAYWRIGHT"):
+        subprocess.run(
+            ["node", str(ROOT / "tests/stage97_browser.cjs"), str(https_port)],
+            check=True,
+            timeout=150,
+        )
     chromium = os.environ.get("BUILDTRACE_STAGING_CHROMIUM")
     if not chromium:
         return

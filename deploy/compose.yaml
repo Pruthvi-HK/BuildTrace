@@ -50,7 +50,7 @@ services:
     networks: [edge]
   ingress:
     <<: *edge-service
-    image: nginx:stable-alpine@sha256:83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce
+    image: ${FRONTEND_IMAGE:?Set FRONTEND_IMAGE to the verified image digest}
     user: "101:101"
     entrypoint: [nginx, -g, "daemon off;"]
     volumes:

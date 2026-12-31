@@ -131,3 +131,5 @@ The corrected retry test drives all eight attempts, verifies the terminal state 
 Maximum runner monitoring gap was 0.142 s. Independent postflight showed the expected head, no schema drift or unexpected job/session/prepared-transaction/temporary-role residue and a prepared security protocol. Evidence folders are `BuildTrace-Stage71-263afff5578f4aae80a596ca59d7dbcc` and `BuildTrace-Stage71-b91fa6b7910e408097840fdee70927c3` in Windows TEMP.
 
 The changes remain uncommitted. The ordinary API, invitation worker and ordinary account worker profiles are verified for the exercised operations. The complete positive production privilege inventory remains incomplete for other worker families and the dedicated emergency path. Production operation remains unverified.
+
+The [Phase 9.7A security record](STAGE_9_FINAL_SECURITY.md) contains the same-database vulnerability comparison and the independently verified Pillow disposition. The prepared-mode security boundary remains mandatory.

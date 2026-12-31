@@ -43,3 +43,5 @@ The targeted paired recovery rerun completed in 14.23 seconds through catalogue 
 | Live GitHub | Accepted synthetic integration evidence. | Owner authorizes a test App and repository and verifies callback, signed webhooks, rate limits and revocation. | Blocking if enabled |
 
 The deployment CI workflow builds and scans exact-commit OCI artifacts with SBOM and provenance. An explicit workflow dispatch runs local-only synthetic staging on an ephemeral runner. Publishing or deploying an image and production activation require separate authorization.
+
+Phase 9.7A retains this staging evidence and supplements it with [targeted candidate-image verification](STAGE_9_TECHNICAL_ACCEPTANCE.md). The [external acceptance handoff](STAGE_9_PRODUCTION_REQUIREMENTS.md) tracks owner and operator decisions.
