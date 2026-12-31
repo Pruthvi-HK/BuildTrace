@@ -551,3 +551,5 @@ See the [deployment runbook](docs/architecture/STAGE_9_DEPLOYMENT.md) for image 
 ### Stage 9.7A release gates
 
 Use the [final security record](docs/architecture/STAGE_9_FINAL_SECURITY.md), [technical acceptance](docs/architecture/STAGE_9_TECHNICAL_ACCEPTANCE.md), and [production requirements](docs/architecture/STAGE_9_PRODUCTION_REQUIREMENTS.md) to review remediation, acceptance, and owner-dependent release gates.
+
+The executable production promotion authorization check and its evidence requirements are documented in the [final security record](docs/architecture/STAGE_9_FINAL_SECURITY.md#production-promotion-policy). The [closure register](docs/architecture/STAGE_9_TECHNICAL_ACCEPTANCE.md#final-closure-register) records outstanding production prerequisites.

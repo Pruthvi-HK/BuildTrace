@@ -29,3 +29,19 @@ On the accepted image pair, use a supported live browser and a real screen reade
 ## Promotion boundary
 
 Deployment verification builds and scans candidate artifacts. Production promotion requires independent acceptance of the exact digests, all unresolved vulnerability dispositions, browser and accessibility gates and the external prerequisites. See [final security](STAGE_9_FINAL_SECURITY.md) and [production requirements](STAGE_9_PRODUCTION_REQUIREMENTS.md).
+
+## Final closure register
+
+| Classification | Requirements and evidence |
+| --- | --- |
+| Technically verified and closed | Exact-commit CI reports and OCI identities for `516b4f710a6f488bd2bdceebfd6c6403bac5ea91`, unchanged staged runtime, 69 frontend tests and the PDF regression, guarded postflight, and executable promotion gate rejection cases. |
+| Unresolved technical release blocker | 54 backend high findings remain open in Debian Trixie and the Pillow advisory has no published compatible patched package. |
+| External infrastructure prerequisite | Approved hosting, verified database TLS and restricted identities, private evidence storage, ingress and certificates, real scanner and mail, monitoring, sustained capacity, paired off-host restore and key custody. |
+| Human governance prerequisite | Two eligible operators, three distinct emergency custodians, independent issuers, attestor and authorized release approval. The promotion verifier requires separate security and release keys outside the candidate repository. |
+| Independent acceptance prerequisite | Interactive assistive technology and broader supported-browser evidence. Earlier real zoom and axe samples remain scoped to their recorded journeys. |
+
+The protected production executor must integrate the executable gate before production deployment. No production trust keys or executor are configured. Provider-neutral planning can proceed while the release gates remain open.
+
+The closure browser samples passed in Firefox at 390 px dark and WebKit at 1,440 px light through the same accepted HTTPS runtime images. The new paths exercised project and task navigation, authenticated CSV download, sign-out and protected-route refresh, returning to a protected task after assignee sign-in, evidence upload and attachment download. File selection used the browser automation driver. Retain the earlier actual zoom and sampled axe results. Interactive assistive technology and native keyboard file-picker use still require human verification.
+
+Eleven focused synthetic promotion cases passed, including one positive authorization and ten rejection cases. Exact-commit CI archive, OCI configuration and report identity checks passed for both images. No runtime image input was changed during closure.

@@ -108,3 +108,5 @@ Phase 9.5 demonstrates bounded restricted-role workload processing and a consist
 Phase 9.6 delivery and production gates are tracked separately in the [staging acceptance checklist](STAGE_9_STAGING_ACCEPTANCE.md#phase-97-release-checklist). The production adoption gates still include the dependency advisory, external governance and transport, scanner, mail, ingress, hosting, and encrypted off-host recovery.
 
 Phase 9.7A records per-advisory dispositions and the production promotion gate in [final security](STAGE_9_FINAL_SECURITY.md). The [technical acceptance](STAGE_9_TECHNICAL_ACCEPTANCE.md) and [external requirements](STAGE_9_PRODUCTION_REQUIREMENTS.md) records track separate closure evidence and accountable roles.
+
+The [final closure register](STAGE_9_TECHNICAL_ACCEPTANCE.md#final-closure-register) records verified technical work separately from release blockers and prerequisites. Provider-neutral planning may proceed while production promotion remains blocked.

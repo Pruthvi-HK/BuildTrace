@@ -30,3 +30,9 @@ Start planning at **4 vCPU and 8 GiB for the application tier** and **4 vCPU and
 - Record production acceptance for the actual providers, images and digests. Keep `account_security_v4` prepared until canonical authorization and evidence requirements are satisfied.
 
 Recurring costs depend on reserved compute, database storage and backups, private-volume retention, scanner and email throughput, monitoring retention, certificate and DNS operations, and staffed emergency coverage.
+
+## Owner decision package
+
+A minimum secure topology can use one Linux application host for edge, frontend, API and separated worker containers. Use a private managed PostgreSQL service, a dedicated private evidence volume, an independently controlled backup store, and verified scanner and mail services. The recommended topology isolates the ingress and application tier from independently supervised workers and monitored backups. Size the application and PostgreSQL tiers at the provisional 4 vCPU / 8 GiB and 4 vCPU / 16 GiB references, with 24-hour RPO and four-hour RTO until measured.
+
+The owner must approve data residency, capacity and uptime targets, backup retention, domain and certificate control, external service budgets, and the governance assignments. GitHub remains optional. Operator, emergency custodian, incident clearance, attestation, restricted execution and release approval separation follows the canonical governance rules. A provider decision must account for compute, DB I/O and connections, evidence storage and egress, encrypted backup retention, scanner resources, mail throughput, monitoring, and on-call coverage. Planning approval permits architecture and cost comparison only. Provisioning and production release require separate authorization and verified evidence.

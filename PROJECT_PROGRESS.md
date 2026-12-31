@@ -1117,3 +1117,7 @@ Pinned Linux images, a provider-neutral Compose stack and an explicitly invoked 
 ## Stage 9 Phase 9.7A technical remediation
 
 The security and technical acceptance records track the candidate runtime updates, scan comparison and unresolved release gates. [Security](docs/architecture/STAGE_9_FINAL_SECURITY.md) ? [Acceptance](docs/architecture/STAGE_9_TECHNICAL_ACCEPTANCE.md) ? [Requirements](docs/architecture/STAGE_9_PRODUCTION_REQUIREMENTS.md)
+
+## Stage 9 Phase 9.7A closure review
+
+The exact-commit runtime evidence was authenticated, a signed production promotion verifier was added and tested with synthetic evidence, and Debian and Pillow blockers were reassessed. Provider-neutral planning can proceed. Production promotion remains blocked. [Closure register](docs/architecture/STAGE_9_TECHNICAL_ACCEPTANCE.md#final-closure-register)
