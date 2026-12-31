@@ -33,20 +33,25 @@ jobs:
             --output "type=oci,dest=$RUNNER_TEMP/$COMPONENT.oci.tar" \
             --metadata-file "$RUNNER_TEMP/$COMPONENT.build.json" .
       - name: Scan image operating system and runtime libraries
-        uses: aquasecurity/trivy-action@76071ef0d7ec797419534a183b498b4d6366cf37
-        with:
-          input: ${{ runner.temp }}/${{ matrix.component }}.oci.tar
-          scan-type: image
-          scanners: vuln
-          vuln-type: os,library
-          format: json
-          output: ${{ runner.temp }}/${{ matrix.component }}.vulnerabilities.json
-          exit-code: '0'
+        env:
+          COMPONENT: ${{ matrix.component }}
+          TRIVY_IMAGE: aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
+        run: |
+          set -euo pipefail
+          layout="$(mktemp -d "$RUNNER_TEMP/trivy-oci.XXXXXX")"
+          report="$RUNNER_TEMP/$COMPONENT.vulnerabilities.json"
+          # Scan the OCI layout from the original attested archive.
+          tar -xf "$RUNNER_TEMP/$COMPONENT.oci.tar" -C "$layout"
+          docker run --rm \
+            --mount "type=bind,source=$layout,target=/image,readonly" \
+            "$TRIVY_IMAGE" image --input /image --scanners vuln \
+            --pkg-types os,library --format json --exit-code 0 > "$report.tmp"
+          mv "$report.tmp" "$report"
       - name: Record promotion blockers
         env:
           COMPONENT: ${{ matrix.component }}
         run: |
-          jq -e 'type == "object" and has("Results")' "$RUNNER_TEMP/$COMPONENT.vulnerabilities.json"
+          jq -e '(.Results | type == "array") and any(.Results[]; .Class == "os-pkgs")' +            "$RUNNER_TEMP/$COMPONENT.vulnerabilities.json"
           jq -r '[.Results[]? | .Vulnerabilities[]? | select(.Severity == "HIGH" or .Severity == "CRITICAL")] | length |
             "High or critical findings requiring release disposition: \(.)"' \
             "$RUNNER_TEMP/$COMPONENT.vulnerabilities.json" >> "$GITHUB_STEP_SUMMARY"
