@@ -71,6 +71,8 @@ Never clear a fence, reactivate a terminal job, change consent or inspect cipher
 
 ## Phase 9.5 capacity handoff
 
+The [capacity lab](STAGE_9_CAPACITY.md) and [recovery drill](STAGE_9_RECOVERY.md) define isolated workload and restore procedures. Do not direct either at the guarded functional database.
+
 Measure throughput and oldest eligible age per family under burst and steady load, including restart and expired-lease recovery. Measure report-render latency and memory with concurrent dashboards, worker pool utilization and lock waits. Exercise evidence sweep duration as the directory grows. Calibrate the provisional thresholds with real staging telemetry, including provider timeouts, rate limits and database outages. Local fixture results establish functional behavior.
 
 ## Verification

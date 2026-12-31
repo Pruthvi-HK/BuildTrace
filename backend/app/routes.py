@@ -1297,10 +1297,14 @@ def organization_invitation_cancel(
     )
 
 
-def _project_read_values(session: DatabaseSession, project) -> dict[str, object]:
+def _project_read_values(
+    session: DatabaseSession, project, *, tenant_supported: bool | None = None
+) -> dict[str, object]:
     values = project.model_dump(exclude={"department_id", "team_id", "project_type"})
     values["project_type"] = ProjectType(project.project_type)
-    if organization_projects_supported(session):
+    if tenant_supported is None:
+        tenant_supported = organization_projects_supported(session)
+    if tenant_supported:
         values["department_id"] = project.department_id
         values["team_id"] = project.team_id
     else:
@@ -1321,9 +1325,10 @@ def create_project(data: ProjectCreate, user: CurrentUser, session: SessionDep) 
 def get_projects(user: CurrentUser, session: SessionDep) -> list[ProjectRead]:
     projects = list_projects_for_user(session, user.id)
     membership_ids = session.info.get("authorized_project_memberships", {})
+    tenant_supported = organization_projects_supported(session) if projects else False
     return [
         ProjectRead(
-            **_project_read_values(session, project),
+            **_project_read_values(session, project, tenant_supported=tenant_supported),
             current_membership_id=membership_ids[project.id],
         )
         for project in projects

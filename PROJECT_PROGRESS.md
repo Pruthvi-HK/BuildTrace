@@ -1103,3 +1103,9 @@ Phase 9.3 closed after both CI jobs passed at `b8035f9961b378542b57176a2c7ecb353
 ## Stage 9 Phase 9.4 worker operations
 
 Phase 9.4 adds explicit worker supervision, bounded subprocess execution, a separate API readiness signal and private operational telemetry. Guarded acceptance and CI determine delivery status. [Worker operations](docs/architecture/STAGE_9_OPERATIONS.md)
+
+Phase 9.4 closed after backend and frontend CI passed at `41856ac976f2dfaafceb00b9b708d4284b653bcd`. [Exact commit CI](https://github.com/Pruthvi-HK/BuildTrace/actions/runs/52931300209)
+
+## Stage 9 Phase 9.5 capacity and recovery
+
+The synthetic lab exercises application authorization, bounded concurrent workloads and a separate restoration database and private evidence root. Local timings are fixture evidence. Production capacity and recovery guarantees require staging acceptance. [Capacity](docs/architecture/STAGE_9_CAPACITY.md) · [Recovery](docs/architecture/STAGE_9_RECOVERY.md)

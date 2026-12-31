@@ -1,6 +1,7 @@
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import date, datetime
+from itertools import batched
 from uuid import UUID, uuid4
 
 from sqlalchemy import exists, func, or_, text, true
@@ -991,19 +992,14 @@ def list_projects_for_user(
     locked_projects = (
         select(Project).execution_options(populate_existing=True).with_for_update(read=True)
     )
-    if candidate_budget is not None:
-        # UUID order matches the canonical string order used by project writers.
-        projects = {
-            project.id: project
-            for project in session.exec(
-                locked_projects.where(Project.id.in_(candidate_ids)).order_by(Project.id)
-            )
-        }
-    else:
-        for project_id in sorted(set(candidate_ids), key=str):
-            project = session.exec(locked_projects.where(Project.id == project_id)).first()
-            if project is not None:
-                projects[project.id] = project
+    if tenant_supported and candidate_budget is None:
+        locked_projects = locked_projects.options(
+            undefer(Project.department_id), undefer(Project.team_id)
+        )
+    # Bound each ordered lock statement without truncating the project register.
+    for project_ids in batched(sorted(set(candidate_ids)), 100):
+        rows = session.exec(locked_projects.where(Project.id.in_(project_ids)).order_by(Project.id))
+        projects.update((project.id, project) for project in rows)
     if tenant_supported:
         organization_ids = sorted(
             {project.organization_id for project in projects.values() if project.organization_id},

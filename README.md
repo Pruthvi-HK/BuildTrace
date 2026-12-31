@@ -539,3 +539,7 @@ Phase 9.3 adds the guarded invitation outbox and explicit database grants for th
 ### Stage 9.4 worker operations
 
 Use the explicit worker supervisor with a restricted workload identity. The operations guide lists entry points, readiness signals, queue metrics and recovery procedures. [Worker operations](docs/architecture/STAGE_9_OPERATIONS.md)
+
+### Stage 9.5 capacity and recovery
+
+The synthetic Docker lab uses a disposable, resource-limited PostgreSQL instance and separately restores the paired evidence copy. See the measured results and staging requirements before interpreting the fixture as a sizing signal. [Capacity testing](docs/architecture/STAGE_9_CAPACITY.md) · [Recovery procedures](docs/architecture/STAGE_9_RECOVERY.md)

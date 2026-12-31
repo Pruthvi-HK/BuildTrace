@@ -40,6 +40,8 @@ Retained guarded plans establish applicability of project/task reporting and Git
 
 ## Performance objectives and load design
 
+Phase 9.5 records bounded ASGI measurements using a disposable PostgreSQL 18 instance. Use those fixture measurements and their explicit limits when selecting staging capacity. [Capacity record](STAGE_9_CAPACITY.md)
+
 Provisional reference setup is a 4-vCPU, 8-GiB Linux application tier and separate 4-vCPU, 16-GiB PostgreSQL 18 with SSD-class storage and same-region networking. Revisit after selecting infrastructure. Provider time and user transfer rate must be reported separately. These engineering objectives describe test gates, not measured capacity.
 
 | Transaction | P50 / P95 objective |
@@ -100,3 +102,5 @@ Phase 9.3 verification established bounded startup and local adapter controls wh
 The Phase 9.3 continuation records separate local, configuration, external, governance and advisory gates. Positive runtime and worker grants, durable invitation delivery and account email readiness remain local implementation items. [Continuation checkpoint](STAGE_9_SECURITY.md#continuation-checkpoint)
 
 Phase 9.3 adds durable invitation delivery, guarded API and worker-family profiles, provisioned outbox row security, and a guarded single-operation restoration redemption executor. Production requires a restricted host and trusted transport for redemption. [Delivery and grant profiles](STAGE_9_SECURITY.md#durable-delivery-and-grant-profiles)
+
+Phase 9.5 demonstrates bounded restricted-role workload processing and a consistent local logical restore. Staging must establish end-to-end backup encryption and off-host recovery, provision fresh workload identities independently of the restored cluster, and measure sustained mixed workload capacity with multiple tenants and principals. The production advisory, administrative trust, scanner, mail and ingress gates remain open. [Capacity](STAGE_9_CAPACITY.md) · [Recovery](STAGE_9_RECOVERY.md)

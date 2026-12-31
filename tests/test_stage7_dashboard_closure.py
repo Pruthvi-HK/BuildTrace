@@ -211,6 +211,23 @@ def test_personal_candidate_limit_and_reporting_plans(session, monkeypatch):
         assert response.status_code == 409
         assert response.json() == {"detail": "Personal reporting scope exceeds the project budget"}
 
+    register_selects = []
+
+    def count_register(_conn, _cursor, statement, _params, _context, _many):
+        if statement.lstrip().startswith("SELECT"):
+            register_selects.append(statement)
+
+    event.listen(engine, "before_cursor_execute", count_register)
+    try:
+        register = client.get("/api/v1/projects")
+    finally:
+        event.remove(engine, "before_cursor_execute", count_register)
+    assert register.status_code == 200
+    items = register.json()
+    assert {item["id"] for item in items} == {str(pid), *(str(row.id) for row in cohort)}
+    assert all(item["current_membership_id"] for item in items)
+    assert len(register_selects) <= 50
+
 
 def test_personal_project_batch_locks_in_uuid_order(session, monkeypatch):
     owner, project, *_ = _tasks(session)
