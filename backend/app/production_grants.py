@@ -238,6 +238,9 @@ def grant_runtime_profile(connection: Connection, role: str, profile: Profile) -
         tables(f"UPDATE ({_MAIL_FIELDS})", ["security_email_outbox"])
         _scope_outbox(connection, role, identifier, profile=profile)
         tables("SELECT, INSERT", _API_APPEND)
+        # PostgreSQL requires an UPDATE privilege to lock the submission during
+        # review. Its immutable-row trigger still rejects every actual update.
+        tables("UPDATE (id)", ["evidence_submissions"])
         tables("SELECT", _API_READ)
         tables("UPDATE (id)", ["security_redemption_reservations"])
         tables(

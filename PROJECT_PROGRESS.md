@@ -1109,3 +1109,7 @@ Phase 9.4 closed after backend and frontend CI passed at `41856ac976f2dfaafceb00
 ## Stage 9 Phase 9.5 capacity and recovery
 
 The synthetic lab exercises application authorization, bounded concurrent workloads and a separate restoration database and private evidence root. Local timings are fixture evidence. Production capacity and recovery guarantees require staging acceptance. [Capacity](docs/architecture/STAGE_9_CAPACITY.md) · [Recovery](docs/architecture/STAGE_9_RECOVERY.md)
+
+## Stage 9 Phase 9.6 deployment infrastructure
+
+Pinned Linux images, a provider-neutral Compose stack and an explicitly invoked migration job define the deployment candidate. Local staging evidence and outstanding production gates are recorded separately. [Deployment](docs/architecture/STAGE_9_DEPLOYMENT.md) · [Staging acceptance](docs/architecture/STAGE_9_STAGING_ACCEPTANCE.md)

@@ -343,7 +343,7 @@ def recover(container: str, source, restored, root: Path) -> dict:
     }
 
 
-def catalog(engine) -> dict[str, list[tuple]]:
+def catalog(engine, *, role_prefix: str = "lab_") -> dict[str, list[tuple]]:
     queries = {
         "indexes": """
             SELECT pg_get_indexdef(i.indexrelid), i.indisvalid, i.indisready
@@ -378,7 +378,7 @@ def catalog(engine) -> dict[str, list[tuple]]:
         "grants": """
             SELECT grantee, table_name, column_name, privilege_type, is_grantable
             FROM information_schema.column_privileges
-            WHERE table_schema='public' AND starts_with(grantee, 'lab_') ORDER BY 1, 2, 3, 4
+            WHERE table_schema='public' AND starts_with(grantee, :role_prefix) ORDER BY 1, 2, 3, 4
         """,
     }
     with engine.connect() as connection:
@@ -386,11 +386,12 @@ def catalog(engine) -> dict[str, list[tuple]]:
         return {
             label: [
                 tuple(
-                    normalize_catalog_definition(value) if index == definition_columns.get(label)
+                    normalize_catalog_definition(value)
+                    if index == definition_columns.get(label)
                     else value
                     for index, value in enumerate(row)
                 )
-                for row in connection.execute(text(query))
+                for row in connection.execute(text(query), {"role_prefix": role_prefix})
             ]
             for label, query in queries.items()
         }

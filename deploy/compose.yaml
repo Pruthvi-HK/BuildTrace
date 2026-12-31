@@ -1,0 +1,236 @@
+# Invoke with an explicit non-secret interpolation file and project name.
+x-backend: &backend
+  image: ${BACKEND_IMAGE:?Set BACKEND_IMAGE to the verified image digest}
+  read_only: true
+  init: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  tmpfs:
+    - /tmp:rw,nosuid,nodev,noexec,size=96m,mode=1777
+  env_file: ${RUNTIME_CONFIG_DIR:?Set RUNTIME_CONFIG_DIR}/common.env
+  networks: [backend]
+  stop_grace_period: 30s
+  pids_limit: 96
+  mem_limit: 384m
+  cpus: 0.75
+  restart: "no"
+
+x-edge-service: &edge-service
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  tmpfs:
+    - /tmp:rw,nosuid,nodev,noexec,size=64m,uid=101,gid=101,mode=0700
+  mem_limit: 128m
+  cpus: 0.5
+  pids_limit: 64
+  restart: "no"
+
+services:
+  api:
+    <<: *backend
+    env_file:
+      - ${RUNTIME_CONFIG_DIR}/common.env
+      - ${RUNTIME_CONFIG_DIR}/api.env
+    environment:
+      BUILDTRACE_TRUSTED_PROXY: ${TRUSTED_PROXY_IP:-172.30.96.2}
+    secrets:
+      - source: api
+        target: runtime
+      - source: database-ca
+        target: database-ca.pem
+    volumes:
+      - evidence:/srv/evidence
+      - ${SCANNER_SOCKET_DIR:?Set SCANNER_SOCKET_DIR}:/run/scanner:ro
+    mem_limit: 768m
+    cpus: 1.5
+  frontend:
+    <<: *edge-service
+    image: ${FRONTEND_IMAGE:?Set FRONTEND_IMAGE to the verified image digest}
+    networks: [edge]
+  ingress:
+    <<: *edge-service
+    image: nginx:stable-alpine@sha256:83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce
+    user: "101:101"
+    entrypoint: [nginx, -g, "daemon off;"]
+    volumes:
+      - ${INGRESS_CONFIG:?Set INGRESS_CONFIG}:/etc/nginx/nginx.conf:ro
+    secrets:
+      - source: ingress-certificate
+        target: ingress.crt
+      - source: ingress-key
+        target: ingress.key
+    ports:
+      - "${INGRESS_BIND:-127.0.0.1}:${HTTP_PORT:-80}:8080"
+      - "${INGRESS_BIND:-127.0.0.1}:${HTTPS_PORT:-443}:8443"
+    networks:
+      edge:
+      backend:
+        ipv4_address: ${TRUSTED_PROXY_IP:-172.30.96.2}
+    depends_on: [api, frontend]
+    stop_signal: SIGQUIT
+    stop_grace_period: 25s
+  migrate:
+    <<: *backend
+    profiles: [maintenance]
+    command: [migrate, check]
+    env_file: ${RUNTIME_CONFIG_DIR}/migration.env
+    secrets:
+      - source: migration
+        target: runtime
+      - source: database-ca
+        target: database-ca.pem
+  account-delivery:
+    <<: *backend
+    profiles: [mail]
+    command: [worker, account_delivery]
+    env_file:
+      - ${RUNTIME_CONFIG_DIR}/common.env
+      - ${RUNTIME_CONFIG_DIR}/account-delivery.env
+    secrets:
+      - source: account-delivery
+        target: runtime
+      - source: database-ca
+        target: database-ca.pem
+  invitation-delivery:
+    <<: *backend
+    profiles: [mail]
+    command: [worker, invitation_delivery]
+    env_file:
+      - ${RUNTIME_CONFIG_DIR}/common.env
+      - ${RUNTIME_CONFIG_DIR}/invitation-delivery.env
+    secrets:
+      - source: invitation-delivery
+        target: runtime
+      - source: database-ca
+        target: database-ca.pem
+  account-cleanup:
+    <<: *backend
+    profiles: [workers]
+    command: [worker, account_cleanup]
+    env_file:
+      - ${RUNTIME_CONFIG_DIR}/common.env
+      - ${RUNTIME_CONFIG_DIR}/account-cleanup.env
+    secrets:
+      - source: account-cleanup
+        target: runtime
+      - source: database-ca
+        target: database-ca.pem
+  organization-cleanup:
+    <<: *backend
+    profiles: [workers]
+    command: [worker, organization_cleanup]
+    env_file:
+      - ${RUNTIME_CONFIG_DIR}/common.env
+      - ${RUNTIME_CONFIG_DIR}/organization-cleanup.env
+    secrets:
+      - source: organization-cleanup
+        target: runtime
+      - source: database-ca
+        target: database-ca.pem
+  evidence-recovery:
+    <<: *backend
+    profiles: [workers]
+    command: [worker, evidence_recovery]
+    env_file:
+      - ${RUNTIME_CONFIG_DIR}/common.env
+      - ${RUNTIME_CONFIG_DIR}/evidence-recovery.env
+    secrets:
+      - source: evidence-recovery
+        target: runtime
+      - source: database-ca
+        target: database-ca.pem
+    volumes:
+      - evidence:/srv/evidence
+  notification:
+    <<: *backend
+    profiles: [workers]
+    command: [worker, notification]
+    env_file:
+      - ${RUNTIME_CONFIG_DIR}/common.env
+      - ${RUNTIME_CONFIG_DIR}/notification.env
+    secrets:
+      - source: notification
+        target: runtime
+      - source: database-ca
+        target: database-ca.pem
+  reminders:
+    <<: *backend
+    profiles: [workers]
+    command: [worker, reminders]
+    env_file:
+      - ${RUNTIME_CONFIG_DIR}/common.env
+      - ${RUNTIME_CONFIG_DIR}/reminders.env
+    secrets:
+      - source: reminders
+        target: runtime
+      - source: database-ca
+        target: database-ca.pem
+  github-sync:
+    <<: *backend
+    profiles: [github]
+    command: [worker, github_sync]
+    env_file:
+      - ${RUNTIME_CONFIG_DIR}/common.env
+      - ${RUNTIME_CONFIG_DIR}/github-sync.env
+    secrets:
+      - source: github-sync
+        target: runtime
+      - source: database-ca
+        target: database-ca.pem
+  github-webhook:
+    <<: *backend
+    profiles: [github]
+    command: [worker, github_webhook]
+    env_file:
+      - ${RUNTIME_CONFIG_DIR}/common.env
+      - ${RUNTIME_CONFIG_DIR}/github-webhook.env
+    secrets:
+      - source: github-webhook
+        target: runtime
+      - source: database-ca
+        target: database-ca.pem
+
+networks:
+  backend:
+    ipam:
+      config:
+        - subnet: ${BACKEND_SUBNET:-172.30.96.0/24}
+          ip_range: ${BACKEND_DYNAMIC_RANGE:-172.30.96.128/25}
+  edge:
+    driver: bridge
+
+volumes:
+  evidence:
+    external: true
+    name: ${EVIDENCE_VOLUME:?Set EVIDENCE_VOLUME to the initialized private volume}
+
+secrets:
+  database-ca:
+    file: ${SECRET_DIR:?Set SECRET_DIR}/database-ca.pem
+  ingress-certificate:
+    file: ${SECRET_DIR}/ingress.crt
+  ingress-key:
+    file: ${SECRET_DIR}/ingress.key
+  api:
+    file: ${SECRET_DIR}/api.json
+  migration:
+    file: ${SECRET_DIR}/migration.json
+  account-delivery:
+    file: ${SECRET_DIR}/account-delivery.json
+  invitation-delivery:
+    file: ${SECRET_DIR}/invitation-delivery.json
+  account-cleanup:
+    file: ${SECRET_DIR}/account-cleanup.json
+  organization-cleanup:
+    file: ${SECRET_DIR}/organization-cleanup.json
+  evidence-recovery:
+    file: ${SECRET_DIR}/evidence-recovery.json
+  notification:
+    file: ${SECRET_DIR}/notification.json
+  reminders:
+    file: ${SECRET_DIR}/reminders.json
+  github-sync:
+    file: ${SECRET_DIR}/github-sync.json
+  github-webhook:
+    file: ${SECRET_DIR}/github-webhook.json

@@ -4,7 +4,19 @@ from sqlmodel import Session, create_engine
 
 from backend.app.config import get_settings
 
-engine = create_engine(get_settings().database_url, pool_pre_ping=True)
+settings = get_settings()
+if settings.app_environment == "production":
+    engine = create_engine(
+        settings.database_url,
+        pool_pre_ping=True,
+        hide_parameters=True,
+        pool_size=settings.database_pool_size,
+        max_overflow=0,
+        pool_timeout=4,
+        connect_args={"connect_timeout": 5},
+    )
+else:
+    engine = create_engine(settings.database_url, pool_pre_ping=True)
 
 
 def get_session() -> Generator[Session, None, None]:

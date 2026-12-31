@@ -64,6 +64,7 @@ class Settings(BaseSettings):
     )
     jwt_secret: str = Field(repr=False)
     access_token_minutes: int = 30
+    database_pool_size: int = Field(default=4, ge=1, le=16)
     frontend_origin: str = "http://localhost:5173"
     app_environment: Literal["development", "test", "production"] = "development"
     evidence_storage_root: Path = Path.home() / ".local" / "share" / "buildtrace" / "evidence"

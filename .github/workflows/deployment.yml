@@ -1,0 +1,81 @@
+name: Deployment verification
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  images:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        component: [backend, frontend]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Build OCI archive with provenance and SBOM
+        env:
+          COMPONENT: ${{ matrix.component }}
+        run: |
+          set -euo pipefail
+          docker buildx create --use
+          docker buildx build --platform linux/amd64 \
+            --file "deploy/$COMPONENT.Dockerfile" \
+            --tag "buildtrace-$COMPONENT:$GITHUB_SHA" \
+            --build-arg "RELEASE_SHA=$GITHUB_SHA" \
+            --attest type=sbom --attest type=provenance,mode=min \
+            --output "type=oci,dest=$RUNNER_TEMP/$COMPONENT.oci.tar" \
+            --metadata-file "$RUNNER_TEMP/$COMPONENT.build.json" .
+      - name: Scan image operating system and runtime libraries
+        uses: aquasecurity/trivy-action@76071ef0d7ec797419534a183b498b4d6366cf37
+        with:
+          input: ${{ runner.temp }}/${{ matrix.component }}.oci.tar
+          scan-type: image
+          scanners: vuln
+          vuln-type: os,library
+          format: json
+          output: ${{ runner.temp }}/${{ matrix.component }}.vulnerabilities.json
+          exit-code: '0'
+      - name: Record promotion blockers
+        env:
+          COMPONENT: ${{ matrix.component }}
+        run: |
+          jq -e 'type == "object" and has("Results")' "$RUNNER_TEMP/$COMPONENT.vulnerabilities.json"
+          jq -r '[.Results[]? | .Vulnerabilities[]? | select(.Severity == "HIGH" or .Severity == "CRITICAL")] | length |
+            "High or critical findings requiring release disposition: \(.)"' \
+            "$RUNNER_TEMP/$COMPONENT.vulnerabilities.json" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: ${{ matrix.component }}-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/${{ matrix.component }}.oci.tar
+            ${{ runner.temp }}/${{ matrix.component }}.build.json
+            ${{ runner.temp }}/${{ matrix.component }}.vulnerabilities.json
+          retention-days: 7
+
+  synthetic-staging:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Prepare locked Python test environment
+        run: |
+          python3 -m pip install 'uv==0.9.30'
+          uv sync --locked --python 3.12
+      - name: Build and smoke test isolated staging services
+        run: |
+          set -euo pipefail
+          for component in backend frontend; do
+            docker build -f "deploy/$component.Dockerfile" -t "buildtrace-stage96-$component:local" \
+              --build-arg "RELEASE_SHA=$GITHUB_SHA" .
+          done
+          docker pull postgres:18@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328
+          timeout --signal=TERM --kill-after=30s 7m uv run python -m tests.stage96_lab

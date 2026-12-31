@@ -92,3 +92,5 @@ The ordinary request body boundary now complements the existing evidence and web
 Phase 9.3 shares the encrypted account outbox key and nonce allocator with a separately typed invitation envelope. [Delivery and grant profiles](STAGE_9_SECURITY.md#durable-delivery-and-grant-profiles)
 
 Worker-family profiles use fresh logins and explicit PostgreSQL grants. Purpose-scoped outbox policies isolate encrypted restoration payloads. The dedicated restoration worker and redemption executor reuse case authorization and lease fencing. Production restoration requires a restricted host and trusted transport. [Worker-family status](STAGE_9_SECURITY.md#remaining-worker-families-and-emergency-delivery)
+
+Phase 9.6 packages the API and frontend separately and defines provider-neutral HTTPS ingress, restricted worker services and a controlled migration job. The staging acceptance record separates local evidence from production gates. [Deployment](STAGE_9_DEPLOYMENT.md) · [Staging acceptance](STAGE_9_STAGING_ACCEPTANCE.md)

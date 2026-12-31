@@ -543,3 +543,7 @@ Use the explicit worker supervisor with a restricted workload identity. The oper
 ### Stage 9.5 capacity and recovery
 
 The synthetic Docker lab uses a disposable, resource-limited PostgreSQL instance and separately restores the paired evidence copy. See the measured results and staging requirements before interpreting the fixture as a sizing signal. [Capacity testing](docs/architecture/STAGE_9_CAPACITY.md) · [Recovery procedures](docs/architecture/STAGE_9_RECOVERY.md)
+
+### Stage 9.6 deployment reference
+
+See the [deployment runbook](docs/architecture/STAGE_9_DEPLOYMENT.md) for image builds, runtime secrets, database provisioning, controlled migrations and recovery. The [staging acceptance record](docs/architecture/STAGE_9_STAGING_ACCEPTANCE.md) distinguishes isolated verification from release prerequisites.

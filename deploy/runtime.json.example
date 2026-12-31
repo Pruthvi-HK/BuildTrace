@@ -1,0 +1,7 @@
+{
+  "DATABASE_URL": "postgresql+psycopg://<restricted-login>:<encoded-secret>@<database-host>/<database>?sslmode=verify-full&sslrootcert=/run/secrets/database-ca.pem",
+  "JWT_SECRET": "<random-signing-secret>",
+  "ACCOUNT_IDENTITY_HMAC_KEY": "<independent-32-byte-hex-key>",
+  "ACCOUNT_RATE_LIMIT_HMAC_KEY": "<independent-32-byte-hex-key>",
+  "ACCOUNT_OUTBOX_AEAD_KEY": "<independent-32-byte-hex-key>"
+}

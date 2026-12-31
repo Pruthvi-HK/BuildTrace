@@ -60,3 +60,5 @@ Retained Phase 9.4 evidence includes six standalone operations cases and seven d
 The harness restores a paired archive and evidence set only after workload clients and workers finish. See the measured smoke result and recovery prerequisites in the [recovery runbook](STAGE_9_RECOVERY.md).
 
 Live providers, cross-host recovery, production ingress, wider workload coverage, independent principals, longer soaks and staged capacity validation remain explicit acceptance gates. Carry forward the Pillow advisory, trusted identity and incident-clearance issuers, restricted executor and transport, independent attestation, human governance assignments and real scanner, mail and ingress acceptance.
+
+The [deployment reference](STAGE_9_DEPLOYMENT.md) starts with one API process, a four-connection production API pool and no overflow. The worker supervisors retain their independent three-connection pool caps. Account for every enabled profile and reserve administrative headroom before scaling.
