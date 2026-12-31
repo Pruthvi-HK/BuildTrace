@@ -230,8 +230,12 @@ def _process(session: Session, key: tuple[UUID, UUID]) -> str:
 
 
 def process_notification_batch(engine: Engine, limit: int = 20) -> dict[str, int]:
+    from backend.app.worker_metrics import stop_requested
+
     if not 1 <= limit <= 100:
         raise ValueError("Notification batch limit must be between 1 and 100")
+    if stop_requested():
+        return {}
     fanout_outcome = _dispatch_fanout(engine)
     with Session(engine) as selection:
         ids = list(
@@ -250,6 +254,8 @@ def process_notification_batch(engine: Engine, limit: int = 20) -> dict[str, int
     if fanout_outcome:
         outcomes[fanout_outcome] += 1
     for job_id in ids:
+        if stop_requested():
+            break
         try:
             with Session(engine) as session, session.begin():
                 result = _process(session, job_id)

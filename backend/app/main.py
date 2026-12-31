@@ -259,3 +259,24 @@ async def database_error_handler(_request: Request, error: DBAPIError) -> JSONRe
 @app.get("/health")
 def health() -> dict[str, str]:
     return {"status": "ok"}
+
+
+@app.get("/ready", include_in_schema=False)
+def readiness(request: Request) -> JSONResponse:
+    """Report availability without publishing dependency or configuration details."""
+    try:
+        validate_security_compatibility()
+        if get_settings().app_environment == "production":
+            from backend.app.smtp_delivery import configured_delivery
+
+            request.app.state.evidence_scanner.check_ready()
+            with Session(engine) as session:
+                if configured_delivery(session) is None:
+                    raise RuntimeError("Mandatory delivery is unavailable")
+    except Exception:
+        return JSONResponse(
+            status_code=503,
+            content={"status": "unavailable"},
+            headers={"Cache-Control": "no-store"},
+        )
+    return JSONResponse(content={"status": "ready"}, headers={"Cache-Control": "no-store"})

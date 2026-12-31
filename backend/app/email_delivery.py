@@ -424,6 +424,9 @@ def _deliver_one(session: Session, adapter: EmailDeliveryAdapter, *, emergency: 
     row.attempt_count += 1
     row.last_attempt_at = now
     session.commit()
+    from backend.app.worker_metrics import record
+
+    record("claimed")
     try:
         adapter.send(message.recipient, message.purpose, message.token)
     except Exception:
@@ -647,6 +650,7 @@ def _terminalize(
     code: str,
 ) -> None:
     from backend.app.security_audit import AccountAuditType, append_account_security_event
+    from backend.app.worker_metrics import record
 
     if token.consumed_at is None and token.revoked_at is None:
         token.revoked_at = now
@@ -665,6 +669,7 @@ def _terminalize(
         metadata={"purpose": str(token.purpose), "failure_code": code},
     )
     session.commit()
+    record("terminal_failure")
 
 
 def expire_one_delivery(session: Session) -> bool:
@@ -758,6 +763,8 @@ def _finalize_delivery(
     session: Session, outbox_id: UUID, token_id: UUID, lease: UUID, succeeded: bool
 ) -> None:
     """Fence stale workers; only terminal failure acquires earlier locks first."""
+    from backend.app.worker_metrics import record
+
     reference = session.exec(
         select(AccountRecoveryToken.user_id, AccountRecoveryToken.email_identity_id).where(
             AccountRecoveryToken.id == token_id
@@ -784,6 +791,7 @@ def _finalize_delivery(
         return
     if row.state != "leased" or row.lease_token != lease or row.lease_expires_at <= now:
         session.rollback()
+        record("lease_lost")
         return
     if succeeded:
         row.state = "sent"
@@ -792,6 +800,7 @@ def _finalize_delivery(
         row.lease_token = None
         row.lease_expires_at = None
         session.commit()
+        record("completed")
         return
     if row.attempt_count >= MAX_DELIVERY_ATTEMPTS or now >= token.expires_at:
         _terminalize(session, user, token, row, now, "delivery_exhausted")
@@ -807,3 +816,4 @@ def _finalize_delivery(
     row.lease_expires_at = None
     row.safe_failure_code = None
     session.commit()
+    record("retry_scheduled")

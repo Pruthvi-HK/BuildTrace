@@ -269,14 +269,19 @@ def settle(engine, claimed, items, next_page, pull, error, *, fetched):
 
 
 def run(engine: Engine, app: GitHubApp, *, limit: int = 10) -> int:
+    from backend.app.worker_metrics import record, stop_requested
+
     if not 1 <= limit <= 25:
         raise ValueError("Synchronization batch limit must be between 1 and 25")
     count = 0
     for _ in range(limit):
+        if stop_requested():
+            break
         job = claim(engine)
         if job is None:
             break
         count += 1
+        record("claimed")
         if job.state == "failed":
             continue
         items, next_page, pull, error = [], None, None, None
@@ -289,6 +294,9 @@ def run(engine: Engine, app: GitHubApp, *, limit: int = 10) -> int:
                 items, next_page = fetch_page(app, connection, job, pull)
             except ProviderFailure as exc:
                 error = exc
+                record(
+                    "provider_rate_limited" if exc.retry_after is not None else "provider_failure"
+                )
         settle(engine, job, items, next_page, pull, error, fetched=connection is not None)
     return count
 

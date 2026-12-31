@@ -1097,3 +1097,9 @@ Phase 9.3 continuation verified request size, Host and scanner readiness behavio
 Phase 9.3 resumed with 0031_invitation_outbox on the guarded database. Durable invitation delivery, the shared prepared-mode issuance gate and restricted API and mail-worker grants are under focused verification.
 
 The follow-up adds named grants for lifecycle cleanup, notifications, reminders, GitHub processing, evidence recovery and emergency delivery. Representative worker processing and synthetic emergency delivery passed on guarded PostgreSQL. The isolation follow-up verified purpose-scoped outbox policies, a dedicated redemption executor, retry exhaustion, and rollback on mandatory audit failure. Production emergency delivery and redemption remain fail-closed pending trusted infrastructure.
+
+Phase 9.3 closed after both CI jobs passed at `b8035f9961b378542b57176a2c7ecb35358834fb`. [Exact commit CI](https://github.com/Pruthvi-HK/BuildTrace/actions/runs/52830936120)
+
+## Stage 9 Phase 9.4 worker operations
+
+Phase 9.4 adds explicit worker supervision, bounded subprocess execution, a separate API readiness signal and private operational telemetry. Guarded acceptance and CI determine delivery status. [Worker operations](docs/architecture/STAGE_9_OPERATIONS.md)

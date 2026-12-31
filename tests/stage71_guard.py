@@ -74,6 +74,7 @@ DASHBOARD_CLOSURE = [
 
 
 NOTIFICATION_NODES = [
+    "tests/test_stage94_operations.py::test_worker_profile_and_queue_metrics",
     "tests/test_stage93_invitation_delivery.py::test_expired_invitation_clears_payload_without_sending",
     "tests/test_stage93_invitation_migration.py::"
     "test_invitation_outbox_migration_preserves_populated_invitation",

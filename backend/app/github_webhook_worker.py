@@ -161,14 +161,19 @@ def settle(engine, claimed, *, verified: bool, error: ProviderFailure | None = N
 
 
 def run(engine: Engine, app: GitHubApp, *, limit: int = 10) -> int:
+    from backend.app.worker_metrics import record, stop_requested
+
     if not 1 <= limit <= 25:
         raise ValueError("Webhook batch limit must be between 1 and 25")
     processed = 0
     for _ in range(limit):
+        if stop_requested():
+            break
         target = claim(engine)
         if target is None:
             break
         processed += 1
+        record("claimed")
         if target.state == "failed":
             continue
         with Session(engine) as session:
@@ -183,6 +188,11 @@ def run(engine: Engine, app: GitHubApp, *, limit: int = 10) -> int:
                 verified = True
             except ProviderFailure as failure:
                 error = failure
+                record(
+                    "provider_rate_limited"
+                    if failure.retry_after is not None
+                    else "provider_failure"
+                )
         settle(engine, target, verified=verified, error=error)
     return processed
 

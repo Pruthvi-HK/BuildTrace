@@ -535,3 +535,7 @@ The working security changes add production HTTP and database startup gates, a l
 The Phase 9.3 continuation adds ordinary request limits and verifies text-only PDF output with Pillow ImageMath unavailable. [Remaining security gates](docs/architecture/STAGE_9_SECURITY.md#continuation-checkpoint)
 
 Phase 9.3 adds the guarded invitation outbox and explicit database grants for the API and worker families. The restoration isolation follow-up adds purpose-scoped outbox row security and a dedicated redemption executor. Production restoration requires trusted infrastructure. [Delivery and grant verification](docs/architecture/STAGE_9_SECURITY.md#durable-delivery-and-grant-profiles)
+
+### Stage 9.4 worker operations
+
+Use the explicit worker supervisor with a restricted workload identity. The operations guide lists entry points, readiness signals, queue metrics and recovery procedures. [Worker operations](docs/architecture/STAGE_9_OPERATIONS.md)

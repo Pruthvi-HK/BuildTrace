@@ -112,6 +112,7 @@ def _eligible(session: Session, invite: OrganizationInvitation, now) -> bool:
 def deliver_invitation(session: Session, adapter: EmailDeliveryAdapter) -> bool:
     """Lease one job and perform external I/O only after committing the lease."""
     from backend.app.smtp_delivery import SMTPDeliveryAdapter, configured_delivery
+    from backend.app.worker_metrics import record
 
     environment = get_settings().app_environment
     if not (
@@ -179,6 +180,7 @@ def deliver_invitation(session: Session, adapter: EmailDeliveryAdapter) -> bool:
     row.lease_until = min(invite.expires_at, now + timedelta(seconds=LEASE_SECONDS))
     row.attempts += 1
     session.commit()
+    record("claimed")
     try:
         adapter.send(recipient, PURPOSE, token)
         succeeded = True
@@ -191,6 +193,7 @@ def deliver_invitation(session: Session, adapter: EmailDeliveryAdapter) -> bool:
     now = session.execute(text("SELECT clock_timestamp()")).scalar_one()
     if row is None or row.state != "leased" or row.fence != fence or row.lease_until <= now:
         session.rollback()
+        record("lease_lost")
         return True
     invite = session.get(OrganizationInvitation, row.invitation_id, populate_existing=True)
     if succeeded:
@@ -205,5 +208,8 @@ def deliver_invitation(session: Session, adapter: EmailDeliveryAdapter) -> bool:
         retry_at = now + timedelta(seconds=min(2 ** (row.attempts - 1), 300))
         _settle(row, "pending" if retry_at < invite.expires_at else "terminal")
         row.due_at = retry_at
+    outcome = {"sent": "completed", "pending": "retry_scheduled", "terminal": "terminal_failure"}
+    state = row.state
     session.commit()
+    record(outcome[state])
     return True
