@@ -155,7 +155,7 @@ def wait_for(check, seconds=60):
     raise RuntimeError(f"Isolated staging service did not converge (last error: {failure})")
 
 
-def run_lab(root, project):
+def run_lab(root, project, *, probe=None):
     issue_certificates(root)
     https_port, http_port = port(), port()
     ca = root / "database-ca.pem"
@@ -227,7 +227,10 @@ def run_lab(root, project):
         encoding="utf-8",
     )
     override = root / "staging.json"
-    override.write_text(json.dumps(staging_services(root)), encoding="utf-8")
+    services = staging_services(root)
+    if probe is not None:
+        probe.configure(services)
+    override.write_text(json.dumps(services), encoding="utf-8")
     prefix = (
         "docker",
         "compose",
@@ -310,6 +313,9 @@ with Session(engine) as session:
 """,
         )
         print("Staging evidence volume and synthetic users initialized.", flush=True)
+        if probe is not None:
+            probe.run(compose, https_port, ca)
+            return
         compose("up", "-d", "--no-deps", "api", "ingress", "frontend", "notification")
         if os.environ.get("BUILDTRACE_STAGING_RECOVERY_ONLY") == "1":
 

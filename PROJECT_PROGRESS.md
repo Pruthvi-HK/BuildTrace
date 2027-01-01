@@ -1121,3 +1121,7 @@ The security and technical acceptance records track the candidate runtime update
 ## Stage 9 Phase 9.7A closure review
 
 The exact-commit runtime evidence was authenticated, a signed production promotion verifier was added and tested with synthetic evidence, and Debian and Pillow blockers were reassessed. Provider-neutral planning can proceed. Production promotion remains blocked. [Closure register](docs/architecture/STAGE_9_TECHNICAL_ACCEPTANCE.md#final-closure-register)
+
+## Stage 9 Phase 9.7B zero-cost hosting feasibility
+
+The isolated Render-sized API probe completed representative authenticated operations and exports. Complete hosting at INR 0 remains unverified. Cloudflare Pages, Render Free and Neon Free are candidates for a separately authorized restricted demonstration. A fail-closed demonstration profile and provider acceptance remain prerequisites. Production promotion remains blocked. [Feasibility and measured results](docs/architecture/STAGE_9_FREE_HOSTING_FEASIBILITY.md)
