@@ -3,6 +3,7 @@
 import json
 import os
 import sys
+from importlib.util import find_spec
 from ipaddress import IPv4Address
 from pathlib import Path
 
@@ -144,6 +145,8 @@ def main() -> int:
             not demonstration and environment not in {None, "production"}
         ):
             raise ValueError("Deployment command and profile disagree")
+        if not demonstration and find_spec("reportlab") is None:
+            raise ValueError("Full deployment requires the production image")
         load_secrets(Path("/etc/secrets/buildtrace-runtime.json") if demonstration else SECRET_FILE)
         if args in (["migrate", "check"], ["migrate", "upgrade"]):
             migrate(args[1])

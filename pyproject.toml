@@ -17,16 +17,19 @@ dependencies = [
     "uvicorn[standard]>=0.32,<1",
     "cryptography>=50.0.2,<51",
     "xlsxwriter>=3.2,<4",
-    "reportlab>=4.4,<5",
 ]
 
 [dependency-groups]
+pdf = ["reportlab>=4.4,<5"]
 dev = [
     "openpyxl>=3.1,<4",
     "pypdf>=7.2,<8",
     "pytest>=8.3,<9",
     "ruff>=0.8,<1",
 ]
+
+[tool.uv]
+default-groups = ["dev", "pdf"]
 
 [tool.ruff]
 line-length = 100

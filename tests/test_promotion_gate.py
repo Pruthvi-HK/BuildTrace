@@ -19,7 +19,7 @@ def encode(value):
     return json.dumps(value).encode()
 
 
-def image_fixture(path, image):
+def image_fixture(path, image, *, profile=None):
     with tarfile.open(path, "w") as archive:
 
         def add(name, raw):
@@ -39,6 +39,7 @@ def image_fixture(path, image):
                     "Labels": {
                         "org.opencontainers.image.revision": REVISION,
                         "component": image,
+                        **({"org.buildtrace.profile": profile} if profile else {}),
                     }
                 }
             }
@@ -120,6 +121,17 @@ def bundle(tmp_path):
         raw = encode(
             {
                 "status": "passed",
+                **(
+                    {
+                        "pillow": {
+                            "advisory": gate.PILLOW_ADVISORY,
+                            "status": "not_affected",
+                            "installed_version": "13.1.0",
+                        }
+                    }
+                    if kind == "independent-advisory-review"
+                    else {}
+                ),
                 "revision": REVISION,
                 "reference": "synthetic",
                 "images": {name: data["digest"] for name, data in manifest["images"].items()},
@@ -185,3 +197,23 @@ def test_promotion_evidence(bundle, fault):
     else:
         with pytest.raises((ValueError, FileNotFoundError, InvalidSignature)):
             gate.authorize(path, trust, NOW)
+
+
+def test_independently_known_pillow_finding_requires_exception_even_if_scan_omits_it(bundle):
+    path, trust, manifest, sign = bundle
+    name = "independent-advisory-review"
+    evidence = json.loads((path / f"{name}.json").read_bytes())
+    evidence["pillow"]["installed_version"] = "13.0.0"
+    raw = encode(evidence)
+    (path / f"{name}.json").write_bytes(raw)
+    manifest["evidence"][name] = gate.digest(raw)
+    sign()
+    with pytest.raises(ValueError, match="required finding disposition is absent"):
+        gate.authorize(path, trust, NOW)
+
+
+def test_demonstration_image_cannot_enter_production_promotion(tmp_path):
+    archive = tmp_path / "demo.oci.tar"
+    digest, _ = image_fixture(archive, "backend", profile="demonstration")
+    with pytest.raises(ValueError, match="requires a production image"):
+        gate.image_config(archive, digest, REVISION)

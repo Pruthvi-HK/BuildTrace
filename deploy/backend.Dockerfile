@@ -6,10 +6,18 @@ COPY --from=uv /uv /bin/uv
 WORKDIR /app
 ENV UV_PYTHON_DOWNLOADS=never UV_NO_CACHE=1
 COPY pyproject.toml uv.lock ./
-RUN uv sync --locked --no-dev --no-install-project
+ARG BUILDTRACE_IMAGE_PROFILE=production
+RUN case "$BUILDTRACE_IMAGE_PROFILE" in \
+      production) uv sync --locked --no-dev --no-install-project ;; \
+      demonstration) uv sync --locked --no-default-groups --no-install-project \
+        && .venv/bin/python -c 'from importlib.util import find_spec; assert not any(map(find_spec, ("PIL", "reportlab")))' ;; \
+      *) exit 2 ;; \
+    esac
 
 FROM ${PYTHON_IMAGE}
 ARG RELEASE_SHA
+ARG BUILDTRACE_IMAGE_PROFILE=production
+LABEL org.buildtrace.profile=${BUILDTRACE_IMAGE_PROFILE}
 LABEL org.opencontainers.image.revision=${RELEASE_SHA}
 WORKDIR /app
 # The runtime starts the locked virtual environment and never installs packages.

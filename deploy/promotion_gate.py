@@ -12,7 +12,17 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 IMAGES = ("backend", "frontend")
 ROLES = ("security", "release")
-EVIDENCE = ("application-ci", "deployment", "staging", "browser-accessibility", "operations")
+EVIDENCE = (
+    "application-ci",
+    "deployment",
+    "staging",
+    "browser-accessibility",
+    "operations",
+    "independent-advisory-review",
+)
+PILLOW_ADVISORY = "CVE-2026-137940"
+PILLOW_ADVISORY_IDS = {PILLOW_ADVISORY, "GHSA-rr9w-vmjp-9cg9"}
+BLOCKED_PILLOW_VERSION = "13.0.0"
 PINNED_SCANNER = "sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36"
 REQUIRED_DISPOSITION_FIELDS = ("exposure", "controls", "residual_risk", "remediation")
 DIGEST = re.compile(r"sha256:[a-f0-9]{64}")
@@ -75,6 +85,10 @@ def image_config(archive, expected_digest, revision):
         runtime = platform[0]["digest"]
         config = blob(runtime)["config"]["digest"]
         labels = blob(config)["config"]["Labels"]
+        require(
+            labels.get("org.buildtrace.profile", "production") == "production",
+            "Production promotion requires a production image",
+        )
         require(labels["org.opencontainers.image.revision"] == revision, "OCI revision mismatch")
         predicates = {
             layer.get("annotations", {}).get("in-toto.io/predicate-type")
@@ -87,6 +101,12 @@ def image_config(archive, expected_digest, revision):
             "SBOM and provenance descriptors required",
         )
         return config
+
+
+def finding_key(image, image_digest, advisory, package, version):
+    if advisory in PILLOW_ADVISORY_IDS and package.lower() == "pillow":
+        advisory, package = PILLOW_ADVISORY, "pillow"
+    return image, image_digest, advisory, package, version
 
 
 def authorize(directory, trust, now):
@@ -129,9 +149,9 @@ def authorize(directory, trust, now):
         for row in results:
             for finding in row.get("Vulnerabilities") or []:
                 identifier = finding["VulnerabilityID"]
-                if finding["Severity"] in ("HIGH", "CRITICAL") or identifier == "CVE-2026-137940":
+                if finding["Severity"] in ("HIGH", "CRITICAL") or identifier in PILLOW_ADVISORY_IDS:
                     required.add(
-                        (
+                        finding_key(
                             image,
                             image_digest,
                             identifier,
@@ -152,11 +172,33 @@ def authorize(directory, trust, now):
             and attestation["reference"].strip(),
             f"Incomplete release evidence: {item}",
         )
+        if item == "independent-advisory-review":
+            pillow = attestation["pillow"]
+            require(
+                pillow["advisory"] == PILLOW_ADVISORY
+                and pillow["status"] in {"affected", "not_affected"}
+                and isinstance(pillow["installed_version"], str)
+                and pillow["installed_version"].strip(),
+                "Independent Pillow disposition is incomplete",
+            )
+            if (
+                pillow["status"] == "affected"
+                or pillow["installed_version"] == BLOCKED_PILLOW_VERSION
+            ):
+                required.add(
+                    (
+                        "backend",
+                        approved_images["backend"],
+                        PILLOW_ADVISORY,
+                        "pillow",
+                        pillow["installed_version"],
+                    )
+                )
 
     decisions = {}
     for decision in manifest["dispositions"]:
-        key = tuple(
-            decision[field] for field in ("image", "digest", "advisory", "package", "version")
+        key = finding_key(
+            *(decision[field] for field in ("image", "digest", "advisory", "package", "version"))
         )
         require(key not in decisions, "Duplicate release disposition")
         decisions[key] = decision

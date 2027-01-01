@@ -304,7 +304,7 @@ with Session(engine) as session:
         request(task_url, token=student)
         request(task_url, 404, token=outsider)
         request(f"{API}/dashboard/personal", token=lead)
-        for fmt in ("csv", "xlsx", "pdf"):
+        for fmt in ("csv", "xlsx"):
             headers, data = request(
                 f"{API}/reports/personal/export/{fmt}", method="POST", token=lead
             )
@@ -334,6 +334,7 @@ with Session(engine) as session:
             ("GET", f"{project}/integrations/github"),
             ("POST", f"{API}/integrations/github/webhook"),
             ("POST", f"{project}/reports/evidence/preview"),
+            ("POST", f"{API}/reports/personal/export/pdf"),
         ]
         for method, path in disabled:
             request(path, 403, method=method, token=lead, body={} if method == "POST" else None)

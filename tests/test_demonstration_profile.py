@@ -98,3 +98,18 @@ def test_restricted_service_entry_rejects_before_session_access(monkeypatch):
     with pytest.raises(HTTPException) as recovery:
         recover_orphaned_evidence(database_engine=None)
     assert recovery.value.status_code == 403
+
+
+def test_pdf_download_is_rejected_before_data_access(monkeypatch):
+    from backend.app.report_routes import _download
+
+    monkeypatch.setattr(
+        demonstration, "get_settings", lambda: SimpleNamespace(app_environment="demonstration")
+    )
+
+    def load():
+        raise AssertionError("source data accessed for disabled PDF format")
+
+    with pytest.raises(HTTPException) as blocked:
+        _download(None, None, "project", None, "progress", "pdf", load, load)
+    assert blocked.value.status_code == 403

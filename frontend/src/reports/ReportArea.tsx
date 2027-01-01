@@ -14,7 +14,9 @@ const dated = ['tasks', 'deadlines', 'evidence', 'reviews', 'membership', 'activ
 export function ReportArea({ project, api, projects }: {
   project: string; api: ReturnType<typeof projectReports>; projects: ProjectApi
 }) {
-  const evidence = useDeployment()?.evidence ?? true
+  const deployment = useDeployment()
+  const evidence = deployment?.evidence ?? true
+  const formats: Format[] = deployment?.profile === 'demonstration' ? ['csv', 'xlsx'] : ['csv', 'xlsx', 'pdf']
   const [category, select] = useState<Category>('progress')
   const [filters, apply] = useState<Record<string, unknown>>({})
   const [offset, page] = useState(0)
@@ -109,7 +111,7 @@ export function ReportArea({ project, api, projects }: {
     {report.state === 'error' && <ReadError error={report.error} retry={() => refresh(revision + 1)} />}
     {report.state === 'ready' && <section aria-labelledby="report-title">
       <div className="report-heading"><h2 id="report-title">{report.data.title}</h2>
-        <div className="report-actions">{(['csv', 'xlsx', 'pdf'] as const).map((format) =>
+        <div className="report-actions">{formats.map((format) =>
           <Button key={format} disabled={busy} onClick={() => void download(format)}>Download {format.toUpperCase()}</Button>)}</div>
       </div>
       <p>The preview shows 25 records per page. Downloads include all matching records up to 500.</p>

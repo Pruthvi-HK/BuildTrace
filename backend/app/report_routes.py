@@ -11,6 +11,7 @@ from fastapi import APIRouter, HTTPException, Query, Response
 from sqlmodel import Session
 
 from backend.app.dashboard_routes import PERSONAL_PROJECT_BUDGET, organization_dashboard
+from backend.app.demonstration import require_full_deployment
 from backend.app.dependencies import CurrentUser, SessionDep
 from backend.app.organization_services import _authorize, _lock_org
 from backend.app.report_catalogue import MAX_ROWS, Catalogue, Filters, Snapshot, materialize
@@ -82,6 +83,8 @@ def _download(
     load: Callable[[], Snapshot],
     reauthorize: Callable[[], UUID | tuple[UUID, ...] | None],
 ):
+    if format == "pdf":
+        require_full_deployment()
     if not render_slots.acquire(blocking=False):
         raise HTTPException(503, "Report generation is busy. Try again shortly.")
     outcome = "failed"
