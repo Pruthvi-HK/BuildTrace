@@ -20,6 +20,12 @@ ARG BUILDTRACE_IMAGE_PROFILE=production
 LABEL org.buildtrace.profile=${BUILDTRACE_IMAGE_PROFILE}
 LABEL org.opencontainers.image.revision=${RELEASE_SHA}
 WORKDIR /app
+# Patch the Alpine portfolio runtime against the findings on the pinned base.
+RUN if [ "$BUILDTRACE_IMAGE_PROFILE" = demonstration ] && [ -f /etc/alpine-release ]; then \
+      apk add --no-cache --upgrade \
+        'busybox>=1.38.0-r12' 'busybox-binsh>=1.38.0-r12' \
+        'ssl_client>=1.38.0-r12' 'sqlite-libs>=3.54.1-r2'; \
+    fi
 # The runtime starts the locked virtual environment and never installs packages.
 RUN python -m pip uninstall --yes pip
 ENV PATH="/app/.venv/bin:$PATH" PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 HOME=/tmp

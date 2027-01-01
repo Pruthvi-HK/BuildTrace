@@ -118,3 +118,16 @@ The guarded seed is `python -m deploy.portfolio_seed`. Apply the accepted Postgr
 Use the reviewed commit's **Deployment verification** manual run with `restricted_demo` selected. This uses the separately pinned Alpine backend, keeps ordinary production builds unchanged, and retains report artifacts even if the public candidate scan gate rejects a high or critical finding. Transfer the passing attested backend archive to the intended registry using digest-preserving tooling, and compare the registry digest with the workflow build metadata. Use the approved digest as the Render image reference. Use the Render Free instance, the supported `demonstration-api` command, its assigned port, `/ready`, `APP_ENVIRONMENT=demonstration`, `PORTFOLIO_GUEST_ID=<printed UUID>`, `DATABASE_POOL_SIZE=4`, `EVIDENCE_SCANNER_MODE=disabled`, `DEMONSTRATION_API_ORIGIN` set to the exact Render HTTPS origin, and `FRONTEND_ORIGIN` set to the exact Pages HTTPS origin. Set `BUILDTRACE_TRUSTED_PROXY` to the verified Render ingress peer IPv4 address only after verifying forwarded HTTPS and probe behavior. Configure the restricted Neon URL and separate JWT, identity HMAC and rate-limit HMAC keys in the protected runtime file. Keep automatic deployments, worker processes, and integrations disabled.
 
 Build the Cloudflare Pages Direct Upload assets with `VITE_API_ORIGIN` set to the accepted Render HTTPS origin. Under `frontend`, run `npm ci` followed by `npm run build`. Upload `frontend/dist` after checking the generated CSP, SPA entry and fingerprinted assets. The public landing action reads **Explore the demo** and discloses the read-only synthetic scope. Verify the actual `pages.dev` origin on desktop and mobile, both project types, milestones, task comments, project dashboards and exports. Verify direct API attempts to change records are rejected. Use provider-issued hostnames and free plans without paid registry features or metered overages. Actual provider ingress, account eligibility and public URL require owner-side acceptance.
+
+
+### Alpine portfolio security correction
+
+The restricted-demo scan for commit `08a1ff3fbf928b7fcd1e82b66bd534ec6fc21857` found six high findings and no critical findings in the Alpine backend. The reviewed report is from [Deployment verification](https://github.com/Pruthvi-HK/BuildTrace/actions/runs/53162497900).
+
+| Advisory | Runtime packages | Original | Minimum fixed |
+| --- | --- | --- | --- |
+| CVE-2026-124747 | busybox, busybox-binsh, ssl_client | 1.38.0-r9 | 1.38.0-r12 |
+| CVE-2026-119586 | sqlite-libs | 3.54.1-r0 | 3.54.1-r1 |
+| CVE-2026-154739 and CVE-2026-154740 | sqlite-libs | 3.54.1-r0 | 3.54.1-r2 |
+
+The portfolio Docker build requests the patched package floors from the official repositories configured by the pinned Alpine image. A local build resolved the BusyBox packages to `1.38.0-r13` and SQLite to `3.54.1-r2`. This package step applies only to Alpine demonstration builds. Release decisions use the final exact-commit scan and its digest. Any high or critical finding still fails the workflow. [Alpine security tracker](https://security.alpinelinux.org/)
