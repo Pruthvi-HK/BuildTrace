@@ -1,3 +1,4 @@
+import { useDeployment } from '../api/deployment-context'
 import type { ApiClient } from '../api/client'
 import { lazy, Suspense, useCallback, useState } from 'react'
 import type { ReactNode } from 'react'
@@ -264,6 +265,7 @@ function TaskDetail({ view, resource, groups, relatedReady }: { view: View; reso
   const { api, project, link, version, refresh, members } = view
   const load = useCallback((signal: AbortSignal) => api.task(project.id, resource, signal), [api, project.id, resource])
   const item = useWorkspaceRead(load, version)
+  const deployment = useDeployment()
   const [showGithub, setShowGithub] = useState(false)
   const task = item.state === 'ready' ? item.data : undefined
   const scopedCollaboration = item.state === 'error' && item.error instanceof ApiError && item.error.status === 404
@@ -290,9 +292,10 @@ function TaskDetail({ view, resource, groups, relatedReady }: { view: View; reso
         </dl>
       </details>
     </section>}
-    {(task || scopedCollaboration) && <TaskEvidence ctx={{ ...view, api: view.evidence, projectId: project.id }} taskId={resource} assignee={task?.assignee} />}
+    {(deployment?.evidence ?? true) && (task || scopedCollaboration) && <TaskEvidence ctx={{ ...view, api: view.evidence, projectId: project.id }} taskId={resource} assignee={task?.assignee} />}
+    {deployment?.evidence === false && <p className="org-meta">Evidence and reviews are unavailable in this demonstration.</p>}
     <CollaborationPanel view={view} taskId={resource} task={task} groups={groups} fallback={scopedCollaboration} />
-    {task && <details className="org-section" onToggle={(event) => setShowGithub(event.currentTarget.open)}>
+    {task && (deployment?.github ?? true) && <details className="org-section" onToggle={(event) => setShowGithub(event.currentTarget.open)}>
       <summary>GitHub links</summary>
       {showGithub && <Suspense fallback={<Skeleton label="Loading GitHub links" />}>
         <TaskGithub key={task.id + ':' + view.self.id} api={view.github} project={project.id} task={task.id}

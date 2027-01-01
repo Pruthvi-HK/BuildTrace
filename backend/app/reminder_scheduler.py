@@ -6,6 +6,7 @@ from sqlalchemy import case, func, literal, text
 from sqlalchemy.dialects.postgresql import insert
 from sqlmodel import Session, select
 
+from backend.app.demonstration import require_full_deployment
 from backend.app.models import Milestone, Task
 from backend.app.notification_models import NotificationEvent
 from backend.app.notification_policy import (
@@ -80,6 +81,7 @@ def _queue_candidates(session: Session, *, tasks: bool, limit: int) -> int:
 
 def evaluate_reminders(engine, limit: int = 20) -> dict[str, int]:
     """Queue no more than limit task and limit milestone occurrences per call."""
+    require_full_deployment()
     if not 1 <= limit <= 100:
         raise ValueError("Reminder limit must be between 1 and 100 per resource")
     with Session(engine) as session, session.begin():

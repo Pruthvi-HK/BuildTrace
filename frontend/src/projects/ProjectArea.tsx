@@ -1,3 +1,4 @@
+import { useDeployment } from '../api/deployment-context'
 import type { ApiClient } from '../api/client'
 import type { ReportRoute } from '../reports/api'
 import { lazy, Suspense, useCallback, useEffect, useState } from 'react'
@@ -236,6 +237,9 @@ function ProjectDetail({ github, api, accountId, id, section, resource, link, na
     document.addEventListener('visibilitychange', refresh)
     return () => document.removeEventListener('visibilitychange', refresh)
   }, [operation])
+  const deployment = useDeployment()
+  const evidence = deployment?.evidence ?? true
+  const development = deployment?.github ?? true
   const self = read.state === 'ready' ? read.data.members.find((row) =>
     row.id === read.data.project.membershipId && row.userId === accountId) : undefined
   if (read.state === 'loading') return <><h1>Project</h1><Skeleton label="Checking project access" /></>
@@ -270,11 +274,12 @@ function ProjectDetail({ github, api, accountId, id, section, resource, link, na
         <span>{roleLabel(project.type, self.role)}</span><strong>{project.archivedAt ? 'Archived' : 'Active'}</strong></div>
     </header>
     <nav className="org-sections" aria-label="Project sections">{projectSections.filter((page) => page !== 'submissions' &&
-      (page !== 'templates' || self.role === 'leader') && (page !== 'review-queue' || canAccessReviewQueue(self.role))).map((page) =>
+      (page !== 'templates' || self.role === 'leader') && (page !== 'review-queue' || evidence && canAccessReviewQueue(self.role)) &&
+      (page !== 'development' || development)).map((page) =>
       <span key={page}>{link(projectPath(project.id, page), sections[page], section === page)}</span>)}</nav>
     {notice && <p className="org-notice" role="status">{notice}</p>}
     {(project.archivedAt || organization?.state === 'archived') && <p className="org-notice">Archived records are read-only.</p>}
-    {section === 'development' && <Suspense fallback={<Skeleton label="Loading development workspace" />}>
+    {section === 'development' && development && <Suspense fallback={<Skeleton label="Loading development workspace" />}>
       <DevelopmentArea key={project.id + ':' + self.id} api={github} project={project.id} leader={self.role === 'leader'} writable={writable} />
     </Suspense>}
     {section === 'overview' && <ProjectOverview api={api} project={project} members={members} self={self} link={link} organizationName={organization?.name} />}
@@ -284,12 +289,14 @@ function ProjectDetail({ github, api, accountId, id, section, resource, link, na
     {(section === 'tasks' || section === 'milestones' || section === 'templates') && <WorkArea
       github={github} api={api.work} collaboration={api.collaboration} evidence={api.evidence} project={project} members={members} self={self} writable={!project.archivedAt && (!organization || organization.state === 'active')}
       section={section} resource={resource} link={link} navigate={navigate} />}
-    {section === 'review-queue' && (self.role === 'student' ? <p>Review queue unavailable for your project role.</p> :
+    {section === 'review-queue' && evidence && (self.role === 'student' ? <p>Review queue unavailable for your project role.</p> :
       <ReviewQueue ctx={{ api: api.evidence, projectId: project.id, self, members, link, navigate,
         writable: !project.archivedAt && (!organization || organization.state === 'active') }} taskId={resource} />)}
-    {section === 'submissions' && resource && <SubmissionDetail submissionId={resource}
+    {section === 'submissions' && evidence && resource && <SubmissionDetail submissionId={resource}
       ctx={{ api: api.evidence, taskApi: api.work.task, projectId: project.id, self, members, link, navigate,
         writable: !project.archivedAt && (!organization || organization.state === 'active') }} />}
+    {(!evidence && (section === 'review-queue' || section === 'submissions') || !development && section === 'development') &&
+      <p className="org-notice">This section is unavailable in the restricted demonstration.</p>}
     {section === 'settings' && <section className="org-section">
       <h2>Project settings</h2>
       <dl className="project-facts">

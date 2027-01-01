@@ -1,4 +1,5 @@
-﻿import { useCallback, useState } from 'react'
+import { useDeployment } from '../api/deployment-context'
+import { useCallback, useState } from 'react'
 import type { Organization } from '../api/contracts'
 import { Button, Skeleton } from '../ui/Primitives'
 import type { OrganizationApi, Member } from './api'
@@ -9,6 +10,7 @@ import { canManageMember, formatDate, roleName, useWorkspaceRead } from './state
 export type SectionProps = { org: Organization; api: OrganizationApi; revision: number; open: (action: Operation) => void }
 
 export function Members({ org, api, revision, open, history = false }: SectionProps & { history?: boolean }) {
+  const demonstration = useDeployment()?.profile === 'demonstration'
   const [query, setQuery] = useState('')
   const [retry, setRetry] = useState(0)
   const load = useCallback((signal: AbortSignal) => api.members(org.id, signal, history), [api, org.id, history])
@@ -22,7 +24,7 @@ export function Members({ org, api, revision, open, history = false }: SectionPr
     if (active) choices.push({ value: 'suspend', label: 'Suspend membership' })
     if (org.state === 'active') {
       if (!active) choices.push({ value: 'restore', label: 'Restore membership' })
-      choices.push({ value: 'offboard', label: 'Offboard permanently' })
+      if (!demonstration) choices.push({ value: 'offboard', label: 'Offboard permanently' })
       if (org.role === 'owner' && active) choices.push({ value: 'transfer', label: 'Transfer ownership' })
       if (org.role === 'owner') choices.push({ value: 'role', label: member.role === 'member' ? 'Make administrator' : 'Make member' })
     }

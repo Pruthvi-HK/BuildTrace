@@ -35,3 +35,19 @@
   .account-sheet { gap: 1rem; }
   .account-links { display: grid; gap: .9rem; }
 }
+.demonstration-note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: .2rem .65rem;
+  margin: 0 0 1rem;
+  padding: .45rem .75rem;
+  border-inline-start: 2px solid var(--brand-mark);
+  background: var(--rail);
+  color: var(--muted);
+  font-size: .875rem;
+}
+
+.demonstration-note strong {
+  color: var(--accent-text);
+}

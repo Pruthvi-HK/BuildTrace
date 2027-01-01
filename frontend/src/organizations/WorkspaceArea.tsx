@@ -1,3 +1,4 @@
+import { useDeployment } from '../api/deployment-context'
 import { useCallback, useEffect, useState } from 'react'
 import type { ReactNode } from 'react'
 import { ApiError } from '../api/client'
@@ -26,6 +27,7 @@ const code: Field = { name: 'code', label: 'Invitation code', type: 'token', min
 function Directory({ directory, link, refresh }: {
   directory: ReturnType<typeof useWorkspaceDirectory>; link: Link; refresh: () => void
 }) {
+  const invitations = useDeployment()?.account_delivery ?? true
   const [query, setQuery] = useState('')
   const [state, setState] = useState('all')
   if (directory.state === 'loading') return <Skeleton label="Loading workspaces" />
@@ -46,7 +48,7 @@ function Directory({ directory, link, refresh }: {
         <RecordCell label="Your role">{row.role ? roleName[row.role] : 'Unavailable'}</RecordCell><RecordCell label="Status" className="capitalize">{row.state}</RecordCell>
       </tr>)}
     </Register> : <p>{directory.data.length ? 'No organizations match these filters.' : 'You have no organization memberships.'}</p>}
-    <div className="org-links">{link('/independent', 'Independent workspace')}{link('/accept-invitation', 'Accept invitation')}</div>
+    <div className="org-links">{link('/independent', 'Independent workspace')}{invitations && link('/accept-invitation', 'Accept invitation')}</div>
   </section>
 }
 
@@ -124,6 +126,7 @@ function Invitations({ org, api, open, receipts, remember }: SectionProps & {
 function OrganizationView({ id, section, api, refresh, link }: {
   id: string; section: OrganizationSection; api: OrganizationApi; refresh: () => void; link: Link
 }) {
+  const invitations = useDeployment()?.account_delivery ?? true
   const [revision, setRevision] = useState(0)
   const [operation, setOperation] = useState<Operation>()
   const [receipt, setReceipt] = useState<Invitation>()
@@ -174,7 +177,7 @@ function OrganizationView({ id, section, api, refresh, link }: {
       <strong className="capitalize">{org.state}</strong>
     </div></header>
     <nav className="org-sections" aria-label="Organization sections">
-      {organizationSections.filter((item) => !['history', 'invitations', 'settings'].includes(item) || canManage(org)).map((item) =>
+      {organizationSections.filter((item) => invitations || item !== 'invitations').filter((item) => !['history', 'invitations', 'settings'].includes(item) || canManage(org)).map((item) =>
         <span key={item}>{link(organizationPath(org.id, item), labels[item], section === item)}</span>)}
     </nav>
     {notice && <p className="account-note org-notice" role="status">{notice}</p>}
@@ -194,7 +197,8 @@ function OrganizationView({ id, section, api, refresh, link }: {
     {section === 'history' && canManage(org) && <Members {...props} history />}
     {(section === 'departments' || section === 'teams') && <Divisions {...props} kind={section} />}
     {section === 'settings' && canManage(org) && <Settings {...props} />}
-    {section === 'invitations' && canManage(org) && <Invitations {...props} receipts={receipt ? [receipt] : []} remember={setReceipt} />}
+    {section === 'invitations' && invitations && canManage(org) && <Invitations {...props} receipts={receipt ? [receipt] : []} remember={setReceipt} />}
+    {section === 'invitations' && !invitations && <p className="org-notice">Email invitations are unavailable in this demonstration.</p>}
     {['settings', 'history', 'invitations'].includes(section) && !canManage(org) &&
       <p className="org-notice" role="status">This section is unavailable for your organization role.</p>}
     {operation && <OperationDialog operation={operation} close={() => setOperation(undefined)} />}
@@ -205,6 +209,10 @@ export function WorkspaceArea({ path, api, directory, link, navigate, refresh, c
   path: WorkspaceRoute; api: OrganizationApi; directory: ReturnType<typeof useWorkspaceDirectory>
   link: Link; navigate: Navigate; refresh: () => void; claimed: () => void
 }) {
+  const invitations = useDeployment()?.account_delivery ?? true
+  if (!invitations && (path === '/accept-invitation' || path === '/claim-invitation')) {
+    return <section className="org-section"><h1>Invitations unavailable</h1><p>Email invitations are unavailable in this demonstration.</p>{link('/organizations', 'Back to workspaces')}</section>
+  }
   const context = organizationContext(path)
   if (context) return <OrganizationView key={path} id={context.id} section={context.section} api={api} refresh={refresh} link={link} />
   const title = path === '/organizations/new' ? 'Create organization' : path === '/independent' ? 'Independent workspace' :

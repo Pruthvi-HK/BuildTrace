@@ -7,6 +7,7 @@ from sqlmodel import Session
 
 from backend.app.authorization import bind_principal, require_account_eligible
 from backend.app.db import get_session
+from backend.app.demonstration import demonstration_account_allowed, is_demonstration
 from backend.app.security import AuthenticatedPrincipal, decode_access_token
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/v1/auth/login")
@@ -18,7 +19,9 @@ def get_current_user(
 ) -> AuthenticatedPrincipal:
     try:
         principal = decode_access_token(token)
-        require_account_eligible(session, principal.user_id, principal=principal)
+        user = require_account_eligible(session, principal.user_id, principal=principal)
+        if is_demonstration() and not demonstration_account_allowed(user.email):
+            raise jwt.InvalidTokenError("Account is unavailable")
         bind_principal(session, principal)
         # Preliminary authentication must not leave a transaction or lock held
         # while the protected service starts its authoritative transaction.

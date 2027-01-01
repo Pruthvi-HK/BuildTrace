@@ -17,6 +17,7 @@ import type { Route } from './routes'
 import { organizationContext, workspaceRoute } from '../organizations/routes'
 import { useWorkspaceRead, useWorkspaceDirectory } from '../organizations/state'
 import { WorkspaceSelector } from '../organizations/WorkspaceSelector'
+import { useDeployment } from '../api/deployment-context'
 import '../organizations/workspace.css'
 import './account.css'
 
@@ -45,6 +46,11 @@ const redemptionRoutes = {
 } satisfies Partial<Record<Route, { purpose: Recovery; title: string; action: string; request: Route }>>
 
 export function AccountApp() {
+  const deployment = useDeployment()
+  const demo = deployment?.profile === 'demonstration'
+  const accountDelivery = deployment?.account_delivery ?? true
+  const notificationEnabled = deployment?.notifications ?? true
+  const githubEnabled = deployment?.github ?? true
   const [path, setPath] = useState(() => window.location.pathname)
   const [session, setSession] = useState<Session>({ state: 'signed-out' })
   const [controller] = useState(() => createSession(setSession))
@@ -61,8 +67,8 @@ export function AccountApp() {
   const accountId = account?.id
   const [countRevision, setCountRevision] = useState(0)
   const refreshCount = useCallback(() => setCountRevision((value) => value + 1), [])
-  const loadCount = useCallback((signal: AbortSignal) => accountId
-    ? controller.notifications.count(signal) : Promise.resolve(undefined), [controller, accountId])
+  const loadCount = useCallback((signal: AbortSignal) => accountId && notificationEnabled
+    ? controller.notifications.count(signal) : Promise.resolve(undefined), [controller, accountId, notificationEnabled])
   const count = useWorkspaceRead(loadCount, countRevision)
   const unread = count.state === 'ready' ? count.data : undefined
   useEffect(() => {
@@ -113,13 +119,21 @@ export function AccountApp() {
   }
 
   function renderView(): { title: string; body: ReactNode } {
+    if ((!accountDelivery && (view === '/register' || view === '/account-help' ||
+      view === '/change-email' || view === '/confirm-email' ||
+      view && (Object.hasOwn(recoveryRoutes, view) || Object.hasOwn(redemptionRoutes, view)))) ||
+      (demo && (view === '/deactivate' || view === '/anonymize')) ||
+      (!githubEnabled && view === '/account/github') || (!notificationEnabled && view === '/notifications')) {
+      return { title: 'Feature unavailable', body: <p>This feature is unavailable in the restricted demonstration.</p> }
+    }
     if (view === '/login') return { title: 'Sign in to BuildTrace', body: <>
       <AccountForm fields={[email, password]} action="Sign in" operation="login" run={async (data, signal) => {
         if (await controller.login(value(data, email), value(data, password), signal)) {
           navigate(afterLogin(route), '', true)
         }
       }} />
-      <div className="account-links">{link('/account-help', 'Need help signing in?')}{link('/register', 'Create an account')}</div>
+      {accountDelivery ? <div className="account-links">{link('/account-help', 'Need help signing in?')}{link('/register', 'Create an account')}</div>
+        : <p className="account-instruction">Sign in with an individually authorized demonstration account. Ask the demonstration coordinator for access or sign-in help.</p>}
     </> }
 
     if (view === '/register') return { title: 'Create an account', body: <>
@@ -175,12 +189,12 @@ export function AccountApp() {
       <dl className="account-record"><dt>Email address</dt><dd>{account.email}</dd>
         <dt>Account ID</dt><dd className="project-account-id">{account.id}</dd></dl>
       <section className="account-section"><h2>Sign-in details</h2>
-        <p>{link('/account/github', 'GitHub identity')}</p>
-        <ul className="account-actions"><li>{link('/change-password', 'Change password')}</li><li>{link('/change-email', 'Change email address')}</li></ul>
+        {githubEnabled && <p>{link('/account/github', 'GitHub identity')}</p>}
+        <ul className="account-actions"><li>{link('/change-password', 'Change password')}</li>{accountDelivery && <li>{link('/change-email', 'Change email address')}</li>}</ul>
       </section>
-      <section className="account-section"><h2>Account access</h2>
+      {demo ? <p>Email changes, account lifecycle changes and GitHub identity are unavailable in this demonstration.</p> : <section className="account-section"><h2>Account access</h2>
         <ul className="account-actions"><li>{link('/deactivate', 'Deactivate account')}</li><li>{link('/anonymize', 'Anonymize account')}</li></ul>
-      </section>
+      </section>}
     </> }
 
     if (account && view === '/account/github') return { title: 'Connected identity', body:
@@ -233,7 +247,7 @@ export function AccountApp() {
     return { title: 'Page not found', body: link(account ? '/account' : '/login', account ? 'Go to your account' : 'Go to sign in') }
   }
 
-  const notifications = view === '/notifications' && Boolean(account)
+  const notifications = notificationEnabled && view === '/notifications' && Boolean(account)
   const report = view && reportRoute(view)
   const dashboard = view && dashboardRoute(view)
   const workspace = view && workspaceRoute(view)
@@ -253,7 +267,7 @@ export function AccountApp() {
       { label: 'Projects', icon: 'projects', current: Boolean(project), action: () => navigate('/projects') },
       { label: 'Account settings', icon: 'lock', current: protectedPage && !workspace && !project && !dashboard && !notifications && !report, action: () => navigate('/account') },
     ] : undefined}
-    notification={account && <Button variant="quiet" icon="bell" aria-current={notifications ? 'page' : undefined}
+    notification={account && notificationEnabled && <Button variant="quiet" icon="bell" aria-current={notifications ? 'page' : undefined}
       aria-label={unread === undefined ? 'Notifications' : `Notifications, ${unread} unread`}
       onClick={() => { refreshCount(); navigate('/notifications') }}>{unread ? (unread > 99 ? '99+' : unread) : null}</Button>}
     account={account && <details className="account-menu">
@@ -269,6 +283,7 @@ export function AccountApp() {
         <Button variant="quiet" onClick={() => finish('Signed out on this device.')}>Sign out</Button>
       </div>
     </details>}>
+    {demo && <p className="demonstration-note"><strong>Restricted demonstration</strong> <span>Real application services with synthetic data.</span></p>}
     {notifications && account ? <div className="org-workspace" tabIndex={-1} key={account.id + ':notifications'}>
       <RouteErrorBoundary><Suspense fallback={<Skeleton label="Loading notifications" />}>
         <NotificationArea api={controller.notifications} link={link} refreshCount={refreshCount} />

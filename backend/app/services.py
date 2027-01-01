@@ -18,6 +18,7 @@ from backend.app.authorization import (
     require_account_eligible,
 )
 from backend.app.config import get_settings
+from backend.app.demonstration import require_full_deployment
 from backend.app.evidence_db import configure_evidence_transaction, is_evidence_database_timeout
 from backend.app.models import (
     Department,
@@ -689,6 +690,7 @@ def _require_no_assigned_tasks(session: Session, project_id: UUID, user_id: UUID
 
 
 def register_user(session: Session, email: str, password_hash: str) -> User:
+    require_full_deployment()
     from backend.app.account_security import (
         AccountSecurityUnavailable,
         get_or_create_email_identity,
@@ -1738,6 +1740,7 @@ def authorize_evidence_submission(
     session: Session, actor_id: UUID, project_id: UUID, task_id: UUID
 ) -> None:
     """Cheap authorization gate run before multipart data is parsed or staged."""
+    require_full_deployment()
     try:
         configure_evidence_transaction(session)
         project, membership = _project_for_active_member(session, project_id, actor_id)
@@ -1832,6 +1835,7 @@ def create_evidence_submission(
     storage: PrivateEvidenceStorage,
 ) -> EvidenceSubmissionRead:
     """Promote staged bytes, reauthorize under project lock, and commit atomically."""
+    require_full_deployment()
     promoted: list[StagedEvidenceFile] = []
     try:
         for staged in staged_files:
@@ -1984,6 +1988,7 @@ def list_evidence_submissions(
     limit: int,
     offset: int,
 ) -> EvidenceSubmissionPage:
+    require_full_deployment()
     _project, membership = _authorized_evidence_scope(session, project_id, actor_id)
     task = session.exec(
         select(Task).where(Task.id == task_id, Task.project_id == project_id)
@@ -2030,6 +2035,7 @@ def list_evidence_submissions(
 def get_evidence_submission(
     session: Session, project_id: UUID, actor_id: UUID, submission_id: UUID
 ) -> EvidenceSubmissionRead:
+    require_full_deployment()
     _project, membership = _authorized_evidence_scope(session, project_id, actor_id)
     row = session.exec(
         select(EvidenceSubmission, EvidenceReview.decision)
@@ -2056,6 +2062,7 @@ def create_evidence_review(
     data: EvidenceReviewCreate,
 ) -> EvidenceReviewRead:
     """Create a final review, serializing with project and membership changes."""
+    require_full_deployment()
     try:
         configure_evidence_transaction(session)
         _active_review_actor(session, actor_id)
@@ -2141,6 +2148,7 @@ def create_evidence_review(
 def get_evidence_review_history(
     session: Session, project_id: UUID, actor_id: UUID, submission_id: UUID
 ) -> EvidenceReviewHistoryRead:
+    require_full_deployment()
     try:
         _project, membership = _review_read_scope(session, project_id, actor_id)
         submission = session.exec(
@@ -2183,6 +2191,7 @@ def list_pending_evidence_reviews(
     limit: int = 50,
     offset: int = 0,
 ) -> EvidenceReviewQueuePage:
+    require_full_deployment()
     if not 1 <= limit <= 100 or offset < 0:
         raise ValueError("Queue pagination is outside the allowed bounds")
     try:
@@ -2284,6 +2293,7 @@ def get_evidence_download(
     submission_id: UUID,
     file_id: UUID,
 ) -> tuple[EvidenceFile, UUID]:
+    require_full_deployment()
     _project, membership = _authorized_evidence_scope(session, project_id, actor_id)
     row = session.exec(
         select(EvidenceSubmission, EvidenceFile)

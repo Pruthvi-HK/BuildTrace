@@ -1,4 +1,8 @@
-﻿export type ApiErrorKind =
+/// <reference types="vite/client" />
+
+export const externalApiOrigin: string | undefined = import.meta.env?.VITE_API_ORIGIN || undefined
+
+export type ApiErrorKind =
   | 'network' | 'unauthorized' | 'forbidden' | 'not-found'
   | 'conflict' | 'validation' | 'server' | 'invalid-response' | 'invalid-input' | 'rate-limit' | 'unavailable'
 
@@ -79,7 +83,7 @@ export function createApiClient(options: {
     if (body && !encoded) headers.set('Content-Type', 'application/json')
     let response: Response
     try {
-      response = await request(url.pathname + url.search, {
+      response = await request((externalApiOrigin ?? '') + url.pathname + url.search, {
         method, body: encoded ? body : body && JSON.stringify(body),
         headers, signal: requestSignal, redirect: 'error', cache: 'no-store', credentials: 'omit',
       })

@@ -1,3 +1,4 @@
+import { useDeployment } from '../api/deployment-context'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ApiError } from '../api/client'
 import type { ProjectApi } from '../projects/api'
@@ -13,6 +14,7 @@ const dated = ['tasks', 'deadlines', 'evidence', 'reviews', 'membership', 'activ
 export function ReportArea({ project, api, projects }: {
   project: string; api: ReturnType<typeof projectReports>; projects: ProjectApi
 }) {
+  const evidence = useDeployment()?.evidence ?? true
   const [category, select] = useState<Category>('progress')
   const [filters, apply] = useState<Record<string, unknown>>({})
   const [offset, page] = useState(0)
@@ -63,7 +65,7 @@ export function ReportArea({ project, api, projects }: {
       if (Object.hasOwn(catalogue, next)) {
         select(next as Category); page(0); apply({}); announce(''); fail('')
       }
-    }}>{Object.entries(catalogue).map(([name, label]) => <option key={name} value={name}>{label}</option>)}</select></label>}
+    }}>{Object.entries(catalogue).filter(([name]) => evidence || !['evidence', 'reviews'].includes(name)).map(([name, label]) => <option key={name} value={name}>{label}</option>)}</select></label>}
     {category !== 'progress' && <form key={category} className="report-filters" onSubmit={(event) => {
       event.preventDefault()
       if (busy) return

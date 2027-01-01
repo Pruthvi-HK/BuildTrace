@@ -10,6 +10,7 @@ from sqlalchemy.orm import aliased
 from sqlmodel import Session, select
 
 from backend.app.collaboration_models import TaskRelationship
+from backend.app.demonstration import is_demonstration
 from backend.app.dependencies import CurrentUser, SessionDep
 from backend.app.models import (
     Department,
@@ -191,12 +192,15 @@ def _work(
             .limit(ATTENTION_LIMIT)
         ).all()
     ]
+    demonstration = is_demonstration()
     pending, count = (
         _review_links(session, review_ids or [], actor_id, feedback=False)
-        if review_ids is not None
+        if review_ids is not None and not demonstration
         else ([], None)
     )
-    feedback, _ = _review_links(session, ids, actor_id, feedback=True)
+    feedback, _ = (
+        ([], None) if demonstration else _review_links(session, ids, actor_id, feedback=True)
+    )
     return WorkDashboard(
         metrics=metrics,
         active=active,

@@ -1,3 +1,5 @@
+import { useDeployment } from '../api/deployment-context'
+
 import { useCallback, useState } from 'react'
 import type { Route } from '../account/routes'
 import type { ReactNode } from 'react'
@@ -31,6 +33,7 @@ function ReviewList({ items, feedback, link }: { items: Work['pending']; feedbac
 }
 
 function WorkPanels({ work, link, assigned, archived }: { work: Work; link: Link; assigned: boolean; archived: boolean }) {
+  const evidence = useDeployment()?.evidence ?? true
   return <div className="dash-grid">
     <div>
       <section className="dash-section" aria-labelledby="dash-attention">
@@ -50,10 +53,10 @@ function WorkPanels({ work, link, assigned, archived }: { work: Work; link: Link
         <h2 id="dash-reviews">Pending reviews <span className="dash-inline-count">{work.pendingCount}</span></h2>
         <ReviewList items={work.pending} link={link} />
       </section>}
-      <section className="dash-section" aria-labelledby="dash-feedback">
+      {evidence && <section className="dash-section" aria-labelledby="dash-feedback">
         <h2 id="dash-feedback">Feedback on my submissions</h2>
         <ReviewList items={work.feedback} feedback link={link} />
-      </section>
+      </section>}
     </div>
     <section className="dash-section" aria-labelledby="dash-status">
       <h2 id="dash-status">{assigned ? 'Assigned task status' : 'Task status'}</h2>

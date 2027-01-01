@@ -21,6 +21,7 @@ from backend.app.account_security import (
     require_v3,
 )
 from backend.app.config import get_settings
+from backend.app.demonstration import require_full_deployment
 from backend.app.models import (
     AccountLifecycleOperation,
     AccountRecoveryToken,
@@ -330,6 +331,7 @@ def deactivate_account(
     *,
     current_password: str,
 ) -> UUID:
+    require_full_deployment()
     require_v3(session)
     password_snapshot, auth_snapshot = _snapshot_and_verify_password(
         session, principal, current_password
@@ -376,6 +378,7 @@ def anonymize_account(
     *,
     current_password: str,
 ) -> UUID:
+    require_full_deployment()
     require_v3(session)
     password_snapshot, auth_snapshot = _snapshot_and_verify_password(
         session, principal, current_password
@@ -440,6 +443,7 @@ def anonymize_account(
 
 
 def request_reactivation(session: Session, email: str) -> bool:
+    require_full_deployment()
     require_v3(session)
     _set_security_deadlines(session)
     normalized = canonical_email(email)
@@ -477,6 +481,7 @@ def request_reactivation(session: Session, email: str) -> bool:
 
 
 def redeem_reactivation(session: Session, *, raw_token: str, new_password: str) -> None:
+    require_full_deployment()
     require_v3(session)
     replacement = hash_password(new_password)
     try:

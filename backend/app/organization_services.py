@@ -17,6 +17,7 @@ from backend.app.authorization import (
     require_account_eligible,
 )
 from backend.app.config import get_settings
+from backend.app.demonstration import require_full_deployment
 from backend.app.models import (
     Department,
     DepartmentMembershipEpisode,
@@ -449,6 +450,8 @@ def change_member(
     action: str,
     role: OrganizationRole | None = None,
 ) -> OrganizationMembershipEpisode:
+    if action == "offboard":
+        require_full_deployment()
     org = _lock_org(session, organization_id, update=True)
     owner, _ = _lock_owner_and_accounts(session, org, {principal.user_id, target_user_id})
     actor, _, actor_episode = _authorize(
@@ -1161,6 +1164,7 @@ def create_invitation(
     durable: bool = False,
 ) -> OrganizationInvitation:
     """Issue a bound invitation and enqueue delivery in its transaction."""
+    require_full_deployment()
     from backend.app.account_security import (
         canonical_email,
         email_identity_digest,
@@ -1305,6 +1309,7 @@ def cancel_invitation(
     session: Session, org_id: UUID, invitation_id: UUID, principal: AuthenticatedPrincipal
 ) -> OrganizationInvitation:
 
+    require_full_deployment()
     org, actor, episode = _authorize_admin(session, org_id, principal, cancellation=True)
     _require_verified_email(actor)
     row = session.exec(
@@ -1341,6 +1346,7 @@ def cancel_invitation(
 def accept_invitation(
     session: Session, raw_token: str, principal: AuthenticatedPrincipal
 ) -> OrganizationMembershipEpisode:
+    require_full_deployment()
     from backend.app.account_security import email_identity_digest, ensure_email_identity_key
 
     token_digest = hashlib.sha256(raw_token.encode()).digest()
@@ -1468,6 +1474,7 @@ def claim_invitation(
     session: Session, raw_token: str, email: str, new_password: str
 ) -> OrganizationMembershipEpisode:
     """Mailbox-claim path for a pre-registration member invitation."""
+    require_full_deployment()
     from backend.app.account_security import (
         canonical_email,
         email_identity_digest,

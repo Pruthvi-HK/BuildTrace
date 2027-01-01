@@ -38,7 +38,8 @@ def call(*args, data=None, timeout=90):
     if result.returncode:
         # Child diagnostics may include connection strings. Never dump them wholesale.
         category = re.search(
-            r"BuildTrace deployment command failed \(([A-Za-z0-9 ]+)\)", result.stderr
+            r"BuildTrace (?:deployment command|fixture) failed \(([A-Za-z0-9_ ]+)\)",
+            result.stderr,
         )
         detail = category.group(1) if category else "no sanitized service diagnostic"
         for diagnostic in (
@@ -63,7 +64,7 @@ def port():
         return listener.getsockname()[1]
 
 
-def issue_certificates(root):
+def issue_certificates(root, *, frontend_host=None):
     now = datetime.now(UTC)
     ca_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
 
@@ -103,10 +104,13 @@ def issue_certificates(root):
     )
     (root / "database-ca.pem").write_bytes(ca.public_bytes(serialization.Encoding.PEM))
     for label, host in (("ingress", DOMAIN), ("postgres", "database")):
+        names = [x509.DNSName(host)]
+        if label == "ingress" and frontend_host:
+            names.append(x509.DNSName(frontend_host))
         key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
         leaf = (
             builder(host, key, ca.subject)
-            .add_extension(x509.SubjectAlternativeName([x509.DNSName(host)]), critical=False)
+            .add_extension(x509.SubjectAlternativeName(names), critical=False)
             .add_extension(
                 x509.AuthorityKeyIdentifier.from_issuer_public_key(ca_key.public_key()),
                 critical=False,
@@ -155,8 +159,11 @@ def wait_for(check, seconds=60):
     raise RuntimeError(f"Isolated staging service did not converge (last error: {failure})")
 
 
-def run_lab(root, project, *, probe=None):
-    issue_certificates(root)
+def run_lab(root, project, *, probe=None, demonstration=False):
+    if demonstration and (probe is None or not project.startswith("buildtrace-stage97c-")):
+        raise ValueError("A dedicated demonstration lab project is required")
+    database_name = "buildtrace_demonstration" if demonstration else "stage96"
+    issue_certificates(root, frontend_host=probe.frontend_host if demonstration else None)
     https_port, http_port = port(), port()
     ca = root / "database-ca.pem"
     runtime = root / "runtime"
@@ -174,7 +181,7 @@ def run_lab(root, project, *, probe=None):
     (root / "postgres-password").write_text(secrets.token_hex(24), encoding="utf-8")
     for role, password in role_passwords.items():
         url = (
-            f"postgresql+psycopg://stage_{role}:{password}@database/stage96"
+            f"postgresql+psycopg://stage_{role}:{password}@database/{database_name}"
             "?sslmode=verify-full&sslrootcert=/run/secrets/database-ca.pem"
         )
         values = {"DATABASE_URL": url}
@@ -193,7 +200,7 @@ def run_lab(root, project, *, probe=None):
         "BUILDTRACE_WORKER_LOGIN=stage_notification\n", encoding="utf-8"
     )
     (runtime / "migration.env").write_text(
-        "BUILDTRACE_MIGRATION_LOGIN=stage_migration\nBUILDTRACE_MIGRATION_DATABASE=stage96\n",
+        f"BUILDTRACE_MIGRATION_LOGIN=stage_migration\nBUILDTRACE_MIGRATION_DATABASE={database_name}\n",
         encoding="utf-8",
     )
     for name in (
@@ -228,6 +235,9 @@ def run_lab(root, project, *, probe=None):
     )
     override = root / "staging.json"
     services = staging_services(root)
+    if demonstration:
+        services["services"]["database"]["environment"]["POSTGRES_DB"] = database_name
+        probe.prepare(root, services)
     if probe is not None:
         probe.configure(services)
     override.write_text(json.dumps(services), encoding="utf-8")
@@ -257,11 +267,16 @@ def run_lab(root, project, *, probe=None):
     assert volume_id == volume
     restore_volume = f"{volume}-restore"
     try:
-        compose("up", "-d", "--no-deps", "database", "scanner")
+        dependencies = ["database"] if demonstration else ["database", "scanner"]
+        compose("up", "-d", "--no-deps", *dependencies)
         wait_for(lambda: compose("exec", "-T", "database", "pg_isready", "-h", "127.0.0.1"))
-        provision(compose, role_passwords)
+        provision(compose, role_passwords, database_name=database_name)
         verify_roles(compose)
         print("Staging schema and restricted grants verified.", flush=True)
+        if demonstration:
+            probe.seed(compose)
+            probe.run(compose, https_port, ca)
+            return
         call(
             "docker",
             "run",
@@ -458,7 +473,10 @@ def staging_services(root):
     }
 
 
-def provision(compose, passwords):
+def provision(compose, passwords, *, database_name="stage96"):
+    if database_name not in {"stage96", "buildtrace_demonstration"}:
+        raise ValueError("Unrecognized isolated lab database")
+
     def sql(script):
         return compose(
             "exec",
@@ -471,7 +489,7 @@ def provision(compose, passwords):
             "-U",
             "postgres",
             "-d",
-            "stage96",
+            database_name,
             data=script,
         )
 
@@ -480,8 +498,8 @@ def provision(compose, passwords):
             f"CREATE ROLE stage_{role} LOGIN PASSWORD '{password}';"
             for role, password in passwords.items()
         )
-        + """
-        ALTER DATABASE stage96 OWNER TO stage_migration;
+        + f"""
+        ALTER DATABASE {database_name} OWNER TO stage_migration;
         REVOKE CREATE ON SCHEMA public FROM PUBLIC;
         CREATE ROLE buildtrace_protocol_activation_owner NOLOGIN NOINHERIT;
         CREATE ROLE buildtrace_protocol_activation_executor NOLOGIN NOINHERIT;

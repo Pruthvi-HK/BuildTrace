@@ -2,6 +2,8 @@
 
 The INR 0 feasibility assessment records candidate providers and the prerequisites for a restricted synthetic demonstration. This runbook continues to define the production deployment boundary. [Free hosting feasibility](STAGE_9_FREE_HOSTING_FEASIBILITY.md)
 
+The separate restricted demonstration command and hosted frontend settings are documented with the synthetic fixture and promotion prerequisites. [Demonstration profile](STAGE_9_DEMONSTRATION_PROFILE.md)
+
 ## Services and trust boundaries
 
 Use the Linux Compose reference in `deploy/compose.yaml`. Its only published listeners belong to nginx. The frontend serves Vite's built files on the edge network. The API listens on a private backend bridge and accepts Uvicorn proxy headers from the ingress IP alone. Ingress overwrites the client forwarding headers. Set a non-overlapping subnet and matching proxy address. Never publish the API or attach unrelated workloads to either bridge.

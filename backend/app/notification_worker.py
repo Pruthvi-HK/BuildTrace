@@ -11,6 +11,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.engine import Engine
 from sqlmodel import Session, select
 
+from backend.app.demonstration import require_full_deployment
 from backend.app.models import Membership, OrganizationState, Task, User
 from backend.app.notification_models import (
     NotificationEvent,
@@ -230,6 +231,7 @@ def _process(session: Session, key: tuple[UUID, UUID]) -> str:
 
 
 def process_notification_batch(engine: Engine, limit: int = 20) -> dict[str, int]:
+    require_full_deployment()
     from backend.app.worker_metrics import stop_requested
 
     if not 1 <= limit <= 100:

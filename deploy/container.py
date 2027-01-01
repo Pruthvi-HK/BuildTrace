@@ -20,8 +20,8 @@ SECRET_FILE = Path("/run/secrets/runtime")
 MIGRATION_LOCK = 618493716946276
 
 
-def load_secrets() -> None:
-    values = json.loads(SECRET_FILE.read_text(encoding="utf-8"))
+def load_secrets(path: Path = SECRET_FILE) -> None:
+    values = json.loads(path.read_text(encoding="utf-8"))
     allowed = {
         "DATABASE_URL",
         "JWT_SECRET",
@@ -138,13 +138,22 @@ def migrate(mode: str) -> None:
 def main() -> int:
     args = sys.argv[1:]
     try:
-        load_secrets()
+        demonstration = args == ["demonstration-api"]
+        environment = os.environ.get("APP_ENVIRONMENT")
+        if (demonstration and environment != "demonstration") or (
+            not demonstration and environment not in {None, "production"}
+        ):
+            raise ValueError("Deployment command and profile disagree")
+        load_secrets(Path("/etc/secrets/buildtrace-runtime.json") if demonstration else SECRET_FILE)
         if args in (["migrate", "check"], ["migrate", "upgrade"]):
             migrate(args[1])
             print(f"Schema verified at {EXPECTED_HEAD}", flush=True)
             return 0
-        if args == ["api"]:
+        if args == ["api"] or demonstration:
             proxy = str(IPv4Address(os.environ["BUILDTRACE_TRUSTED_PROXY"]))
+            port = int(os.environ["PORT"]) if demonstration else 8000
+            if not 1024 <= port <= 65535:
+                raise ValueError("Deployment port is invalid")
             command_line = [
                 sys.executable,
                 "-m",
@@ -153,7 +162,7 @@ def main() -> int:
                 "--host",
                 "0.0.0.0",
                 "--port",
-                "8000",
+                str(port),
                 "--proxy-headers",
                 "--forwarded-allow-ips",
                 proxy,
@@ -165,7 +174,7 @@ def main() -> int:
             command_line = [sys.executable, "-m", "backend.app.worker_supervisor", args[1]]
         else:
             raise ValueError("Unsupported deployment command")
-        os.environ["APP_ENVIRONMENT"] = "production"
+        os.environ["APP_ENVIRONMENT"] = "demonstration" if demonstration else "production"
         os.execv(sys.executable, command_line)
     except Exception as error:
         state = getattr(error.orig, "sqlstate", None) if isinstance(error, DBAPIError) else None

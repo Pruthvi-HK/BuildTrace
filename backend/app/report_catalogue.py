@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict
 from sqlalchemy import case, func
 from sqlmodel import Session, select
 
+from backend.app.demonstration import require_full_deployment
 from backend.app.models import (
     EvidenceReview,
     EvidenceReviewDecision,
@@ -109,6 +110,8 @@ def materialize(
     limit: int,
     offset: int = 0,
 ) -> Snapshot:
+    if category in {"evidence", "reviews"}:
+        require_full_deployment()
     _validate(category, filters)
     project, membership = _project_for_active_member(session, project_id, actor_id)
     personal = membership.role == ProjectRole.STUDENT

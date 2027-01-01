@@ -828,6 +828,19 @@ def email_change_confirmation(
 def login(
     form: Annotated[OAuth2PasswordRequestForm, Depends()], session: SessionDep
 ) -> TokenResponse:
+    from backend.app.demonstration import demonstration_account_allowed, is_demonstration
+
+    if is_demonstration():
+        # A fixed global budget protects the small host without trusting client IP headers.
+        try:
+            if not admit_source_request(session, "demonstration-login"):
+                raise HTTPException(status_code=429, detail={"code": "request_rate_limited"})
+        except RateLimitUnavailable:
+            raise HTTPException(
+                status_code=503, detail="Sign-in is temporarily unavailable"
+            ) from None
+        if not demonstration_account_allowed(form.username):
+            raise HTTPException(status_code=401, detail="Email or password is incorrect")
     snapshot = session.exec(
         select(User.id, User.password_hash, User.auth_version).where(
             User.email == form.username.lower()

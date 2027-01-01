@@ -4,6 +4,7 @@ from sqlalchemy import func, text
 from sqlalchemy.dialects.postgresql import insert
 from sqlmodel import Session, select
 
+from backend.app.demonstration import is_demonstration
 from backend.app.models import Membership, OrganizationMembershipEpisode, User
 from backend.app.notification_models import NotificationEvent, NotificationJob, NotificationKind
 
@@ -27,6 +28,8 @@ def record_event(session: Session, kind: NotificationKind, actor_id, **source):
     """Record an authoritative source in the caller transaction; gate older schemas."""
     if not catalogue_supported(session):
         return None
+    if source.get("fanout_pending") and is_demonstration():
+        source["fanout_pending"] = False
     session.flush()
     return session.execute(
         insert(NotificationEvent)
@@ -46,7 +49,7 @@ def enqueue_member_notice(session, kind, actor_id, member: Membership):
         project_id=member.project_id,
         membership_source_id=member.id,
     )
-    if event_id is None:
+    if event_id is None or is_demonstration():
         return
     session.execute(
         insert(NotificationJob)
@@ -71,7 +74,7 @@ def enqueue_organization_notice(session, kind, actor_id, member: OrganizationMem
         organization_id=member.organization_id,
         organization_source_id=member.id,
     )
-    if event_id is None:
+    if event_id is None or is_demonstration():
         return
     epoch = session.exec(select(User.membership_epoch).where(User.id == member.user_id)).one()
     session.execute(

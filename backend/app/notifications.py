@@ -8,6 +8,7 @@ from sqlalchemy import func, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlmodel import Session, select
 
+from backend.app.demonstration import is_demonstration
 from backend.app.models import Task, TaskActivity, TaskActivityType
 from backend.app.notification_models import (
     NotificationEvent,
@@ -87,6 +88,8 @@ def project_assignment_event(
                 NotificationEvent.kind == NotificationKind.TASK_ASSIGNED,
             )
         ).one()
+    if is_demonstration():
+        return event_id
     if enqueue:
         session.execute(
             insert(NotificationJob)

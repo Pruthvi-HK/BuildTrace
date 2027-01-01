@@ -1,6 +1,6 @@
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -14,6 +14,7 @@ from backend.app.collaboration_routes import router as collaboration_router
 from backend.app.config import get_settings
 from backend.app.dashboard_routes import router as dashboard_router
 from backend.app.db import engine
+from backend.app.demonstration import is_demonstration, restrict_route
 from backend.app.evidence_db import is_evidence_database_timeout
 from backend.app.github_development_routes import router as github_router
 from backend.app.github_identity_routes import router as github_identity_router
@@ -143,9 +144,12 @@ def validate_security_compatibility() -> str:
 async def lifespan(_app: FastAPI):
     settings = get_settings()
     _app.state.security_protocol_state = validate_security_compatibility()
-    if settings.app_environment == "production":
+    if settings.app_environment in {"production", "demonstration"}:
         with Session(engine) as session:
             validate_runtime_database_role(session)
+    if is_demonstration():
+        validate_demonstration_database()
+    if settings.app_environment == "production":
         assert settings.evidence_scanner_socket is not None
         scanner = LocalClamdScanner(settings.evidence_scanner_socket, timeout=3)
         scanner.check_ready()
@@ -153,19 +157,52 @@ async def lifespan(_app: FastAPI):
     yield
 
 
-app = FastAPI(title="BuildTrace API", version="0.1.0", lifespan=lifespan)
+def validate_demonstration_database() -> None:
+    with Session(engine) as session:
+        safe = session.execute(
+            text("""
+            SELECT current_database() = 'buildtrace_demonstration'
+               AND (SELECT version_num FROM public.alembic_version) = '0031_invitation_outbox'
+               AND EXISTS (
+                   SELECT 1 FROM public.security_protocol_state
+                   WHERE singleton_id = 1 AND schema_capability = 'account_security_v4'
+                   AND state = 'prepared'
+               )
+        """)
+        ).scalar_one()
+        if safe is not True:
+            raise RuntimeError("Demonstration database is unavailable or incompatible")
+
+
+app = FastAPI(
+    title="BuildTrace API",
+    version="0.1.0",
+    lifespan=lifespan,
+    dependencies=[Depends(restrict_route)],
+    **(
+        {"docs_url": None, "redoc_url": None, "openapi_url": None, "redirect_slashes": False}
+        if is_demonstration()
+        else {}
+    ),
+)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[get_settings().frontend_origin],
-    allow_credentials=True,
-    allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+    allow_credentials=not is_demonstration(),
+    allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"]
+    + (["PUT"] if is_demonstration() else []),
     allow_headers=["Authorization", "Content-Type"],
+    expose_headers=["Content-Disposition"] if is_demonstration() else [],
 )
-if get_settings().app_environment == "production":
+if get_settings().app_environment in {"production", "demonstration"}:
     # Uvicorn must trust forwarded headers only from the configured ingress peers.
     app.add_middleware(
         TrustedHostMiddleware,
-        allowed_hosts=[get_settings().frontend_origin.removeprefix("https://")],
+        allowed_hosts=[
+            (
+                get_settings().demonstration_api_origin or get_settings().frontend_origin
+            ).removeprefix("https://")
+        ],
         www_redirect=False,
     )
     app.add_middleware(ProductionHTTPPolicy)
@@ -203,7 +240,7 @@ _SECRET_BEARING_AUTH_PATHS = {
 async def request_validation_error_handler(
     request: Request, error: RequestValidationError
 ) -> JSONResponse:
-    if get_settings().app_environment != "production" and (
+    if get_settings().app_environment not in {"production", "demonstration"} and (
         request.url.path not in _SECRET_BEARING_AUTH_PATHS
         and not request.url.path.endswith(
             (
@@ -261,11 +298,31 @@ def health() -> dict[str, str]:
     return {"status": "ok"}
 
 
+@app.get("/api/v1/capabilities")
+def capabilities() -> JSONResponse:
+    profile = get_settings().app_environment
+    demonstration = profile == "demonstration"
+    return JSONResponse(
+        {
+            "profile": "demonstration"
+            if demonstration
+            else ("production" if profile == "production" else "development"),
+            "account_delivery": not demonstration,
+            "evidence": not demonstration,
+            "notifications": not demonstration,
+            "github": not demonstration,
+        },
+        headers={"Cache-Control": "no-store"},
+    )
+
+
 @app.get("/ready", include_in_schema=False)
 def readiness(request: Request) -> JSONResponse:
     """Report availability without publishing dependency or configuration details."""
     try:
         validate_security_compatibility()
+        if is_demonstration():
+            validate_demonstration_database()
         if get_settings().app_environment == "production":
             from backend.app.smtp_delivery import configured_delivery
 

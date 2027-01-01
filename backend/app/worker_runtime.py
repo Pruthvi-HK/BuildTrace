@@ -245,6 +245,8 @@ def run_batch(family: str, limit: int, *, stop: Event | None = None) -> dict[str
     if family not in FAMILIES or not 1 <= limit <= BATCH_LIMIT:
         raise WorkerUnavailable("configuration")
     settings = get_settings()
+    if settings.app_environment == "demonstration":
+        raise WorkerUnavailable("configuration")
     if family == "emergency_delivery":
         raise WorkerUnavailable("restricted_transport")
     if family.startswith("github_") and (

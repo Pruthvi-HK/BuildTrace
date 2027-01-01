@@ -1,3 +1,4 @@
+import { useDeployment } from '../api/deployment-context'
 import { useCallback, useState } from 'react'
 import type { ReactNode } from 'react'
 import { roleLabel } from '../api/contracts'
@@ -81,7 +82,8 @@ export function ProjectOverview({ organizationName, ...ctx }: Context & { organi
   const milestone = <BriefDisclosure label="Active milestones">
     <p>{link(projectPath(project.id, 'milestones'), 'Open milestone register')}</p><MilestoneBrief {...ctx} />
   </BriefDisclosure>
-  const review = canAccessReviewQueue(self.role) && <BriefDisclosure label="Oldest pending reviews">
+  const evidence = useDeployment()?.evidence ?? true
+  const review = evidence && canAccessReviewQueue(self.role) && <BriefDisclosure label="Oldest pending reviews">
     <p>{link(projectPath(project.id, 'review-queue'), 'Open review queue')}</p><ReviewBrief {...ctx} />
   </BriefDisclosure>
   return <>

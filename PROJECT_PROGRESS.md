@@ -1125,3 +1125,7 @@ The exact-commit runtime evidence was authenticated, a signed production promoti
 ## Stage 9 Phase 9.7B zero-cost hosting feasibility
 
 The isolated Render-sized API probe completed representative authenticated operations and exports. Complete hosting at INR 0 remains unverified. Cloudflare Pages, Render Free and Neon Free are candidates for a separately authorized restricted demonstration. A fail-closed demonstration profile and provider acceptance remain prerequisites. Production promotion remains blocked. [Feasibility and measured results](docs/architecture/STAGE_9_FREE_HOSTING_FEASIBILITY.md)
+
+## Stage 9 Phase 9.7C Part 1 restricted demonstration
+
+The synthetic full-stack profile adds server-side feature restrictions, an external HTTPS frontend build and an isolated acceptance lab. Hosted onboarding, managed database compatibility, ingress acceptance and the existing security and release approvals remain prerequisites. [Demonstration profile](docs/architecture/STAGE_9_DEMONSTRATION_PROFILE.md)

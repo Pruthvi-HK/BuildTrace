@@ -7,6 +7,7 @@ from urllib.parse import urlsplit
 
 from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from sqlalchemy.engine import make_url
 
 
 def validate_crypto_key_separation(settings: "Settings") -> None:
@@ -66,7 +67,8 @@ class Settings(BaseSettings):
     access_token_minutes: int = 30
     database_pool_size: int = Field(default=4, ge=1, le=16)
     frontend_origin: str = "http://localhost:5173"
-    app_environment: Literal["development", "test", "production"] = "development"
+    app_environment: Literal["development", "test", "production", "demonstration"] = "development"
+    demonstration_api_origin: str | None = None
     evidence_storage_root: Path = Path.home() / ".local" / "share" / "buildtrace" / "evidence"
     evidence_max_file_size_bytes: int = 10_485_760
     evidence_max_attachments: int = 5
@@ -89,7 +91,7 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def production_secret_is_safe(self) -> "Settings":
-        if self.app_environment == "production" and (
+        if self.app_environment in {"production", "demonstration"} and (
             len(self.jwt_secret) < 32
             or self.jwt_secret
             in {
@@ -101,14 +103,21 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_production_boundary(self) -> "Settings":
-        if self.app_environment != "production":
-            return self
-        from sqlalchemy.engine import make_url
-
+        demonstration = self.app_environment == "demonstration"
+        if not demonstration and self.demonstration_api_origin is not None:
+            raise ValueError("DEMONSTRATION_API_ORIGIN requires the demonstration profile")
         try:
             database = make_url(self.database_url)
         except Exception:
             raise ValueError("DATABASE_URL is invalid") from None
+        if (
+            not demonstration
+            and self.app_environment != "test"
+            and database.database == "buildtrace_demonstration"
+        ):
+            raise ValueError("The demonstration database requires its dedicated profile")
+        if self.app_environment not in {"production", "demonstration"}:
+            return self
         if (
             database.drivername != "postgresql+psycopg"
             or not database.host
@@ -118,23 +127,13 @@ class Settings(BaseSettings):
             or database.query.get("sslmode") != "verify-full"
         ):
             raise ValueError("DATABASE_URL requires a remote PostgreSQL identity and verified TLS")
-        try:
-            origin = urlsplit(self.frontend_origin)
-            host = origin.hostname or ""
-            labels = host.split(".")
-            valid_origin = (
-                self.frontend_origin == f"https://{host}"
-                and len(host) <= 253
-                and len(labels) > 1
-                and not labels[-1].isdigit()
-                and all(fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", x) for x in labels)
-            )
-        except ValueError:
-            valid_origin = False
-        if not valid_origin:
+        if not is_canonical_https_origin(self.frontend_origin):
             raise ValueError("FRONTEND_ORIGIN must be a canonical HTTPS DNS origin")
         if not 1 <= self.access_token_minutes <= 30:
             raise ValueError("ACCESS_TOKEN_MINUTES must be between 1 and 30 in production")
+        if demonstration:
+            self.validate_demonstration_boundary(database.database)
+            return self
         if "evidence_storage_root" not in self.model_fields_set or not (
             self.evidence_storage_root.is_absolute()
         ):
@@ -158,6 +157,30 @@ class Settings(BaseSettings):
         if self.github_webhook_enabled and not self.github_integration_enabled:
             raise ValueError("GITHUB_WEBHOOK_ENABLED requires GITHUB_INTEGRATION_ENABLED")
         return self
+
+    def validate_demonstration_boundary(self, database_name: str | None) -> None:
+        if not (
+            is_canonical_https_origin(self.demonstration_api_origin)
+            and self.demonstration_api_origin != self.frontend_origin
+        ):
+            raise ValueError("Demonstration requires a separate canonical HTTPS API origin")
+        if database_name != "buildtrace_demonstration" or self.database_pool_size > 4:
+            raise ValueError("Demonstration requires its dedicated database and bounded pool")
+        if not self.account_identity_hmac_key or not self.account_rate_limit_hmac_key:
+            raise ValueError("Demonstration requires independent identity and rate-limit keys")
+        if (
+            self.evidence_scanner_mode != "disabled"
+            or self.evidence_scanner_socket is not None
+            or self.github_integration_enabled
+            or self.github_webhook_enabled
+            or any(
+                getattr(self, field) is not None
+                for field in self.model_fields_set
+                if field.startswith(("smtp_", "github_app_"))
+                or field in {"account_outbox_aead_key", "github_webhook_secret"}
+            )
+        ):
+            raise ValueError("Delivery, scanning and GitHub must be unavailable in demonstration")
 
     @model_validator(mode="after")
     def evidence_limits_are_valid(self) -> "Settings":
@@ -202,6 +225,23 @@ class Settings(BaseSettings):
             raise ValueError("Account security key versions must be positive")
         validate_crypto_key_separation(self)
         return self
+
+
+def is_canonical_https_origin(value: str | None) -> bool:
+    if value is None:
+        return False
+    try:
+        host = urlsplit(value).hostname or ""
+    except ValueError:
+        return False
+    labels = host.split(".")
+    return (
+        value == f"https://{host}"
+        and len(host) <= 253
+        and len(labels) > 1
+        and not labels[-1].isdigit()
+        and all(fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", x) for x in labels)
+    )
 
 
 @lru_cache

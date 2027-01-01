@@ -23,6 +23,7 @@ from sqlmodel import Session, select
 
 from backend.app.config import get_settings
 from backend.app.db import engine
+from backend.app.demonstration import require_full_deployment
 from backend.app.models import EvidenceFile, EvidenceStorageIdentity
 from backend.app.storage import PrivateEvidenceStorage
 
@@ -30,6 +31,7 @@ from backend.app.storage import PrivateEvidenceStorage
 def recover_orphaned_evidence(
     *, storage_root: Path | str | None = None, database_engine: Engine = engine
 ) -> dict[str, int]:
+    require_full_deployment()
     settings = get_settings()
     root = storage_root if storage_root is not None else settings.evidence_storage_root
     # Hold a shared row lock across verification and the entire cleanup pass.

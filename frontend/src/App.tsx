@@ -4,6 +4,7 @@ import { lazy, Suspense } from 'react'
 import { Shell } from './ui/Shell'
 import { Skeleton } from './ui/Primitives'
 import { AccountApp } from './account/AccountApp'
+import { DeploymentBoundary } from './api/deployment'
 
 const Preview = import.meta.env.DEV ? lazy(() => import('./preview/WorkspacePreview')) : null
 
@@ -13,5 +14,5 @@ export default function App() {
       <Preview />
     </Suspense>
   }
-  return <AccountApp />
+  return <DeploymentBoundary><AccountApp /></DeploymentBoundary>
 }

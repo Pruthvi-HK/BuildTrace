@@ -12,6 +12,7 @@ from sqlmodel import Session, select
 
 from backend.app.account_security import email_identity_digest
 from backend.app.config import get_settings
+from backend.app.demonstration import require_full_deployment
 from backend.app.email_delivery import (
     LEASE_SECONDS,
     MAX_DELIVERY_ATTEMPTS,
@@ -54,6 +55,7 @@ def _aad(row: InvitationDelivery, invite: OrganizationInvitation) -> bytes:
 def enqueue_invitation(
     session: Session, invite: OrganizationInvitation, recipient: str, token: str
 ) -> None:
+    require_full_deployment()
     version, key = _aead_key()
     _register_key(session, "outbox_aead", version, key)
     sequence = session.execute(

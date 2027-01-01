@@ -15,6 +15,7 @@ from sqlmodel import Session, select
 from backend.app.account_tokens import generate_token, token_expiry
 from backend.app.authorization import apply_request_deadlines
 from backend.app.config import get_settings
+from backend.app.demonstration import require_full_deployment
 from backend.app.email_delivery import DeliveryUnavailable, _register_key, encrypt_delivery
 from backend.app.models import (
     AccountRecoveryToken,
@@ -228,6 +229,7 @@ def issue_account_token(
     purpose: AccountRecoveryTokenPurpose,
     correlation_id: UUID | None = None,
 ) -> tuple[AccountRecoveryToken, str]:
+    require_full_deployment()
     if purpose not in {
         AccountRecoveryTokenPurpose.PASSWORD_RECOVERY,
         AccountRecoveryTokenPurpose.NEW_ACCOUNT_CLAIM,
@@ -283,6 +285,7 @@ def request_account_token(
     purpose: AccountRecoveryTokenPurpose,
 ) -> bool:
     """Non-enumerating issuance; returns whether a token was actually queued."""
+    require_full_deployment()
     if purpose not in {
         AccountRecoveryTokenPurpose.PASSWORD_RECOVERY,
         AccountRecoveryTokenPurpose.NEW_ACCOUNT_CLAIM,
@@ -449,6 +452,7 @@ def redeem_recovery_or_claim(
     purpose: AccountRecoveryTokenPurpose,
 ) -> None:
     """Hash outside locks, then serialize authoritative mutation and audit."""
+    require_full_deployment()
     require_v2(session)
     new_hash = hash_password(new_password)
     try:
@@ -507,6 +511,7 @@ def request_email_change(
     new_email: str,
     current_password: str,
 ) -> bool:
+    require_full_deployment()
     normalized = canonical_email(new_email)
     from backend.app.account_lifecycle import is_reserved_synthetic_email
 
@@ -575,6 +580,7 @@ def confirm_email_change(
     raw_token: str,
     new_email: str,
 ) -> None:
+    require_full_deployment()
     normalized = canonical_email(new_email)
     from backend.app.account_lifecycle import is_reserved_synthetic_email
 
