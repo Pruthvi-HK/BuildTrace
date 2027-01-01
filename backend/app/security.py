@@ -32,14 +32,23 @@ def verify_password(password: str, encoded: str) -> bool:
     return password_hash.verify(password, encoded)
 
 
-def create_access_token(user_id: UUID, auth_version: int = 1) -> str:
+def create_access_token(user_id: UUID, auth_version: int = 1, *, portfolio: bool = False) -> str:
     if type(auth_version) is not int or not 1 <= auth_version <= _MAX_AUTH_VERSION:
         raise ValueError("Invalid authentication version")
     settings = get_settings()
     validate_crypto_key_separation(settings)
+    if portfolio and (
+        settings.app_environment != "demonstration" or settings.portfolio_guest_id != user_id
+    ):
+        raise ValueError("Portfolio token unavailable")
     expires = datetime.now(UTC) + timedelta(minutes=settings.access_token_minutes)
     return jwt.encode(
-        {"sub": str(user_id), "auth_version": auth_version, "exp": expires},
+        {
+            "sub": str(user_id),
+            "auth_version": auth_version,
+            "exp": expires,
+            **({"portfolio": True} if portfolio else {}),
+        },
         settings.jwt_secret,
         algorithm="HS256",
     )
@@ -59,4 +68,16 @@ def decode_access_token(token: str) -> AuthenticatedPrincipal:
         user_id = UUID(raw_user_id)
     except (ValueError, TypeError, AttributeError):
         raise jwt.InvalidTokenError("Invalid subject") from None
+    portfolio_enabled = settings.app_environment == "demonstration" and (
+        settings.portfolio_guest_id is not None
+    )
+    if "portfolio" in payload:
+        if (
+            payload["portfolio"] is not True
+            or not portfolio_enabled
+            or user_id != settings.portfolio_guest_id
+        ):
+            raise jwt.InvalidTokenError("Invalid portfolio session")
+    elif portfolio_enabled:
+        raise jwt.InvalidTokenError("Portfolio session required")
     return AuthenticatedPrincipal(user_id=user_id, auth_version=raw_version)

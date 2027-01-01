@@ -63,7 +63,8 @@ function ProjectRegister({ api, scope, organizations, link }: {
   const query = search.trim().toLowerCase()
   const rows = scoped.filter((row) => (status === 'all' || (status === 'archived') === Boolean(row.archivedAt)) &&
     (row.name + ' ' + row.description).toLowerCase().includes(query))
-  const canCreate = scope == null || (org?.state === 'active' && (org.role === 'owner' || org.role === 'admin'))
+  const portfolio = useDeployment()?.portfolio
+  const canCreate = !portfolio && (scope == null || (org?.state === 'active' && (org.role === 'owner' || org.role === 'admin')))
   return <>
     <header className="org-heading"><h1>Projects</h1><p className="org-meta">{scope === null ? 'Independent workspace' : org?.name ?? 'Authorized projects'}</p></header>
     <section className="org-section">
@@ -250,7 +251,8 @@ function ProjectDetail({ github, api, accountId, id, section, resource, link, na
     {link('/projects', 'Back to projects')}
   </section>
   const { project, members, organization } = read.data
-  const writable = self.role === 'leader' && !project.archivedAt && (!organization || organization.state === 'active')
+  const workWritable = !deployment?.portfolio && !project.archivedAt && (!organization || organization.state === 'active')
+  const writable = workWritable && self.role === 'leader'
   const leader = members.find((row) => row.role === 'leader')
   const open = (action: Operation) => setOperation({ ...action, run: async (data, signal) => {
     try {
@@ -287,14 +289,14 @@ function ProjectDetail({ github, api, accountId, id, section, resource, link, na
     {section === 'members' && <ProjectMembers project={project} api={api} writable={writable} leader={leader} members={members} open={open} />}
     {section === 'history' && <MembershipTrail api={api} project={project} members={members} revision={revision} />}
     {(section === 'tasks' || section === 'milestones' || section === 'templates') && <WorkArea
-      github={github} api={api.work} collaboration={api.collaboration} evidence={api.evidence} project={project} members={members} self={self} writable={!project.archivedAt && (!organization || organization.state === 'active')}
+      github={github} api={api.work} collaboration={api.collaboration} evidence={api.evidence} project={project} members={members} self={self} writable={workWritable}
       section={section} resource={resource} link={link} navigate={navigate} />}
     {section === 'review-queue' && evidence && (self.role === 'student' ? <p>Review queue unavailable for your project role.</p> :
       <ReviewQueue ctx={{ api: api.evidence, projectId: project.id, self, members, link, navigate,
-        writable: !project.archivedAt && (!organization || organization.state === 'active') }} taskId={resource} />)}
+        writable: workWritable }} taskId={resource} />)}
     {section === 'submissions' && evidence && resource && <SubmissionDetail submissionId={resource}
       ctx={{ api: api.evidence, taskApi: api.work.task, projectId: project.id, self, members, link, navigate,
-        writable: !project.archivedAt && (!organization || organization.state === 'active') }} />}
+        writable: workWritable }} />}
     {(!evidence && (section === 'review-queue' || section === 'submissions') || !development && section === 'development') &&
       <p className="org-notice">This section is unavailable in the restricted demonstration.</p>}
     {section === 'settings' && <section className="org-section">
@@ -326,8 +328,10 @@ export function ProjectArea({ path, github, api, organizationApi, accountId, org
   path: ProjectRoute; github: ApiClient; api: ProjectApi; organizationApi: OrganizationApi; accountId: string; organizations: Organization[];
   directoryState: 'loading' | 'ready' | 'error'; link: Link; navigate: (path: ProjectRoute) => void
 }) {
+  const portfolio = useDeployment()?.portfolio
   const [, , key, page, resource] = path.split('/')
   if (key === 'new') {
+    if (portfolio) return <p>Project creation is unavailable in the read-only demo.</p>
     if (page && directoryState === 'loading') return <Skeleton label="Checking workspace access" />
     return <ProjectCreation api={api} organizationApi={organizationApi} organizations={organizations} scope={page} link={link} navigate={navigate} />
   }

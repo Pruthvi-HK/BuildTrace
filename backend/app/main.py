@@ -14,7 +14,7 @@ from backend.app.collaboration_routes import router as collaboration_router
 from backend.app.config import get_settings
 from backend.app.dashboard_routes import router as dashboard_router
 from backend.app.db import engine
-from backend.app.demonstration import is_demonstration, restrict_route
+from backend.app.demonstration import PORTFOLIO_GUEST_EMAIL, is_demonstration, restrict_route
 from backend.app.evidence_db import is_evidence_database_timeout
 from backend.app.github_development_routes import router as github_router
 from backend.app.github_identity_routes import router as github_identity_router
@@ -172,6 +172,31 @@ def validate_demonstration_database() -> None:
         ).scalar_one()
         if safe is not True:
             raise RuntimeError("Demonstration database is unavailable or incompatible")
+        guest = get_settings().portfolio_guest_id
+        if guest is not None:
+            portfolio_ready = session.execute(
+                text("""
+                SELECT EXISTS (
+                    SELECT 1 FROM users
+                    WHERE id=:guest AND email=:email AND is_active
+                        AND security_held_at IS NULL AND anonymized_at IS NULL
+                        AND email_verification_state='legacy_unverified'
+                ) AND NOT EXISTS (
+                    SELECT 1 FROM users WHERE email NOT IN (:email, :facilitator)
+                ) AND (
+                    SELECT count(DISTINCT p.project_type)
+                    FROM projects p JOIN memberships m ON m.project_id=p.id
+                    WHERE m.user_id=:guest AND m.left_at IS NULL AND p.archived_at IS NULL
+                ) = 2
+                """),
+                {
+                    "guest": guest,
+                    "email": PORTFOLIO_GUEST_EMAIL,
+                    "facilitator": "facilitator@demo.buildtrace.example",
+                },
+            ).scalar_one()
+            if portfolio_ready is not True:
+                raise RuntimeError("Portfolio dataset is unavailable or incompatible")
 
 
 app = FastAPI(
@@ -311,6 +336,7 @@ def capabilities() -> JSONResponse:
             "evidence": not demonstration,
             "notifications": not demonstration,
             "github": not demonstration,
+            **({"portfolio": True} if get_settings().portfolio_guest_id else {}),
         },
         headers={"Cache-Control": "no-store"},
     )

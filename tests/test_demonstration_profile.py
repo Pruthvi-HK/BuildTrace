@@ -113,3 +113,63 @@ def test_pdf_download_is_rejected_before_data_access(monkeypatch):
     with pytest.raises(HTTPException) as blocked:
         _download(None, None, "project", None, "progress", "pdf", load, load)
     assert blocked.value.status_code == 403
+
+
+@pytest.mark.parametrize(
+    ("path", "method", "allowed"),
+    [
+        ("/api/v1/auth/portfolio-session", "POST", True),
+        ("/api/v1/projects/{project_id}/tasks", "GET", True),
+        ("/api/v1/projects/{project_id}/tasks", "POST", False),
+        ("/api/v1/projects/{project_id}/tasks/{task_id}", "PATCH", False),
+        ("/api/v1/projects/{project_id}/submissions", "GET", False),
+        ("/api/v1/reports/personal/export/{format}", "POST", True),
+        ("/api/v1/auth/login", "POST", False),
+        ("/api/v1/auth/password", "PATCH", False),
+    ],
+)
+def test_portfolio_route_boundary(monkeypatch, path, method, allowed):
+    monkeypatch.setattr(
+        demonstration,
+        "get_settings",
+        lambda: SimpleNamespace(app_environment="demonstration", portfolio_guest_id="synthetic"),
+    )
+    request = SimpleNamespace(
+        scope={"route": SimpleNamespace(path=path)}, method=method, path_params={}
+    )
+    if allowed:
+        demonstration.restrict_route(request)
+    else:
+        with pytest.raises(HTTPException) as rejected:
+            demonstration.restrict_route(request)
+        assert rejected.value.status_code == 403
+
+
+def test_production_cannot_enable_portfolio_access():
+    with pytest.raises(ValidationError, match="PORTFOLIO_GUEST_ID"):
+        Settings(
+            _env_file=None,
+            portfolio_guest_id="98efa590-3c48-4eb4-8a7f-4fdc4187dd14",
+            app_environment="production",
+            jwt_secret=DEMO["jwt_secret"],
+        )
+
+
+def test_public_token_becomes_invalid_when_portfolio_is_disabled(monkeypatch):
+    from uuid import uuid4
+
+    import jwt
+
+    from backend.app import security
+
+    guest = uuid4()
+    settings = Settings(_env_file=None, portfolio_guest_id=guest, **DEMO)
+    monkeypatch.setattr(security, "get_settings", lambda: settings)
+    ordinary_token = security.create_access_token(guest)
+    with pytest.raises(jwt.InvalidTokenError):
+        security.decode_access_token(ordinary_token)
+    token = security.create_access_token(guest, auth_version=2, portfolio=True)
+    assert security.decode_access_token(token).user_id == guest
+    settings.portfolio_guest_id = None
+    with pytest.raises(jwt.InvalidTokenError):
+        security.decode_access_token(token)

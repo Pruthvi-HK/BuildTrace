@@ -4,6 +4,7 @@ export type Capabilities = {
   evidence: boolean
   notifications: boolean
   github: boolean
+  portfolio?: boolean
 }
 
 export function decodeCapabilities(value: unknown): Capabilities {
@@ -12,11 +13,13 @@ export function decodeCapabilities(value: unknown): Capabilities {
     !('account_delivery' in value) || typeof value.account_delivery !== 'boolean' ||
     !('evidence' in value) || typeof value.evidence !== 'boolean' ||
     !('notifications' in value) || typeof value.notifications !== 'boolean' ||
-    !('github' in value) || typeof value.github !== 'boolean') {
+    !('github' in value) || typeof value.github !== 'boolean' ||
+    ('portfolio' in value && (value.portfolio !== true || value.profile !== 'demonstration'))) {
     throw new TypeError('Invalid deployment capabilities')
   }
   return {
     profile: value.profile, account_delivery: value.account_delivery,
     evidence: value.evidence, notifications: value.notifications, github: value.github,
+    ...('portfolio' in value ? { portfolio: true } : {}),
   }
 }

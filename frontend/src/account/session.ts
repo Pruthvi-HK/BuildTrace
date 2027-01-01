@@ -21,12 +21,12 @@ export function createSession(publish: (snapshot: Session) => void, request?: ty
     publish({ state })
   }
 
-  async function login(email: string, password: string, signal?: AbortSignal) {
+  async function openSession(loadToken: () => Promise<string>, signal?: AbortSignal) {
     const attempt = ++revision
     transport.clearSession()
     publish({ state: 'authenticating' })
     try {
-      const token = await api.login(email, password, signal)
+      const token = await loadToken()
       if (attempt !== revision) return false
       transport.setToken(token)
       const account = await api.me(signal)
@@ -41,5 +41,9 @@ export function createSession(publish: (snapshot: Session) => void, request?: ty
     }
   }
 
-  return { api, github: transport, notifications: notificationApi(transport), reporting: reportingApi(transport), reports: projectReports(transport), projects: projectApi(transport), organizations: organizationApi(transport), login, logout: () => end('signed-out') }
+  return { api, github: transport, notifications: notificationApi(transport), reporting: reportingApi(transport), reports: projectReports(transport), projects: projectApi(transport), organizations: organizationApi(transport),
+    login: (email: string, password: string, signal?: AbortSignal) =>
+      openSession(() => api.login(email, password, signal), signal),
+    portfolio: (signal?: AbortSignal) => openSession(() => api.portfolio(signal), signal),
+    logout: () => end('signed-out') }
 }

@@ -18,11 +18,32 @@ def require_full_deployment() -> None:
         raise HTTPException(403, "This feature is unavailable in the demonstration.")
 
 
+PORTFOLIO_GUEST_EMAIL = "recruiter@demo.buildtrace.example"
+PORTFOLIO_REPORT_ROUTES = frozenset(
+    {
+        "/projects/{project_id}/reports/{category}/preview",
+        "/projects/{project_id}/reports/{category}/export/{format}",
+        "/organizations/{organization_id}/reports/preview",
+        "/organizations/{organization_id}/reports/export/{format}",
+        "/reports/personal/preview",
+        "/reports/personal/export/{format}",
+    }
+)
+
+
 def restrict_route(request: Request) -> None:
-    if not is_demonstration():
+    settings = get_settings()
+    if settings.app_environment != "demonstration":
         return
     # Use registered route templates, including on requests with malformed resource IDs.
     route = request.scope["route"].path.removeprefix("/api/v1")
+    if settings.portfolio_guest_id is not None:
+        if request.method == "POST" and route == "/auth/portfolio-session":
+            return
+        if request.method not in {"GET", "HEAD"} and not (
+            request.method == "POST" and route in PORTFOLIO_REPORT_ROUTES
+        ):
+            raise HTTPException(403, "The portfolio demonstration is read-only.")
     segments = route.split("/")
     if (
         (route.startswith("/auth/") and route not in {"/auth/login", "/auth/me", "/auth/password"})

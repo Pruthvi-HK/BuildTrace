@@ -24,6 +24,9 @@ export function accountApi(client: ApiClient) {
     client.send(path, () => undefined, { method: 'POST', body, expectedStatus, public: isPublic, signal })
   return {
     me: workspaceApi(client).currentUser,
+    portfolio: (signal?: AbortSignal) => client.send('/api/v1/auth/portfolio-session', bearer, {
+      method: 'POST', public: true, signal,
+    }),
     login: (email: string, password: string, signal?: AbortSignal) => client.send('/api/v1/auth/login', bearer, {
       method: 'POST', public: true, body: new URLSearchParams({ username: email, password }), signal,
     }),

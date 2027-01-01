@@ -872,6 +872,30 @@ def login(
     return TokenResponse(access_token=token)
 
 
+@router.post("/auth/portfolio-session", response_model=TokenResponse, include_in_schema=False)
+def portfolio_session(response: Response, session: SessionDep) -> TokenResponse:
+    from backend.app.authorization import AccountAuthorizationFailure
+    from backend.app.demonstration import PORTFOLIO_GUEST_EMAIL
+
+    settings = get_settings()
+    guest = settings.portfolio_guest_id
+    if settings.app_environment != "demonstration" or guest is None:
+        raise HTTPException(404, "Portfolio session unavailable")
+    try:
+        if not admit_source_request(session, "portfolio-session"):
+            raise HTTPException(429, "The demo is busy. Please try again later.")
+        user = require_account_eligible(session, guest)
+        if user.email != PORTFOLIO_GUEST_EMAIL:
+            raise AccountAuthorizationFailure(authentication=True)
+        token = create_access_token(user.id, user.auth_version, portfolio=True)
+    except (RateLimitUnavailable, AccountAuthorizationFailure):
+        raise HTTPException(503, "Portfolio session unavailable") from None
+    finally:
+        session.rollback()
+    response.headers["Cache-Control"] = "no-store"
+    return TokenResponse(access_token=token)
+
+
 @router.get("/auth/me", response_model=UserRead)
 def me(user: CurrentUser, session: SessionDep) -> UserRead:
     authorized = require_account_eligible(session, user.user_id, principal=user)

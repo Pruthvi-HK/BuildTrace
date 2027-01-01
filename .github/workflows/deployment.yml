@@ -32,7 +32,10 @@ jobs:
           set -euo pipefail
           profile_args=()
           if [[ "$COMPONENT" == backend && "$RESTRICTED_DEMO" == true ]]; then
-            profile_args+=(--build-arg BUILDTRACE_IMAGE_PROFILE=demonstration)
+            profile_args+=(
+              --build-arg BUILDTRACE_IMAGE_PROFILE=demonstration
+              --build-arg PYTHON_IMAGE=python:3.12-alpine@sha256:3ed2b2d6f92e4b4fce1ae0ea0e6759f05799626387ec288962e947565ab7d3dc
+            )
           fi
           docker buildx create --use
           docker buildx build --platform linux/amd64 \
@@ -75,6 +78,13 @@ jobs:
             ${{ runner.temp }}/${{ matrix.component }}.build.json
             ${{ runner.temp }}/${{ matrix.component }}.vulnerabilities.json
           retention-days: 7
+      - name: Gate the restricted portfolio scan
+        if: inputs.restricted_demo
+        env:
+          COMPONENT: ${{ matrix.component }}
+        run: |
+          jq -e '[.Results[]?.Vulnerabilities[]? |
+            select(.Severity == "HIGH" or .Severity == "CRITICAL")] | length == 0'             "$RUNNER_TEMP/$COMPONENT.vulnerabilities.json"
 
   synthetic-staging:
     if: github.event_name == 'workflow_dispatch' && inputs.restricted_demo != true

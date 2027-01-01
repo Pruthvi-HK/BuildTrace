@@ -4,6 +4,7 @@ from pathlib import Path
 from re import fullmatch
 from typing import Literal
 from urllib.parse import urlsplit
+from uuid import UUID
 
 from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -69,6 +70,7 @@ class Settings(BaseSettings):
     frontend_origin: str = "http://localhost:5173"
     app_environment: Literal["development", "test", "production", "demonstration"] = "development"
     demonstration_api_origin: str | None = None
+    portfolio_guest_id: UUID | None = None
     evidence_storage_root: Path = Path.home() / ".local" / "share" / "buildtrace" / "evidence"
     evidence_max_file_size_bytes: int = 10_485_760
     evidence_max_attachments: int = 5
@@ -104,6 +106,8 @@ class Settings(BaseSettings):
     @model_validator(mode="after")
     def validate_production_boundary(self) -> "Settings":
         demonstration = self.app_environment == "demonstration"
+        if not demonstration and self.portfolio_guest_id is not None:
+            raise ValueError("PORTFOLIO_GUEST_ID requires the demonstration profile")
         if not demonstration and self.demonstration_api_origin is not None:
             raise ValueError("DEMONSTRATION_API_ORIGIN requires the demonstration profile")
         try:

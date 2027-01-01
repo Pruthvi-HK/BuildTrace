@@ -126,6 +126,15 @@ export function AccountApp() {
       (!githubEnabled && view === '/account/github') || (!notificationEnabled && view === '/notifications')) {
       return { title: 'Feature unavailable', body: <p>This feature is unavailable in the restricted demonstration.</p> }
     }
+    if (view === '/login' && deployment?.portfolio) return { title: 'Explore BuildTrace', body: <>
+      <p className="account-instruction">Browse sample projects, milestones, tasks, and reports. The workspace is read-only and uses synthetic data.</p>
+      <AccountForm fields={[]} action="Explore the demo" operation="login" run={async (_data, signal) => {
+        if (await controller.portfolio(signal)) {
+          const destination = afterLogin(route)
+          navigate(destination === '/account' || destination === '/' ? '/projects' : destination, '', true)
+        }
+      }} />
+    </> }
     if (view === '/login') return { title: 'Sign in to BuildTrace', body: <>
       <AccountForm fields={[email, password]} action="Sign in" operation="login" run={async (data, signal) => {
         if (await controller.login(value(data, email), value(data, password), signal)) {
@@ -283,7 +292,7 @@ export function AccountApp() {
         <Button variant="quiet" onClick={() => finish('Signed out on this device.')}>Sign out</Button>
       </div>
     </details>}>
-    {demo && <p className="demonstration-note"><strong>Restricted demonstration</strong> <span>Real application services with synthetic data.</span></p>}
+    {demo && <p className="demonstration-note"><strong>Restricted demonstration</strong> <span>{deployment?.portfolio ? 'Read-only sample workspace.' : 'Real application services with synthetic data.'}</span></p>}
     {notifications && account ? <div className="org-workspace" tabIndex={-1} key={account.id + ':notifications'}>
       <RouteErrorBoundary><Suspense fallback={<Skeleton label="Loading notifications" />}>
         <NotificationArea api={controller.notifications} link={link} refreshCount={refreshCount} />
