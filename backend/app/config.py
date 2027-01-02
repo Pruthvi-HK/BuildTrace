@@ -1,5 +1,6 @@
 from functools import lru_cache
 from math import isfinite
+from os import environ
 from pathlib import Path
 from re import fullmatch
 from typing import Literal
@@ -70,6 +71,7 @@ class Settings(BaseSettings):
     frontend_origin: str = "http://localhost:5173"
     app_environment: Literal["development", "test", "production", "demonstration"] = "development"
     demonstration_api_origin: str | None = None
+    render_free_ingress: bool = False
     portfolio_guest_id: UUID | None = None
     evidence_storage_root: Path = Path.home() / ".local" / "share" / "buildtrace" / "evidence"
     evidence_max_file_size_bytes: int = 10_485_760
@@ -106,6 +108,16 @@ class Settings(BaseSettings):
     @model_validator(mode="after")
     def validate_production_boundary(self) -> "Settings":
         demonstration = self.app_environment == "demonstration"
+        if self.render_free_ingress:
+            hostname = environ.get("RENDER_EXTERNAL_HOSTNAME", "")
+            if (
+                not demonstration
+                or self.portfolio_guest_id is None
+                or environ.get("RENDER") != "true"
+                or not hostname.endswith(".onrender.com")
+                or self.demonstration_api_origin != f"https://{hostname}"
+            ):
+                raise ValueError("Render Free ingress requires the onrender.com portfolio profile")
         if not demonstration and self.portfolio_guest_id is not None:
             raise ValueError("PORTFOLIO_GUEST_ID requires the demonstration profile")
         if not demonstration and self.demonstration_api_origin is not None:

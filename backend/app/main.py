@@ -230,7 +230,7 @@ if get_settings().app_environment in {"production", "demonstration"}:
         ],
         www_redirect=False,
     )
-    app.add_middleware(ProductionHTTPPolicy)
+    app.add_middleware(ProductionHTTPPolicy, render_free_ingress=get_settings().render_free_ingress)
 app.include_router(router)
 app.include_router(collaboration_router)
 app.include_router(dashboard_router)

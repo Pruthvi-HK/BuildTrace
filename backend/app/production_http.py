@@ -1,4 +1,4 @@
-"""Production HTTP policy. The server normalizes scheme at a trusted proxy boundary."""
+"""HTTP policy for deployments with a trusted TLS termination boundary."""
 
 import asyncio
 import re
@@ -7,6 +7,16 @@ from starlette.datastructures import MutableHeaders
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+_FORWARDED_METADATA = frozenset(
+    (
+        b"forwarded",
+        b"x-real-ip",
+        b"cf-connecting-ip",
+        b"cf-connecting-ipv6",
+        b"cf-visitor",
+        b"true-client-ip",
+    )
+)
 _JSON_BODY_LIMIT = 1024 * 1024
 _JSON_BODY_TIMEOUT = 10
 _STREAMING_ROUTES = re.compile(
@@ -16,13 +26,27 @@ _STREAMING_ROUTES = re.compile(
 
 
 class ProductionHTTPPolicy:
-    def __init__(self, app: ASGIApp) -> None:
+    def __init__(self, app: ASGIApp, *, render_free_ingress: bool = False) -> None:
         self.app = app
+        self.render_free_ingress = render_free_ingress
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
+
+        if self.render_free_ingress:
+            # Public connections reach a Free web service only after Render TLS termination.
+            # Native HTTP probes use the same exact Host and readiness endpoint.
+            scope = {
+                **scope,
+                "scheme": "https" if scope["scheme"] == "http" else scope["scheme"],
+                "headers": [
+                    (name, value)
+                    for name, value in scope["headers"]
+                    if name not in _FORWARDED_METADATA and not name.startswith(b"x-forwarded-")
+                ],
+            }
 
         async def policy_send(message: Message) -> None:
             if message["type"] == "http.response.start":

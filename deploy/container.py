@@ -139,7 +139,8 @@ def migrate(mode: str) -> None:
 def main() -> int:
     args = sys.argv[1:]
     try:
-        demonstration = args == ["demonstration-api"]
+        render_free = args == ["render-free-portfolio-api"]
+        demonstration = render_free or args == ["demonstration-api"]
         environment = os.environ.get("APP_ENVIRONMENT")
         if (demonstration and environment != "demonstration") or (
             not demonstration and environment not in {None, "production"}
@@ -153,7 +154,6 @@ def main() -> int:
             print(f"Schema verified at {EXPECTED_HEAD}", flush=True)
             return 0
         if args == ["api"] or demonstration:
-            proxy = str(IPv4Address(os.environ["BUILDTRACE_TRUSTED_PROXY"]))
             port = int(os.environ["PORT"]) if demonstration else 8000
             if not 1024 <= port <= 65535:
                 raise ValueError("Deployment port is invalid")
@@ -166,13 +166,16 @@ def main() -> int:
                 "0.0.0.0",
                 "--port",
                 str(port),
-                "--proxy-headers",
-                "--forwarded-allow-ips",
-                proxy,
                 "--timeout-graceful-shutdown",
                 "20",
                 "--no-access-log",
             ]
+            if render_free:
+                command_line.append("--no-proxy-headers")
+            else:
+                proxy = str(IPv4Address(os.environ["BUILDTRACE_TRUSTED_PROXY"]))
+                command_line.extend(("--proxy-headers", "--forwarded-allow-ips", proxy))
+            os.environ["RENDER_FREE_INGRESS"] = "true" if render_free else "false"
         elif len(args) == 2 and args[0] == "worker" and args[1] != "emergency_delivery":
             command_line = [sys.executable, "-m", "backend.app.worker_supervisor", args[1]]
         else:
