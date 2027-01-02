@@ -10,12 +10,17 @@ on:
         description: Build and scan the separate restricted demo backend
         type: boolean
         default: false
+      publish_verified_run:
+        description: Publish the passing restricted backend archive from this workflow run ID
+        required: false
+        type: string
 
 permissions:
   contents: read
 
 jobs:
   images:
+    if: ${{ !inputs.publish_verified_run }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
@@ -87,7 +92,7 @@ jobs:
             select(.Severity == "HIGH" or .Severity == "CRITICAL")] | length == 0'             "$RUNNER_TEMP/$COMPONENT.vulnerabilities.json"
 
   synthetic-staging:
-    if: github.event_name == 'workflow_dispatch' && inputs.restricted_demo != true
+    if: github.event_name == 'workflow_dispatch' && !inputs.publish_verified_run && inputs.restricted_demo != true
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -105,3 +110,60 @@ jobs:
           done
           docker pull postgres:18@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328
           timeout --signal=TERM --kill-after=30s 7m uv run python -m tests.stage96_lab
+
+
+  publish-restricted-backend:
+    if: github.event_name == 'workflow_dispatch' && inputs.publish_verified_run
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      packages: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERIFIED_RUN: ${{ inputs.publish_verified_run }}
+    steps:
+      - name: Verify source run and download the scanned backend archive
+        run: |
+          set -euo pipefail
+          [[ "$VERIFIED_RUN" =~ ^[0-9]+$ ]]
+          workflow_id="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/deployment.yml" --jq '.id')"
+          run="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$VERIFIED_RUN")"
+          source_sha="$(jq -er --argjson workflow "$workflow_id" --arg branch "$GITHUB_REF_NAME" '
+            select(.workflow_id == $workflow and .head_branch == $branch
+              and .event == "workflow_dispatch" and .status == "completed"
+              and .conclusion == "success")
+            | .head_sha | select(test("^[0-9a-f]{40}$"))
+          ' <<< "$run")"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$VERIFIED_RUN/jobs" |
+            jq -e 'any(.jobs[]; .name == "images (backend)" and .conclusion == "success"
+              and any(.steps[]; .name == "Gate the restricted portfolio scan"
+                and .conclusion == "success"))'
+          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$source_sha&event=push" |
+            jq -e 'any(.workflow_runs[]; .conclusion == "success")'
+          archive_dir="$RUNNER_TEMP/verified-backend"
+          gh run download "$VERIFIED_RUN" --repo "$GITHUB_REPOSITORY" \
+            --name "demo-backend-$source_sha" --dir "$archive_dir"
+          jq -e '(.Results | type == "array") and any(.Results[]; .Class == "os-pkgs")
+            and ([.Results[]?.Vulnerabilities[]? |
+              select(.Severity == "HIGH" or .Severity == "CRITICAL")] | length == 0)' \
+            "$archive_dir/backend.vulnerabilities.json"
+          printf 'SOURCE_SHA=%s\nARCHIVE_DIR=%s\n' "$source_sha" "$archive_dir" >> "$GITHUB_ENV"
+
+      - name: Publish the verified digest to the existing backend package
+        run: |
+          set -euo pipefail
+          if ! command -v skopeo >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install --yes skopeo
+          fi
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/buildtrace-backend"
+          digest="$(jq -er '."containerimage.digest" | select(test("^sha256:[0-9a-f]{64}$"))' \
+            "$ARCHIVE_DIR/backend.build.json")"
+          printf '%s' "$GH_TOKEN" | skopeo login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          skopeo copy --all --preserve-digests "oci-archive:$ARCHIVE_DIR/backend.oci.tar" \
+            "docker://$image:$SOURCE_SHA"
+          published_digest="$(skopeo inspect --raw "docker://$image@$digest" | sha256sum | cut -d ' ' -f 1)"
+          test "sha256:$published_digest" = "$digest"
+          printf 'Published and verified %s@%s from run %s\n' "$image" "$digest" "$VERIFIED_RUN" |
+            tee -a "$GITHUB_STEP_SUMMARY"
