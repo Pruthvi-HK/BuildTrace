@@ -103,5 +103,15 @@ def configured_delivery(
         return None
 
 
-def issuance_available(session: Session, settings: Settings) -> bool:
-    return settings.app_environment == "test" or configured_delivery(session, settings) is not None
+def issuance_available(
+    session: Session, settings: Settings, *, purpose: AccountRecoveryTokenPurpose | None = None
+) -> bool:
+    return (
+        settings.app_environment == "test"
+        or (
+            settings.app_environment == "development"
+            and settings.local_account_claim_delivery
+            and purpose == AccountRecoveryTokenPurpose.NEW_ACCOUNT_CLAIM
+        )
+        or configured_delivery(session, settings) is not None
+    )

@@ -231,6 +231,18 @@ if get_settings().app_environment in {"production", "demonstration"}:
         www_redirect=False,
     )
     app.add_middleware(ProductionHTTPPolicy)
+if get_settings().local_account_claim_delivery:
+    app.add_middleware(
+        TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"], www_redirect=False
+    )
+
+    @app.middleware("http")
+    async def require_local_claim_peer(request: Request, call_next):
+        if request.client is None or request.client.host not in {"127.0.0.1", "::1"}:
+            return JSONResponse(status_code=403, content={"detail": "Loopback access required"})
+        return await call_next(request)
+
+
 app.include_router(router)
 app.include_router(collaboration_router)
 app.include_router(dashboard_router)

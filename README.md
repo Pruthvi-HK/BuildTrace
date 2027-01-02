@@ -127,6 +127,30 @@ Tests require `BUILDTRACE_TEST_DATABASE_URL` to point to `buildtrace@localhost:5
 
 Run backend tests and lint with `uv run pytest tests -q` and `uv run ruff check .`. Run only one test process at a time against the shared dedicated test database.
 
+### Local account verification
+
+Set LOCAL_ACCOUNT_CLAIM_DELIVERY=true with APP_ENVIRONMENT=development. Use the loopback buildtrace database and localhost Vite origin. Keep any registered keys. For a fresh database, generate independent 32-byte hex values for ACCOUNT_IDENTITY_HMAC_KEY, ACCOUNT_RATE_LIMIT_HMAC_KEY and ACCOUNT_OUTBOX_AEAD_KEY before first use.
+
+From the repository root, start PostgreSQL and use separate PowerShell terminals for the API and frontend:
+
+```powershell
+docker compose up -d postgres
+uv run uvicorn backend.app.main:app --host 127.0.0.1 --port 8000 --no-proxy-headers --reload
+```
+
+```powershell
+Set-Location frontend
+npm run dev -- --host 127.0.0.1
+```
+
+Open [BuildTrace on localhost](http://127.0.0.1:5173) and register. From the repository root in a separate private interactive PowerShell terminal, run:
+
+```powershell
+uv run python -m backend.app.local_claim_delivery
+```
+
+Enter the displayed code and a password in the account verification form, then sign in. The command delivers one pending claim from the encrypted outbox per invocation. It requires an interactive terminal. Keep the code out of transcripts, application logs and Git.
+
 ## API routes
 
 - `GET /health`

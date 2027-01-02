@@ -54,6 +54,21 @@ class CapturedMessage:
     token: str
 
 
+class LocalClaimAdapter:
+    def __init__(self) -> None:
+        self.message: CapturedMessage | None = None
+
+    def send(self, recipient: str, purpose: str, token: str) -> None:
+        settings = get_settings()
+        if (
+            settings.app_environment != "development"
+            or not settings.local_account_claim_delivery
+            or purpose != AccountRecoveryTokenPurpose.NEW_ACCOUNT_CLAIM
+        ):
+            raise DeliveryUnavailable("Local claim delivery unavailable")
+        self.message = CapturedMessage(recipient, purpose, token)
+
+
 class TestCaptureAdapter:
     """Only constructible in a test process; production config cannot select it."""
 
@@ -232,9 +247,17 @@ def _deliver_one(session: Session, adapter: EmailDeliveryAdapter, *, emergency: 
     """Send a leased message after committing, then fence finalization."""
     from backend.app.smtp_delivery import SMTPDeliveryAdapter, configured_delivery
 
-    environment = get_settings().app_environment
+    settings = get_settings()
+    environment = settings.app_environment
+    local_claim = (
+        not emergency
+        and environment == "development"
+        and settings.local_account_claim_delivery
+        and isinstance(adapter, LocalClaimAdapter)
+    )
     if not (
-        (environment == "test" and isinstance(adapter, TestCaptureAdapter))
+        local_claim
+        or (environment == "test" and isinstance(adapter, TestCaptureAdapter))
         or (
             environment == "production"
             and isinstance(adapter, SMTPDeliveryAdapter)
@@ -258,7 +281,14 @@ def _deliver_one(session: Session, adapter: EmailDeliveryAdapter, *, emergency: 
         .order_by(SecurityEmailOutbox.available_at, SecurityEmailOutbox.id)
     )
 
-    if emergency or environment == "production":
+    if local_claim:
+        due = due.join(
+            AccountRecoveryToken, AccountRecoveryToken.id == SecurityEmailOutbox.token_id
+        )
+        due = due.where(
+            AccountRecoveryToken.purpose == AccountRecoveryTokenPurpose.NEW_ACCOUNT_CLAIM
+        )
+    elif emergency or environment == "production":
         due = due.join(
             AccountRecoveryToken, AccountRecoveryToken.id == SecurityEmailOutbox.token_id
         )

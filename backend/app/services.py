@@ -729,7 +729,9 @@ def register_user(session: Session, email: str, password_hash: str) -> User:
     if capability in {"account_security_v2", "account_security_v3", "account_security_v4"}:
         from backend.app.smtp_delivery import issuance_available
 
-        if not issuance_available(session, settings):
+        if not issuance_available(
+            session, settings, purpose=AccountRecoveryTokenPurpose.NEW_ACCOUNT_CLAIM
+        ):
             raise AccountSecurityUnavailableError
         user = User(
             email=normalized_email,

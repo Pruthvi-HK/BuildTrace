@@ -48,6 +48,7 @@ def validate_crypto_key_separation(settings: "Settings") -> None:
 
 
 class Settings(BaseSettings):
+    local_account_claim_delivery: bool = False
     smtp_host: str | None = None
     smtp_username: SecretStr | None = Field(default=None, repr=False)
     smtp_password: SecretStr | None = Field(default=None, repr=False)
@@ -114,6 +115,24 @@ class Settings(BaseSettings):
             database = make_url(self.database_url)
         except Exception:
             raise ValueError("DATABASE_URL is invalid") from None
+        if self.local_account_claim_delivery and (
+            self.app_environment != "development"
+            or database.drivername != "postgresql+psycopg"
+            or database.host not in {"localhost", "127.0.0.1", "::1"}
+            or database.database != "buildtrace"
+            or database.query
+            or self.frontend_origin not in {"http://127.0.0.1:5173", "http://localhost:5173"}
+            or not all(
+                (
+                    self.account_identity_hmac_key,
+                    self.account_rate_limit_hmac_key,
+                    self.account_outbox_aead_key,
+                )
+            )
+        ):
+            raise ValueError(
+                "Local claim delivery requires the loopback development profile and keys"
+            )
         if (
             not demonstration
             and self.app_environment != "test"

@@ -240,7 +240,7 @@ def issue_account_token(
     require_v2(session)
     from backend.app.smtp_delivery import issuance_available
 
-    if not issuance_available(session, get_settings()):
+    if not issuance_available(session, get_settings(), purpose=purpose):
         raise DeliveryUnavailable("Account email delivery is unavailable")
     identity = get_or_create_email_identity(session, email)
     if not admit_recipient_issuance(session, canonical_email(email)):
