@@ -16,3 +16,5 @@ dist/
 /evidence-storage/
 coverage.xml
 .coverage
+/.test-tmp/
+/.vscode/settings.json
