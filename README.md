@@ -1,5 +1,18 @@
 # BuildTrace
 
+## Live portfolio demonstration
+
+[BuildTrace](https://buildtrace-e0w.pages.dev) is deployed as a read-only portfolio demonstration with synthetic academic and corporate projects. Select **Explore the demo** to start a guest session.
+
+Cloudflare Pages serves the React/Vite build via Direct Upload. Its production origin is the sole browser origin allowed by the [Render API](https://buildtrace-api.onrender.com). The FastAPI service runs on Render Free in Virginia from the verified private GHCR image for commit `9d5c039`, pinned to `sha256:248da4c7e2fd0a8c16f02db26598ba3b797d7978ef13fac968ee6e4ff8433841`. Render supplies credentials as native service environment variables. The API uses the dedicated Neon demonstration database through a restricted role and verified TLS.
+
+Hosted acceptance verified guest entry, the academic task register on desktop, the corporate milestone register at mobile width, HTTPS readiness and exact-origin CORS. The API rejects unauthenticated access and guest writes. The deployed HTML and all 14 assets matched the verified build and served the expected MIME types.
+
+Render Free can sleep between visits, so the first guest request may take longer. Provider free-tier quotas apply. Guest session issuance shares a rate limit. Password login, writes, evidence uploads, account delivery, notifications and GitHub integrations are unavailable in the demonstration. The full production profile has separate release gates.
+
+For Pages releases, upload the extracted build folder with `index.html`, `_headers` and `assets/` at its root. Verify the deployed JavaScript and CSS responses before accepting the release.
+
+
 BuildTrace is a project workspace for student teams, project leaders, and faculty mentors. This repository is being built in the stages defined in [`spec.md`](spec.md).
 
 ## Stage 1 foundation
