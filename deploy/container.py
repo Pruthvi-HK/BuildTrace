@@ -18,7 +18,17 @@ from alembic import command
 
 EXPECTED_HEAD = "0031_invitation_outbox"
 SECRET_FILE = Path("/run/secrets/runtime")
+RENDER_RUNTIME_VARIABLES = (
+    "DATABASE_URL",
+    "JWT_SECRET",
+    "ACCOUNT_IDENTITY_HMAC_KEY",
+    "ACCOUNT_RATE_LIMIT_HMAC_KEY",
+)
 MIGRATION_LOCK = 618493716946276
+
+
+class MissingRenderRuntimeVariables(ValueError):
+    """The portfolio requires all four credentials in the service environment."""
 
 
 def load_secrets(path: Path = SECRET_FILE) -> None:
@@ -148,7 +158,10 @@ def main() -> int:
             raise ValueError("Deployment command and profile disagree")
         if not demonstration and find_spec("reportlab") is None:
             raise ValueError("Full deployment requires the production image")
-        load_secrets(Path("/etc/secrets/buildtrace-runtime.json") if demonstration else SECRET_FILE)
+        if not render_free:
+            load_secrets(
+                Path("/etc/secrets/buildtrace-runtime.json") if demonstration else SECRET_FILE
+            )
         if args in (["migrate", "check"], ["migrate", "upgrade"]):
             migrate(args[1])
             print(f"Schema verified at {EXPECTED_HEAD}", flush=True)
@@ -176,6 +189,12 @@ def main() -> int:
                 proxy = str(IPv4Address(os.environ["BUILDTRACE_TRUSTED_PROXY"]))
                 command_line.extend(("--proxy-headers", "--forwarded-allow-ips", proxy))
             os.environ["RENDER_FREE_INGRESS"] = "true" if render_free else "false"
+            if render_free:
+                from backend.app.config import get_settings
+
+                if any(not os.environ.get(name, "").strip() for name in RENDER_RUNTIME_VARIABLES):
+                    raise MissingRenderRuntimeVariables
+                get_settings()
         elif len(args) == 2 and args[0] == "worker" and args[1] != "emergency_delivery":
             command_line = [sys.executable, "-m", "backend.app.worker_supervisor", args[1]]
         else:

@@ -262,4 +262,6 @@ def is_canonical_https_origin(value: str | None) -> bool:
 
 @lru_cache
 def get_settings() -> Settings:
+    if environ.get("RENDER_FREE_INGRESS") == "true":
+        return Settings(_env_file=None)
     return Settings()
